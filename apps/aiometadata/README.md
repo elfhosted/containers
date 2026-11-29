@@ -24,7 +24,7 @@ are published here under the same terms as the files they modify.
 ## Reproducing the build
 
 ```sh
-docker build --build-arg VERSION=v4.1.0 -f apps/aiometadata/Dockerfile .
+docker build --build-arg VERSION=v4.2.2 -f apps/aiometadata/Dockerfile .
 ```
 
 The cloner stage runs each patch with `git apply` and `set -e`, so any patch that

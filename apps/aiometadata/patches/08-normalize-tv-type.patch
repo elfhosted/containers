@@ -1,8 +1,8 @@
 diff --git a/addon/lib/getMeta.js b/addon/lib/getMeta.js
-index c5c104e..b65c4c8 100644
+index 2e8e39e..83123ad 100644
 --- a/addon/lib/getMeta.js
 +++ b/addon/lib/getMeta.js
-@@ -397,6 +397,10 @@ async function getMeta(type, language, stremioId, config = {}, userUUID, include
+@@ -436,6 +436,10 @@ async function getMeta(type, language, stremioId, config = {}, userUUID, include
        logger.error(`[Meta] Invalid stremioId: ${stremioId}`);
        return { meta: null };
      }
@@ -13,7 +13,7 @@ index c5c104e..b65c4c8 100644
      
      // --- Handle custom ID prefixes (e.g., "tun_tt6128300") ---
      const isTraktUpNextId = stremioId.startsWith('tun_');
-@@ -521,7 +525,9 @@ async function getMeta(type, language, stremioId, config = {}, userUUID, include
+@@ -560,7 +564,9 @@ async function getMeta(type, language, stremioId, config = {}, userUUID, include
        if (detectedAnimeMapping.anidb_id) prefetchedAnimeIds.anidbId = detectedAnimeMapping.anidb_id;
        if (detectedAnimeMapping.anilist_id) prefetchedAnimeIds.anilistId = detectedAnimeMapping.anilist_id;
      }

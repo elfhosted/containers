@@ -1,8 +1,8 @@
 diff --git a/addon/index.ts b/addon/index.ts
-index 92c1b71..f8b6b84 100644
+index 4adb067..5052ea2 100644
 --- a/addon/index.ts
 +++ b/addon/index.ts
-@@ -650,8 +650,9 @@ const respond = function (req, res, data, opts?) {
+@@ -664,8 +664,9 @@ const respond = function (req, res, data, opts?) {
        rpdb: getSetting('RPDB_API_KEY'),
        mdblist: getSetting('MDBLIST_API_KEY'),
        gemini: getSetting('GEMINI_API_KEY'),
@@ -161,7 +161,7 @@ index 4b88138..2102248 100644
                    </Button>
                  </div>
 diff --git a/configure/src/components/sections/TraktIntegration.tsx b/configure/src/components/sections/TraktIntegration.tsx
-index 3ec4de0..df5c844 100644
+index 785fcf6..9e145a6 100644
 --- a/configure/src/components/sections/TraktIntegration.tsx
 +++ b/configure/src/components/sections/TraktIntegration.tsx
 @@ -83,13 +83,13 @@ const getDisplayTypeOverride = (

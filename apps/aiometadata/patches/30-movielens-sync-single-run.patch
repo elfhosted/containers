@@ -1,8 +1,8 @@
 diff --git a/addon/index.ts b/addon/index.ts
-index f990b97..a693ebd 100644
+index 197abfb..c695aeb 100644
 --- a/addon/index.ts
 +++ b/addon/index.ts
-@@ -447,7 +447,7 @@ function startMovieLensSyncSchedule() {
+@@ -448,7 +448,7 @@ function startMovieLensSyncSchedule() {
      const intervalMs = MOVIELENS_SYNC_INTERVAL_HOURS * 60 * 60 * 1000;
      consola.info(`[MovieLens] Scheduling rating re-sync every ${MOVIELENS_SYNC_INTERVAL_HOURS}h`);
      setInterval(() => {

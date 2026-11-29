@@ -288,7 +288,7 @@ index 9e30735..1b4cec6 100644
  };
 -
 diff --git a/addon/utils/mdbList.ts b/addon/utils/mdbList.ts
-index fa939e6..1ec57c6 100644
+index 04cc522..ec72d24 100644
 --- a/addon/utils/mdbList.ts
 +++ b/addon/utils/mdbList.ts
 @@ -29,6 +29,14 @@ function sanitizeUrlForLogging(url: string): string {

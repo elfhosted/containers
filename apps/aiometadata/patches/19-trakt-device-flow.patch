@@ -14,10 +14,10 @@ index 4fd920d..dae106f 100644
  
  ## Disable trakt as a search option (recommended on public instances)
 diff --git a/addon/index.ts b/addon/index.ts
-index 28ff8fd..92c1b71 100644
+index d19c7a6..4adb067 100644
 --- a/addon/index.ts
 +++ b/addon/index.ts
-@@ -59,7 +59,7 @@ const { resolveDynamicTmdbDiscoverParams } = require('./lib/tmdbDiscoverDateToke
+@@ -60,7 +60,7 @@ const { resolveDynamicTmdbDiscoverParams } = require('./lib/tmdbDiscoverDateToke
  const { applyCatalogKeyArgs, applyCatalogKeyStamps, hiddenCatalogGenre } = require('./lib/catalogKeyArgs');
  const { blurImage, convertBannerToBackground, normaliseBannerOptions } = require('./utils/imageProcessor');
  const { getAiTriggerKeyword, applyAiTrigger } = require('./utils/aiSearchTrigger');
@@ -26,7 +26,7 @@ index 28ff8fd..92c1b71 100644
  const movielens = require('./lib/movielens');
  const {
    createAniListOAuthState,
-@@ -95,6 +95,21 @@ const usedAnilistCodes = new Set();
+@@ -96,6 +96,21 @@ const usedAnilistCodes = new Set();
  const ANILIST_OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
  const SIMKL_OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
  
@@ -48,7 +48,7 @@ index 28ff8fd..92c1b71 100644
  const usedMalCodes = new Set();
  const MAL_OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
  
-@@ -243,6 +258,9 @@ addon.use(
+@@ -244,6 +259,9 @@ addon.use(
    [
      '/api/auth/trakt/authorize',
      '/api/auth/trakt/callback',
@@ -58,7 +58,7 @@ index 28ff8fd..92c1b71 100644
      '/api/auth/simkl/authorize',
      '/api/auth/simkl/callback',
      '/api/auth/simkl/pin',
-@@ -634,6 +652,7 @@ const respond = function (req, res, data, opts?) {
+@@ -648,6 +666,7 @@ const respond = function (req, res, data, opts?) {
        gemini: getSetting('GEMINI_API_KEY'),
        trakt: getSetting('TRAKT_CLIENT_ID'),
        simkl: getSetting('SIMKL_CLIENT_ID') || getSetting('SIMKL_V2_CLIENT_ID'),
@@ -66,7 +66,7 @@ index 28ff8fd..92c1b71 100644
        simklV2: Boolean(getSetting('SIMKL_V2_CLIENT_ID')),
        simklAuthMode: simklAuth.simklAuthMode(),
        simklListMinTTL: parseInt(getSetting('SIMKL_LIST_MIN_TTL'), 10) || 300,
-@@ -738,6 +757,65 @@ addon.get("/api/auth/trakt/authorize", async (req, res) => {
+@@ -753,6 +772,65 @@ addon.get("/api/auth/trakt/authorize", async (req, res) => {
    }
  });
  
@@ -132,7 +132,7 @@ index 28ff8fd..92c1b71 100644
  // Coalesce duplicate exchanges handled by this process only.
  const pendingTraktExchanges = new Map();
  
-@@ -900,35 +978,9 @@ addon.get("/api/auth/trakt/callback", async (req, res) => {
+@@ -915,35 +993,9 @@ addon.get("/api/auth/trakt/callback", async (req, res) => {
  
  
      const user = await traktClient.getMe(tokens.access_token);
@@ -170,7 +170,7 @@ index 28ff8fd..92c1b71 100644
        return res.status(500).send(renderOAuthPage({
          provider: 'trakt',
          status: 'error',
-@@ -938,22 +990,6 @@ addon.get("/api/auth/trakt/callback", async (req, res) => {
+@@ -953,22 +1005,6 @@ addon.get("/api/auth/trakt/callback", async (req, res) => {
        }));
      }
  
@@ -193,7 +193,7 @@ index 28ff8fd..92c1b71 100644
      res.send(renderOAuthPage({
        provider: 'trakt',
        status: 'success',
-@@ -975,7 +1011,6 @@ addon.get("/api/auth/trakt/callback", async (req, res) => {
+@@ -990,7 +1026,6 @@ addon.get("/api/auth/trakt/callback", async (req, res) => {
    }
  });
  
@@ -201,7 +201,7 @@ index 28ff8fd..92c1b71 100644
  const configCache = require('./lib/configCache');
  
  // Generic OAuth token info endpoint
-@@ -1169,6 +1204,11 @@ const {
+@@ -1184,6 +1219,11 @@ const {
    pollTooSoon,
    widenPollGap,
    deviceAuthRateLimit,
@@ -213,7 +213,7 @@ index 28ff8fd..92c1b71 100644
  } = require('./lib/deviceAuth');
  
  const SIMKL_PIN_NOT_ENABLED = 'Simkl PIN authentication is not enabled on this instance.';
-@@ -1182,7 +1222,7 @@ function simklCodeFlowClient() {
+@@ -1197,7 +1237,7 @@ function simklCodeFlowClient() {
    return v1ClientId ? { v2: false, clientId: v1ClientId } : null;
  }
  
@@ -222,7 +222,7 @@ index 28ff8fd..92c1b71 100644
    if (!simklAuth.simklCodeFlowOffered()) {
      return res.status(404).json({ error: SIMKL_PIN_NOT_ENABLED });
    }
-@@ -1281,6 +1321,194 @@ addon.post("/api/auth/simkl/pin/cancel", async (req, res) => {
+@@ -1296,6 +1336,194 @@ addon.post("/api/auth/simkl/pin/cancel", async (req, res) => {
    }
  });
  
@@ -611,7 +611,7 @@ index ef9f43e..22a5ee7 100644
 +  });
 +}
 diff --git a/addon/lib/settingsRegistry.ts b/addon/lib/settingsRegistry.ts
-index d803aee..f313100 100644
+index b59315a..bfe3101 100644
 --- a/addon/lib/settingsRegistry.ts
 +++ b/addon/lib/settingsRegistry.ts
 @@ -336,6 +336,16 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
@@ -872,7 +872,7 @@ index a1f34a0..a6f9e61 100644
          token: accessToken,
          client_id: this.clientId,
 diff --git a/configure/src/components/sections/TraktIntegration.tsx b/configure/src/components/sections/TraktIntegration.tsx
-index 8fda039..3ec4de0 100644
+index cd9b518..785fcf6 100644
 --- a/configure/src/components/sections/TraktIntegration.tsx
 +++ b/configure/src/components/sections/TraktIntegration.tsx
 @@ -15,6 +15,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@

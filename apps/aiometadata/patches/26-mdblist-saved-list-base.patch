@@ -1,5 +1,5 @@
 diff --git a/addon/utils/mdbList.ts b/addon/utils/mdbList.ts
-index bb2dc33..be88337 100644
+index 66e96f5..cbb5f6c 100644
 --- a/addon/utils/mdbList.ts
 +++ b/addon/utils/mdbList.ts
 @@ -766,6 +766,15 @@ function supportsMdblistScoreFilters(catalogConfig: any): boolean {
