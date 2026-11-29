@@ -1,8 +1,8 @@
 diff --git a/addon/lib/getSearch.ts b/addon/lib/getSearch.ts
-index 43f1b87..881877e 100644
+index 186682c..b3b6459 100644
 --- a/addon/lib/getSearch.ts
 +++ b/addon/lib/getSearch.ts
-@@ -1446,7 +1446,13 @@ async function matchAndEnrichFromTMDB(suggestion: { title: string; year: string
+@@ -1459,7 +1459,13 @@ async function matchAndEnrichFromTMDB(suggestion: { title: string; year: string
  
  async function performAiSearch(query: string, language: string, config: any): Promise<{ metas: any[]; error?: string; webSearchFailed?: string }> {
    const startTime = Date.now();

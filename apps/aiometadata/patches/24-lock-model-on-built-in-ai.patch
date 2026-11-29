@@ -1,8 +1,8 @@
 diff --git a/addon/index.ts b/addon/index.ts
-index f8b6b84..f990b97 100644
+index 5052ea2..197abfb 100644
 --- a/addon/index.ts
 +++ b/addon/index.ts
-@@ -667,6 +667,8 @@ const respond = function (req, res, data, opts?) {
+@@ -681,6 +681,8 @@ const respond = function (req, res, data, opts?) {
        hasBuiltInGemini: !!getSetting('BUILT_IN_GEMINI_API_KEY'),
        aiCustomEndpoint: require('./utils/ai-endpoint').isCustomAiEndpoint(),
        webSearch: require('./utils/webSearch').webSearchInfo(),

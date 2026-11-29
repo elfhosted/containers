@@ -1,8 +1,8 @@
 diff --git a/addon/index.ts b/addon/index.ts
-index c31599a..28ff8fd 100644
+index 8e2a3c3..d19c7a6 100644
 --- a/addon/index.ts
 +++ b/addon/index.ts
-@@ -4736,6 +4736,19 @@ addon.post("/api/cache/health/log", requireDashboardAdmin, (req, res) => {
+@@ -4788,6 +4788,19 @@ addon.post("/api/cache/health/log", requireDashboardAdmin, (req, res) => {
  });
  
  // Clear specific cache key
@@ -22,7 +22,7 @@ index c31599a..28ff8fd 100644
  addon.delete("/api/cache/clear/:key", requireDashboardAdmin, async (req, res) => {
    
    const { key } = req.params;
-@@ -4743,6 +4756,11 @@ addon.delete("/api/cache/clear/:key", requireDashboardAdmin, async (req, res) =>
+@@ -4795,6 +4808,11 @@ addon.delete("/api/cache/clear/:key", requireDashboardAdmin, async (req, res) =>
    
    try {
      if (pattern === 'true') {
@@ -34,7 +34,7 @@ index c31599a..28ff8fd 100644
        // Clear all keys matching pattern (safe SCAN-based deletion)
        const deleted = await deleteKeysByPattern(key);
        if (deleted > 0) {
-@@ -7960,7 +7978,8 @@ addon.post("/api/dashboard/cache/clear", requireDashboardAdmin, (req, res) => {
+@@ -8024,7 +8042,8 @@ addon.post("/api/dashboard/cache/clear", requireDashboardAdmin, (req, res) => {
      
      const dashboardApi = getDashboardAPI();
      dashboardApi.clearCache(type)
