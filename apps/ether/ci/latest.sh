@@ -11,6 +11,7 @@ if [ "${channel}" = "preview" ]; then
     printf "%s-preview.%s" "${ref##*/v}" "${sha:0:7}"
     exit 0
 fi
-version=$(curl -sX GET "https://api.github.com/repos/braedonsaunders/ether/releases/latest" --header "Authorization: Bearer ${TOKEN}" | jq --raw-output '.tag_name')
-version="${version#*v}"
-printf "%s" "${version}"
+# Held at the release the ElfHosted lockdown patch fits. Ether's own hosted
+# settings (preview channel above) replace the patch once they ship in a
+# release; then this goes back to following releases/latest, unpatched.
+printf "%s" "0.3.25"
