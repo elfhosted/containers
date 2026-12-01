@@ -70,10 +70,55 @@ index f3f02e1..0070d52 100644
      schema: z.boolean(),
      default: false,
 diff --git a/packages/core/src/db/repositories/release-blocklist.ts b/packages/core/src/db/repositories/release-blocklist.ts
-index 652f9e3..8829a4f 100644
+index 652f9e3..cdbce3f 100644
 --- a/packages/core/src/db/repositories/release-blocklist.ts
 +++ b/packages/core/src/db/repositories/release-blocklist.ts
-@@ -527,6 +527,47 @@ export class ReleaseBlocklistRepository {
+@@ -304,6 +304,44 @@ export class ReleaseBlocklistRepository {
+     return result;
+   }
+ 
++  /**
++   * Whether any of these Usenet keys has a verdict, from one of `sourceIds`,
++   * that is enabled, trusted enough to filter (`full` or `corroborate`),
++   * scoped to backbones and not overridden.
++   */
++  static async hasActionableScopedUsenetEntries(
++    keys: string[],
++    sourceIds: readonly string[]
++  ): Promise<boolean> {
++    const usenet = [
++      ...new Set(keys.filter((k) => releaseKeyKind(k) === 'usenet')),
++    ];
++    if (usenet.length === 0 || sourceIds.length === 0) return false;
++    const ids = join(sourceIds.map((id) => sql`${id}`));
++    for (let i = 0; i < usenet.length; i += KEY_CHUNK_SIZE) {
++      const chunk = join(
++        usenet.slice(i, i + KEY_CHUNK_SIZE).map((k) => sql`${k}`)
++      );
++      const row = await getDb().maybeOne(
++        sql`SELECT 1 AS present
++            FROM release_blocklist_entries e
++            JOIN release_blocklist_keys kt ON kt.id = e.key_id
++            JOIN release_blocklist_sources s ON s.rid = e.source_rid
++            JOIN release_blocklist_backbone_sets bs ON bs.id = e.backbones_id
++            LEFT JOIN release_blocklist_overrides o ON o.k = kt.k
++            WHERE kt.k IN (${chunk})
++              AND s.id IN (${ids})
++              AND s.enabled = 1
++              AND s.trust IN ('full','corroborate')
++              AND bs.csv <> ''
++              AND o.k IS NULL
++            LIMIT 1`
++      );
++      if (row) return true;
++    }
++    return false;
++  }
++
+   /** Whether this instance's own list flags the key, any verdict. */
+   static async isLocallyBlocked(key: string): Promise<boolean> {
+     if (!isValidReleaseKey(key)) return false;
+@@ -527,6 +565,47 @@ export class ReleaseBlocklistRepository {
      return source;
    }
  
@@ -122,13 +167,15 @@ index 652f9e3..8829a4f 100644
      id: string,
      fields: {
 diff --git a/packages/core/src/debrid/stremthru.ts b/packages/core/src/debrid/stremthru.ts
-index fdcab18..5b9423b 100644
+index fdcab18..1ef7c77 100644
 --- a/packages/core/src/debrid/stremthru.ts
 +++ b/packages/core/src/debrid/stremthru.ts
-@@ -38,6 +38,47 @@ const logger = createLogger('debrid:stremthru');
+@@ -37,6 +37,48 @@ import { queueStremThruMediaInfo } from '../media-info/sources/stremthru.js';
+ const logger = createLogger('debrid:stremthru');
  
  const CHECK_CACHE_READ_BATCH = 500;
- 
++const USENET_HOSTS_FAILURE_TTL_MS = 60_000;
++
 +/** Scheme, host and port of a gateway URL, lowercased, plus its path. */
 +export function normaliseGatewayUrl(raw: string): string {
 +  try {
@@ -169,21 +216,23 @@ index fdcab18..5b9423b 100644
 +  }
 +  return [...hosts];
 +}
-+
+ 
  function convertStremThruError(error: StremThruError): DebridError {
    return new DebridError(error.message, {
-     statusCode: error.statusCode,
-@@ -148,6 +189,9 @@ export class StremThruService
+@@ -148,6 +190,12 @@ export class StremThruService
      'st:library'
    );
    private static inflightChecks = new Map<string, Promise<unknown>>();
 +  private static usenetHostsCache = Cache.getInstance<string, string[]>(
 +    'st:usenet-hosts'
 +  );
++  /** Per account: until when a failed host lookup is not retried. */
++  private static usenetHostsFailures = new Map<string, number>();
++  private static usenetHostsInflight = new Map<string, Promise<string[]>>();
  
    constructor(private readonly config: StremThruServiceConfig) {
      this.serviceName = config.serviceName;
-@@ -181,6 +225,31 @@ export class StremThruService
+@@ -181,6 +229,79 @@ export class StremThruService
      });
    }
  
@@ -191,9 +240,10 @@ index fdcab18..5b9423b 100644
 +   * The NNTP hostnames this account fetches Usenet articles from, as the
 +   * store reports them (`usenet_hosts`, and the hosts of enabled
 +   * `byo_upstreams`). Hostnames only. Empty when the store has no Usenet
-+   * side or reports none. Cached per account; a failed lookup is not.
++   * side or reports none. Cached per gateway and account; a failure is
++   * remembered for a minute (see `fetchUsenetHosts`).
 +   */
-+  public async getUsenetHosts(): Promise<string[]> {
++  public async getUsenetHosts(timeoutMs = 2000): Promise<string[]> {
 +    if (!this.capabilities.usenet) return [];
 +    // The gateway is part of the account's identity: the same token on two
 +    // gateways can be two different accounts.
@@ -202,7 +252,54 @@ index fdcab18..5b9423b 100644
 +    )}`;
 +    const cached = await StremThruService.usenetHostsCache.get(cacheKey);
 +    if (cached) return cached;
-+    const result = await this.stremthru.store.getUser();
++    const failedUntil = StremThruService.usenetHostsFailures.get(cacheKey);
++    if (failedUntil !== undefined) {
++      if (failedUntil > Date.now()) return [];
++      StremThruService.usenetHostsFailures.delete(cacheKey);
++    }
++    let inflight = StremThruService.usenetHostsInflight.get(cacheKey);
++    if (!inflight) {
++      inflight = this.fetchUsenetHosts(cacheKey, timeoutMs).finally(() =>
++        StremThruService.usenetHostsInflight.delete(cacheKey)
++      );
++      StremThruService.usenetHostsInflight.set(cacheKey, inflight);
++    }
++    return inflight;
++  }
++
++  /**
++   * One lookup. A failure or timeout is remembered for a minute (returning
++   * no hosts meanwhile), so a gateway that is down does not slow every
++   * filter pass.
++   */
++  private async fetchUsenetHosts(
++    cacheKey: string,
++    timeoutMs: number
++  ): Promise<string[]> {
++    let timer: ReturnType<typeof setTimeout> | undefined;
++    let result: Awaited<ReturnType<typeof this.stremthru.store.getUser>>;
++    try {
++      result = await Promise.race([
++        this.stremthru.store.getUser(),
++        new Promise<never>((_, reject) => {
++          timer = setTimeout(
++            () => reject(new Error('usenet host lookup timed out')),
++            timeoutMs
++          );
++        }),
++      ]);
++    } catch (err) {
++      if (StremThruService.usenetHostsFailures.size >= 1000) {
++        StremThruService.usenetHostsFailures.clear();
++      }
++      StremThruService.usenetHostsFailures.set(
++        cacheKey,
++        Date.now() + USENET_HOSTS_FAILURE_TTL_MS
++      );
++      throw err;
++    } finally {
++      clearTimeout(timer);
++    }
 +    const hosts = usenetHostsFromStoreUser(result?.data);
 +    await StremThruService.usenetHostsCache.set(
 +      cacheKey,
@@ -217,7 +314,7 @@ index fdcab18..5b9423b 100644
    private checkCacheKey(hash: string): string {
 diff --git a/packages/core/src/debrid/usenet-hosts.ts b/packages/core/src/debrid/usenet-hosts.ts
 new file mode 100644
-index 0000000..3c9091d
+index 0000000..e9de55c
 --- /dev/null
 +++ b/packages/core/src/debrid/usenet-hosts.ts
 @@ -0,0 +1,60 @@
@@ -254,7 +351,7 @@ index 0000000..3c9091d
 +    if (!(instance instanceof StremThruService)) continue;
 +    if (!instance.capabilities.usenet) continue;
 +    lookups.push(
-+      instance.getUsenetHosts().catch((err) => {
++      instance.getUsenetHosts(timeoutMs).catch((err) => {
 +        logger.debug(
 +          `could not read usenet hosts for ${service.id}: ${
 +            err instanceof Error ? err.message : String(err)
@@ -344,7 +441,7 @@ index fd3bd19..5eadb62 100644
        gateActive &&
        !row.isLocal &&
 diff --git a/packages/core/src/release-blocklist/filter.ts b/packages/core/src/release-blocklist/filter.ts
-index 07e21b8..6f1597c 100644
+index 07e21b8..5b035d2 100644
 --- a/packages/core/src/release-blocklist/filter.ts
 +++ b/packages/core/src/release-blocklist/filter.ts
 @@ -2,6 +2,7 @@ import { config } from '../config/index.js';
@@ -380,12 +477,23 @@ index 07e21b8..6f1597c 100644
  ): Promise<T[]> {
    if (streams.length === 0 || !config.releaseBlocklist.enabled) return streams;
    try {
-@@ -47,9 +54,16 @@ export async function applyReleaseBlocklist<T extends BlocklistKeyableStream>(
+@@ -47,9 +54,27 @@ export async function applyReleaseBlocklist<T extends BlocklistKeyableStream>(
      }
      if (keys.size === 0) return streams;
  
 +    const opts = blocklistEvalOptions();
-+    if (opts.myBackbones.length === 0 && fallbackBackbones) {
++    // Ask for the request's backbones only when the answer can change a
++    // decision: scoping is on, and a source that needs known backbones has
++    // an actionable, backbone-scoped Usenet verdict for one of these keys.
++    if (
++      opts.myBackbones.length === 0 &&
++      fallbackBackbones &&
++      opts.gateMode !== 'off' &&
++      (await ReleaseBlocklistRepository.hasActionableScopedUsenetEntries(
++        [...keys],
++        opts.scopeRequiresBackbones ?? []
++      ))
++    ) {
 +      opts.myBackbones = await fallbackBackbones().catch((err) => {
 +        logger.warn(`could not resolve request backbones: ${err}`);
 +        return [];
@@ -485,10 +593,10 @@ index cba92d2..485397a 100644
      if (!config.releaseBlocklist.enabled) {
 diff --git a/packages/core/src/release-blocklist/subscription.test.ts b/packages/core/src/release-blocklist/subscription.test.ts
 new file mode 100644
-index 0000000..20e0dc8
+index 0000000..8e0b259
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/subscription.test.ts
-@@ -0,0 +1,574 @@
+@@ -0,0 +1,651 @@
 +import assert from 'node:assert/strict';
 +import { after, before, beforeEach, describe, it, mock } from 'node:test';
 +import { mkdtempSync, rmSync } from 'node:fs';
@@ -516,9 +624,10 @@ index 0000000..20e0dc8
 +// Stands in for a stream gateway's store API.
 +let storeUser: unknown = {};
 +let storeRequests = 0;
++let storeStatus = 200;
 +const storeServer: Server = createServer((req, res) => {
 +  if (req.url === '/v0/store/user') storeRequests++;
-+  res.writeHead(200, { 'content-type': 'application/json' });
++  res.writeHead(storeStatus, { 'content-type': 'application/json' });
 +  res.end(JSON.stringify({ data: storeUser }));
 +});
 +await new Promise<void>((r) => listServer.listen(0, '127.0.0.1', r));
@@ -597,6 +706,7 @@ index 0000000..20e0dc8
 +beforeEach(async () => {
 +  listRequests = [];
 +  storeRequests = 0;
++  storeStatus = 200;
 +  for (const s of await remoteSources()) {
 +    await ReleaseBlocklistRepository.removeSource(s.id);
 +  }
@@ -1061,6 +1171,81 @@ index 0000000..20e0dc8
 +      out.map((s: { releaseKey: string }) => s.releaseKey),
 +      [key(1), key(99)]
 +    );
++  });
++});
++
++describe('when the gateway is asked for its hosts', () => {
++  async function subscribeWith(
++    records: object[],
++    trust: string,
++    scope = 'covers'
++  ) {
++    listBody = list(records);
++    await setEnv({
++      RELEASE_BLOCKLIST_SUBSCRIPTION_URL: `${LIST}/list`,
++      RELEASE_BLOCKLIST_SUBSCRIPTION_TRUST: trust,
++      RELEASE_BLOCKLIST_BACKBONE_SCOPE: scope,
++    });
++    await syncSubscriptionSource();
++    await ReleaseBlocklistRemoteService.refreshOne(
++      (await ReleaseBlocklistRepository.getSource(SUBSCRIPTION_SOURCE_ID))!
++    );
++  }
++  let account = 0;
++  const filter = (streams: object[]) =>
++    new StreamFilterer({
++      services: [
++        // A fresh account each time, so no earlier lookup is cached.
++        { id: 'torbox', enabled: true, credentials: { apiKey: `k-ask-${++account}` } },
++      ],
++    }).filterBlocklisted(streams);
++  const SCOPED = { k: key(1), v: 'dead', n: 1, at: 1, bk: ['omicron'] };
++  const TORRENT = `btih:${'e'.repeat(40)}`;
++
++  it('not for an observe-only list', async () => {
++    await subscribeWith([SCOPED], 'observe');
++    await filter([usenetStream(key(1)), usenetStream(key(99))]);
++    assert.equal(storeRequests, 0);
++  });
++
++  it('not with scoping off', async () => {
++    await subscribeWith([SCOPED], 'full', 'off');
++    await filter([usenetStream(key(1)), usenetStream(key(99))]);
++    assert.equal(storeRequests, 0);
++  });
++
++  it('not when only unscoped verdicts match', async () => {
++    await subscribeWith([{ k: key(3), v: 'defective', n: 1, at: 1 }, SCOPED], 'full');
++    await filter([usenetStream(key(3)), usenetStream(key(99))]);
++    assert.equal(storeRequests, 0);
++  });
++
++  it('not for torrent results', async () => {
++    // Even a backbone-scoped torrent verdict: backbones only matter for Usenet.
++    await subscribeWith([SCOPED, { k: TORRENT, v: 'dead', n: 1, at: 1, bk: ['omicron'] }], 'full');
++    await filter([
++      { type: 'debrid', torrent: { infoHash: 'e'.repeat(40) } },
++      { type: 'debrid', torrent: { infoHash: 'f'.repeat(40) } },
++    ]);
++    assert.equal(storeRequests, 0);
++  });
++
++  it('once a full-trust scoped verdict matches a result', async () => {
++    await subscribeWith([SCOPED], 'full');
++    await filter([usenetStream(key(1)), usenetStream(key(99))]);
++    assert.equal(storeRequests, 1);
++  });
++
++  it('a failed lookup is not retried for a while', async () => {
++    await subscribeWith([SCOPED], 'full');
++    storeStatus = 500;
++    const user = new StreamFilterer({
++      services: [{ id: 'torbox', enabled: true, credentials: { apiKey: 'k-fail' } }],
++    });
++    const streams = [usenetStream(key(1)), usenetStream(key(99))];
++    assert.equal((await user.filterBlocklisted(streams)).length, 2, 'unknown backbone: kept');
++    assert.equal((await user.filterBlocklisted(streams)).length, 2);
++    assert.equal(storeRequests, 1);
 +  });
 +});
 diff --git a/packages/core/src/release-blocklist/subscription.ts b/packages/core/src/release-blocklist/subscription.ts
