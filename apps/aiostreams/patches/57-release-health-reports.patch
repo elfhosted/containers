@@ -120,10 +120,10 @@ index 1ef7c77..4f444ee 100644
          status: usenetDownload.status,
 diff --git a/packages/core/src/release-blocklist/health-reports.test.ts b/packages/core/src/release-blocklist/health-reports.test.ts
 new file mode 100644
-index 0000000..72f995a
+index 0000000..b28d2ed
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/health-reports.test.ts
-@@ -0,0 +1,1216 @@
+@@ -0,0 +1,1361 @@
 +import assert from 'node:assert/strict';
 +import { after, before, beforeEach, describe, it, mock } from 'node:test';
 +import { mkdtempSync, rmSync } from 'node:fs';
@@ -215,7 +215,9 @@ index 0000000..72f995a
 +  have: Set<string>,
 +  bodies = new Map<string, Buffer>(),
 +  /** Answer every STAT 430, whatever BODY serves. */
-+  statAbsent = false
++  statAbsent = false,
++  /** A lying provider: every STAT 223, every BODY 430. */
++  liar = false
 +): TcpServer {
 +  return createTcpServer((sock) => {
 +    sock.write('200 ready\r\n');
@@ -228,7 +230,9 @@ index 0000000..72f995a
 +        buf = buf.slice(i + 2);
 +        const m = /^BODY <(.+)>$/.exec(line);
 +        if (m) {
-+          if (articles.has(m[1])) {
++          if (liar) {
++            sock.write('430 No Such Article\r\n');
++          } else if (articles.has(m[1])) {
 +            sock.write(`222 0 <${m[1]}>\r\n`);
 +            sock.write(articles.get(m[1])!);
 +          } else if (have.has(m[1])) {
@@ -238,7 +242,7 @@ index 0000000..72f995a
 +        } else if (/^STAT <(.+)>$/.test(line)) {
 +          const id = /^STAT <(.+)>$/.exec(line)![1];
 +          sock.write(
-+            !statAbsent && (have.has(id) || articles.has(id))
++            liar || (!statAbsent && (have.has(id) || articles.has(id)))
 +              ? `223 0 <${id}>\r\n`
 +              : '430 No Such Article\r\n'
 +          );
@@ -269,6 +273,7 @@ index 0000000..72f995a
 +
 +const ENV_KEYS = [
 +  'USENET_PROVIDERS',
++  'USENET_VERIFY_CONTENT',
 +  'RELEASE_HEALTH_REPORT_URL',
 +  'RETENTION_RELAY_URL',
 +  'RETENTION_RELAY_HOSTS',
@@ -1196,6 +1201,146 @@ index 0000000..72f995a
 +    );
 +  });
 +
++  /** A 7-part Matroska post; `body` overrides what the articles carry. */
++  function sevenPartPost(prefix: string, body?: Buffer) {
++    const PART = 200;
++    const PARTS = 7;
++    const file =
++      body ?? Buffer.concat([TINY_MKV, Buffer.alloc(PART * PARTS - TINY_MKV.length)]);
++    const ids = Array.from({ length: PARTS }, (_, i) => `${prefix}-${i + 1}@x`);
++    ids.forEach((id, i) =>
++      articles.set(id, yencPart(file.subarray(i * PART, (i + 1) * PART), i + 1, PARTS, i * PART, file.length))
++    );
++    const xml = Buffer.from(
++      `<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">` +
++        `<file poster="p" date="${now() - 10 * DAY}" subject="x [1/1] &quot;movie.mkv&quot; yEnc (1/${PARTS})">` +
++        `<groups><group>a.b</group></groups><segments>` +
++        ids.map((id, i) => `<segment bytes="${PART}" number="${i + 1}">${id}</segment>`).join('') +
++        `</segments></file></nzb>`
++    );
++    nzbs.set(`${prefix}.nzb`, xml);
++    return { xml, url: `${HUB}/nzb/${prefix}.nzb` };
++  }
++
++  async function serve(...flags: Array<'statAbsent' | 'liar' | 'ok'>) {
++    const providers = [];
++    for (const [i, flag] of flags.entries()) {
++      const server = nntpServer(new Set(), new Map(), flag === 'statAbsent', flag === 'liar');
++      servers.push(server);
++      await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
++      providers.push({
++        id: `p${i}`,
++        host: i === 0 ? '127.0.0.1' : 'localhost',
++        port: (server.address() as AddressInfo).port,
++        tls: false,
++        maxConnections: 2,
++        priority: i,
++      });
++    }
++    return providers;
++  }
++
++  async function play(url: string, nzb: { hash: string }, incoming: string, providers: object[]) {
++    const { resolveFileList } = await import('../usenet/integration/library.js');
++    return resolveFileList(
++      { type: 'usenet', nzb: url, hash: incoming, releaseKey: WD1 } as any,
++      incoming,
++      providers as any,
++      {},
++      undefined
++    ).then(
++      (r: { status?: string }) => r.status ?? 'available',
++      (e: Error) => `failed: ${e.message}`
++    );
++  }
++
++  const pairing = (nzb: { hash: string }) => [{ keys: [`nh1:${nzb.hash}`, WD1].sort() }];
++
++  it('pairs on the cached-entry exit', async () => {
++    const providers = await serve('ok');
++    await setEnv({ ...ON, USENET_PROVIDERS: JSON.stringify(providers) });
++    const { xml, url } = sevenPartPost('ce');
++    const nzb = await parseNzb(xml);
++    assert.equal(await play(url, nzb, nzb.hash, providers), 'available');
++    await settle();
++    received = [];
++    reports.resetHealthReportsForTests();
++    // Another search result for the same post: answered from the library.
++    assert.equal(await play(url, nzb, '1'.repeat(40), providers), 'available');
++    await settle();
++    delete process.env.USENET_PROVIDERS;
++    assert.deepEqual(observations(), pairing(nzb));
++  });
++
++  it('pairs on the blocklisted-post exit', async () => {
++    const providers = await serve('ok');
++    await setEnv({ ...ON, USENET_PROVIDERS: JSON.stringify(providers) });
++    const { xml, url } = sevenPartPost('bl');
++    const nzb = await parseNzb(xml);
++    const { ReleaseBlocklistRepository } = await import('../db/repositories/release-blocklist.js');
++    await ReleaseBlocklistRepository.markVerdict(`nh1:${nzb.hash}`, 'dead', []);
++    received = [];
++    reports.resetHealthReportsForTests();
++    const outcome = await play(url, nzb, '2'.repeat(40), providers);
++    await settle();
++    delete process.env.USENET_PROVIDERS;
++    assert.match(outcome, /blocklisted/);
++    assert.deepEqual(observations(), pairing(nzb));
++  });
++
++  it('pairs on the content-mismatch exit', async () => {
++    const providers = await serve('ok');
++    await setEnv({
++      ...ON,
++      USENET_VERIFY_CONTENT: 'true',
++      USENET_PROVIDERS: JSON.stringify(providers),
++    });
++    // Not Matroska at all, though the post calls itself movie.mkv.
++    const { xml, url } = sevenPartPost('cm', Buffer.alloc(1400, 0x41));
++    const nzb = await parseNzb(xml);
++    received = [];
++    reports.resetHealthReportsForTests();
++    const outcome = await play(url, nzb, nzb.hash, providers);
++    await settle();
++    const { UsenetLibraryRepository } = await import('../db/repositories/usenet-library.js');
++    const row = await UsenetLibraryRepository.get(nzb.hash);
++    assert.match(outcome, /^failed/);
++    assert.equal(row?.errorCode, 'content_mismatch');
++    assert.deepEqual(observations(), pairing(nzb));
++
++    delete process.env.USENET_PROVIDERS;
++    delete process.env.USENET_VERIFY_CONTENT;
++  });
++
++  it('a lying provider found out by census calibration is asked to repair', async () => {
++    // p0 answers STAT 430 but serves BODY; p1 (listed) answers STAT 223 but
++    // BODY 430, which only the census's calibration probe discovers.
++    const providers = await serve('statAbsent', 'liar');
++    await setEnv({
++      ...ON,
++      RETENTION_RELAY_URL: `${HUB}/relay`,
++      RETENTION_RELAY_HOSTS: 'localhost',
++      USENET_PROVIDERS: JSON.stringify(providers),
++    });
++    const { xml, url } = sevenPartPost('lc');
++    const nzb = await parseNzb(xml);
++    received = [];
++    reports.resetHealthReportsForTests();
++    await play(url, nzb, nzb.hash, providers);
++    const until = Date.now() + 20000;
++    const repairs = () =>
++      received.filter((r) => r.path === '/relay/signal' && r.body.repair);
++    while (repairs().length === 0 && Date.now() < until) {
++      await new Promise((r) => setTimeout(r, 100));
++    }
++    await settle();
++    delete process.env.USENET_PROVIDERS;
++    assert.deepEqual(
++      repairs().map((r) => [r.body.host, r.body.key]),
++      [['localhost', `nh1:${nzb.hash}`]]
++    );
++  });
++
 +  async function censusImport(prefix: string, extraEnv: Record<string, string> = {}) {
 +    const PART = 200;
 +    const PARTS = 7;
@@ -1342,13 +1487,13 @@ index 0000000..72f995a
 +});
 diff --git a/packages/core/src/release-blocklist/health-reports.ts b/packages/core/src/release-blocklist/health-reports.ts
 new file mode 100644
-index 0000000..4a3b069
+index 0000000..53c0729
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/health-reports.ts
-@@ -0,0 +1,305 @@
+@@ -0,0 +1,320 @@
 +import { config } from '../config/index.js';
 +import { createLogger } from '../logging/logger.js';
-+import { releaseKeyKind } from './keys.js';
++import { nzbContentKey, releaseKeyKind } from './keys.js';
 +
 +const logger = createLogger('release-health');
 +
@@ -1584,6 +1729,21 @@ index 0000000..4a3b069
 +  if (!healthReportsEnabled()) return;
 +  if (canonicalMessageIds(files) === null) return;
 +  void sendObservation({ keys: keys.filter((k): k is string => !!k) });
++}
++
++/**
++ * The search-time key `releaseKey` resolved to this post. Called once on
++ * every path that has both in hand, whatever happens next; the send is
++ * deduplicated per key set and only remembered after a 2xx.
++ */
++export function reportPostPairing(
++  releaseKey: string | null | undefined,
++  nzb: {
++    hash: string;
++    files: ReadonlyArray<{ segments: ReadonlyArray<{ messageId: string }> }>;
++  }
++): void {
++  reportPairingForPost([releaseKey, nzbContentKey(nzb.hash)], nzb.files);
 +}
 +
 +/**
@@ -1942,7 +2102,7 @@ index aa91cdd..5fac028 100644
      await onSettled?.(outcome);
    })()
 diff --git a/packages/core/src/usenet/integration/library.ts b/packages/core/src/usenet/integration/library.ts
-index 2c5ce36..d4f3be9 100644
+index 2c5ce36..c032c43 100644
 --- a/packages/core/src/usenet/integration/library.ts
 +++ b/packages/core/src/usenet/integration/library.ts
 @@ -41,6 +41,13 @@ import {
@@ -1953,7 +2113,7 @@ index 2c5ce36..d4f3be9 100644
 +  missingEvidenceSince,
 +  reportEncrypted,
 +  reportMissing,
-+  reportPairingForPost,
++  reportPostPairing,
 +} from '../../release-blocklist/health-reports.js';
 +import { trackPostForRelay } from '../../release-blocklist/retention-relay.js';
  import { ReleaseBlocklistRepository } from '../../db/repositories/release-blocklist.js';
@@ -1992,7 +2152,7 @@ index 2c5ce36..d4f3be9 100644
      let content;
      try {
        content = await engine.inspect(nzb, { mode: 'quick', signal: jobSignal });
-@@ -497,8 +523,18 @@ async function importNzb(
+@@ -497,6 +523,12 @@ async function importNzb(
        ).catch(() => {});
        recordOnce('failed', { errorCode: friendly.code });
        if (err instanceof ArticleNotFoundError && err.allProviders) {
@@ -2004,14 +2164,8 @@ index 2c5ce36..d4f3be9 100644
 +        });
          markReleaseDead(spec.releaseKey, nzbContentKey(nzbHash));
        } else if (err instanceof NotStreamableError) {
-+        reportPairingForPost(
-+          [spec.releaseKey, nzbContentKey(nzb.hash)],
-+          nzb.files
-+        );
          // A compressed/solid/unsupported archive is dead for everyone; other
-         // NotStreamable codes route to a no-op.
-         markReleaseDeadForCode(
-@@ -535,6 +571,7 @@ async function importNzb(
+@@ -535,6 +567,7 @@ async function importNzb(
          { nzbHash, ...content.availability },
          'nzb failed availability verification'
        );
@@ -2019,17 +2173,12 @@ index 2c5ce36..d4f3be9 100644
        markReleaseDead(spec.releaseKey, nzbContentKey(nzbHash));
        recordOnce('failed', { errorCode: availFail.code });
        throw await failImport(nzbHash, name, availFail.reason, availFail.code, {
-@@ -573,6 +610,21 @@ async function importNzb(
+@@ -573,6 +606,16 @@ async function importNzb(
          'no streamable files in nzb'
        );
        const { reason, code } = classifyNoStreamable(content);
 +      if (code === 'missing_on_providers' || code === 'article_not_found') {
 +        reportMissingFromEvidence(nzb, spec.releaseKey, inspectStart);
-+      } else if (code !== 'archive_encrypted') {
-+        reportPairingForPost(
-+          [spec.releaseKey, nzbContentKey(nzb.hash)],
-+          nzb.files
-+        );
 +      }
 +      if (code === 'archive_encrypted') {
 +        reportEncrypted({
@@ -2041,20 +2190,15 @@ index 2c5ce36..d4f3be9 100644
        // A provider-verified article miss is backbone-scoped; a compressed/
        // solid/unsupported archive is dead for everyone (global). Other codes
        // never feed the blocklist.
-@@ -629,6 +681,12 @@ async function importNzb(
+@@ -629,6 +672,7 @@ async function importNzb(
      // The release demonstrably exists (degraded still plays), so any dead
      // verdict for it is wrong.
      retractRelease(spec.releaseKey, nzbContentKey(nzbHash));
-+    // Shared as a pairing only: an import samples the post, it does not
-+    // fetch every article, so it is no proof the whole post is there.
-+    reportPairingForPost(
-+      [spec.releaseKey, nzbContentKey(nzb.hash)],
-+      nzb.files
-+    );
++
      if (origin === 'sabnzbd') {
        const row = await UsenetLibraryRepository.get(nzbHash);
        if (row) onArrDownloadReady(row);
-@@ -642,6 +700,7 @@ async function importNzb(
+@@ -642,6 +686,7 @@ async function importNzb(
        content,
        engine,
        releaseKey: spec.releaseKey,
@@ -2062,19 +2206,20 @@ index 2c5ce36..d4f3be9 100644
        onSettled: async (outcome) => {
          if (origin === 'sabnzbd') {
            await handleArrCensusSettled(nzbHash, outcome);
-@@ -813,6 +872,12 @@ export async function resolveFileList(
-       playbackInfo.releaseKey,
-       nzbContentKey(contentHash)
-     );
-+    // An earlier failure is no evidence from this job: pairing only, and
-+    // only for a post whose ids are canonical.
-+    reportPairingForPost(
-+      [playbackInfo.releaseKey, nzbContentKey(nzb.hash)],
-+      nzb.files
-+    );
-     throw new DebridError('nzb previously failed on all providers', {
-       statusCode: 404,
-       statusText: 'Not Found',
+@@ -788,6 +833,13 @@ export async function resolveFileList(
+   const parsedAt = Date.now();
+ 
+   const contentHash = await canonicaliseNzbHash(nzbHash, nzb, playbackInfo.nzb);
++  // The search result resolved to this post: pair the keys once here, which
++  // covers every exit below (an earlier verdict, a cached entry, a
++  // blocklisted post, and every import outcome). This is the only path that
++  // holds a search-time key with its post; imports started elsewhere (a
++  // requeue, an upload) carry none. An import samples the post, so a play is
++  // no proof the whole post is there: pairing only.
++  reportPostPairing(playbackInfo.releaseKey, nzb);
+ 
+   // The canonical row may already exist: reuse its verdict before paying
+   // for an inspect. The alias recorded above makes the next attempt for this
 diff --git a/packages/core/src/usenet/integration/recheck.ts b/packages/core/src/usenet/integration/recheck.ts
 index bc359b7..a91e3e5 100644
 --- a/packages/core/src/usenet/integration/recheck.ts
@@ -2257,7 +2402,7 @@ index 8ff234c..b6cfdd3 100644
        Error.captureStackTrace(this, ArticleNotFoundError);
    }
 diff --git a/packages/core/src/usenet/nntp/segment-fetcher.ts b/packages/core/src/usenet/nntp/segment-fetcher.ts
-index 683ffe7..543add2 100644
+index 683ffe7..b44b0ff 100644
 --- a/packages/core/src/usenet/nntp/segment-fetcher.ts
 +++ b/packages/core/src/usenet/nntp/segment-fetcher.ts
 @@ -24,6 +24,11 @@ import {
@@ -2272,7 +2417,17 @@ index 683ffe7..543add2 100644
  
  const logger = createLogger('usenet/segment-fetcher');
  
-@@ -365,7 +370,8 @@ export class LocalSegmentFetcher implements SegmentFetcher {
+@@ -104,7 +109,8 @@ export interface SegmentFetcher {
+     providerId: string,
+     signal?: AbortSignal,
+     onWireStart?: () => void,
+-    priority?: CommandPriority
++    priority?: CommandPriority,
++    nzbHash?: string
+   ): Promise<'ok' | 'not_found' | 'unreachable'>;
+   /** Configured provider ids, in priority order. */
+   providerIds(): string[];
+@@ -365,7 +371,8 @@ export class LocalSegmentFetcher implements SegmentFetcher {
          };
          return { value: data, bytes: data.size };
        },
@@ -2282,7 +2437,7 @@ index 683ffe7..543add2 100644
      );
    }
  
-@@ -435,6 +441,8 @@ export class LocalSegmentFetcher implements SegmentFetcher {
+@@ -435,6 +442,8 @@ export class LocalSegmentFetcher implements SegmentFetcher {
      // priority (behind playback) and do NOT consume the global download budget.
      let answered = false;
      let lastErr: unknown;
@@ -2291,7 +2446,7 @@ index 683ffe7..543add2 100644
      for (const pool of this.orderedCandidates(nzbHash)) {
        if (providerIds && !providerIds.includes(pool.id)) continue;
        try {
-@@ -461,6 +469,9 @@ export class LocalSegmentFetcher implements SegmentFetcher {
+@@ -461,6 +470,9 @@ export class LocalSegmentFetcher implements SegmentFetcher {
            this.affinity.record(nzbHash, pool.id, !exists, 'stat');
          }
          if (exists) return { present: true, answeredBy: pool.id, answered };
@@ -2301,7 +2456,7 @@ index 683ffe7..543add2 100644
        } catch (err) {
          lastErr = err;
          logger.debug(
-@@ -470,6 +481,9 @@ export class LocalSegmentFetcher implements SegmentFetcher {
+@@ -470,6 +482,9 @@ export class LocalSegmentFetcher implements SegmentFetcher {
          continue;
        }
      }
@@ -2311,7 +2466,27 @@ index 683ffe7..543add2 100644
      // A provider answered "absent" on every reachable candidate → missing.
      if (answered) return { present: false, answered };
      // Nobody could be reached/queried: unknown, not missing.
-@@ -552,9 +566,11 @@ export class LocalSegmentFetcher implements SegmentFetcher {
+@@ -488,7 +503,8 @@ export class LocalSegmentFetcher implements SegmentFetcher {
+     providerId: string,
+     signal?: AbortSignal,
+     onWireStart?: () => void,
+-    priority: CommandPriority = CommandPriority.Low
++    priority: CommandPriority = CommandPriority.Low,
++    nzbHash?: string
+   ): Promise<'ok' | 'not_found' | 'unreachable'> {
+     const pool = this.pools.find((p) => p.id === providerId);
+     if (!pool) return 'unreachable';
+@@ -516,6 +532,9 @@ export class LocalSegmentFetcher implements SegmentFetcher {
+       return 'ok';
+     } catch (err) {
+       if (err instanceof NntpError && err.kind === 'article_not_found') {
++        // One provider's own live 430: enough for a relay repair on a listed
++        // host. Not shared `missing` evidence: no other provider was asked.
++        recordArticleMiss(nzbHash, pool.config.host, segment.messageId);
+         return 'not_found';
+       }
+       return 'unreachable';
+@@ -552,9 +571,11 @@ export class LocalSegmentFetcher implements SegmentFetcher {
      nzbHash: string | undefined,
      priority: CommandPriority,
      run: (conn: NntpConnection) => Promise<{ value: T; bytes: number }>,
@@ -2324,7 +2499,7 @@ index 683ffe7..543add2 100644
      const undecodable = new Map<string, YencDecodeError>();
      let lastTransient: NntpError | null = null;
      let lastUnreachable: NntpError | null = null;
-@@ -593,6 +609,7 @@ export class LocalSegmentFetcher implements SegmentFetcher {
+@@ -593,6 +614,7 @@ export class LocalSegmentFetcher implements SegmentFetcher {
            signal,
          });
          if (nzbHash) this.affinity.record(nzbHash, pool.id, false, 'body');
@@ -2332,7 +2507,7 @@ index 683ffe7..543add2 100644
          this.stats.record({
            type: 'segment_fetched',
            providerId: pool.id,
-@@ -614,6 +631,8 @@ export class LocalSegmentFetcher implements SegmentFetcher {
+@@ -614,6 +636,8 @@ export class LocalSegmentFetcher implements SegmentFetcher {
          if (signal?.aborted) throw err;
          if (err instanceof NntpError && err.kind === 'article_not_found') {
            notFound.add(pool.id);
@@ -2341,7 +2516,7 @@ index 683ffe7..543add2 100644
            if (nzbHash) this.affinity.record(nzbHash, pool.id, true, 'body');
            this.stats.record({ type: 'segment_missing', providerId: pool.id });
            logger.debug(
-@@ -699,9 +718,14 @@ export class LocalSegmentFetcher implements SegmentFetcher {
+@@ -699,9 +723,14 @@ export class LocalSegmentFetcher implements SegmentFetcher {
        { messageId: segment.messageId, notFoundOn: [...notFound] },
        'article not found on any provider'
      );
@@ -2433,3 +2608,42 @@ index f471f0a..528a332 100644
  /**
   * Repair NZBs that wrap every article in its own `<file>` element instead of
   * listing a file's articles as `<segment>`s of one `<file>`.
+diff --git a/packages/core/src/usenet/pool/inspect/census.ts b/packages/core/src/usenet/pool/inspect/census.ts
+index c19f4d6..36ac62d 100644
+--- a/packages/core/src/usenet/pool/inspect/census.ts
++++ b/packages/core/src/usenet/pool/inspect/census.ts
+@@ -429,7 +429,8 @@ export function startCensus(
+           seg,
+           providerId,
+           ac.signal,
+-          CommandPriority.Idle
++          CommandPriority.Idle,
++          nzb.hash
+         )
+       ).catch(() => 'unreachable' as const);
+       if (outcome === 'not_found') lied = true;
+diff --git a/packages/core/src/usenet/pool/multi-provider-pool.ts b/packages/core/src/usenet/pool/multi-provider-pool.ts
+index 85772f8..20f62ad 100644
+--- a/packages/core/src/usenet/pool/multi-provider-pool.ts
++++ b/packages/core/src/usenet/pool/multi-provider-pool.ts
+@@ -538,7 +538,9 @@ export class MultiProviderPool {
+     segment: NzbSegmentRef,
+     providerId: string,
+     signal?: AbortSignal,
+-    priority: CommandPriority = CommandPriority.Low
++    priority: CommandPriority = CommandPriority.Low,
++    /** The post the segment belongs to, so a live 430 can be recorded. */
++    nzbHash?: string
+   ): Promise<'ok' | 'not_found' | 'unreachable'> {
+     const releaseGlobal = await this.globalDownloads.acquire(priority, signal);
+     const wire = this.wireTracker();
+@@ -548,7 +550,8 @@ export class MultiProviderPool {
+         providerId,
+         signal,
+         wire.start,
+-        priority
++        priority,
++        nzbHash
+       );
+     } finally {
+       wire.end();
