@@ -43,6 +43,9 @@ with the option keep the stored value, which is ignored.
 | `RELEASE_BLOCKLIST_SUBSCRIPTION_TRUST` | `full`, `corroborate` or `observe` (default). `observe` stores and counts the list without filtering anything. |
 | `RELEASE_BLOCKLIST_SUBSCRIPTION_REFRESH` | Seconds between fetches of the subscribed list, 60 to 2592000 (default 3600). |
 | `RELEASE_BLOCKLIST_SUBSCRIPTION_NAME` | Name shown for it on the Blocklists page (default `Release health source`). |
+| `RELEASE_HEALTH_REPORT_URL` | An http(s) endpoint that receives, as JSON observations, what the built-in Usenet engine proved about a release: release keys only (`wd1`/`nh1`), never a title, URL or NZB. A verdict is sent only with first-hand evidence from that job: `missing` with the hosts of the providers that answered 430 for an article live (none merely unreachable, never a cached miss), for a post at least two days old; `defect` (`encrypted`) for an encrypted archive with no password supplied. Every other blocklist mark or retraction, and every NZB handed to a StremThru store with a search-time key, is sent as a pairing of the keys only. Nothing is sent for a post with a message-id that is not canonical. See `patches/57-release-health-reports.patch`. |
+| `RETENTION_RELAY_URL` | Base URL of a retention relay (`/check`, then `/signal` for keys it wants). A post's message-ids are offered for a provider host in `RETENTION_RELAY_HOSTS` once the built-in engine has read every one of them from that host, or, with `repair`, when that host answered one of them 430 live on a post at least two days old. |
+| `RETENTION_RELAY_HOSTS` | Comma-separated provider hostnames for `RETENTION_RELAY_URL`. Empty sends nothing. |
 
 `SECRET_KEY` in the Dockerfile is a placeholder to let the smoke test start the
 app. **It is not a usable key.** Any deployment must supply its own — it encrypts
