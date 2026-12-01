@@ -406,7 +406,7 @@ index fd609a6..14707bc 100644
      return {
        tmdbReadAccessToken: userData.tmdbAccessToken,
 diff --git a/packages/core/src/release-blocklist/evaluate.ts b/packages/core/src/release-blocklist/evaluate.ts
-index fd3bd19..5eadb62 100644
+index fd3bd19..dde7f1e 100644
 --- a/packages/core/src/release-blocklist/evaluate.ts
 +++ b/packages/core/src/release-blocklist/evaluate.ts
 @@ -86,6 +86,23 @@ function inScope(
@@ -433,17 +433,30 @@ index fd3bd19..5eadb62 100644
  /**
   * Reduce one release's per-source verdicts to a filter decision:
   * - `observe` rows never filter
-@@ -94,7 +111,8 @@ function inScope(
+@@ -94,7 +111,9 @@ function inScope(
   * - non-local rows must pass the backbone gate when it is active
   *
   * Gating is inactive when the mode is `off` or this instance has no known
 - * backbones.
-+ * backbones, except for rows from `scopeRequiresBackbones` sources: with no
-+ * known backbones their scoped verdicts apply only on a trusted backbone.
++ * backbones, except for rows from `scopeRequiresBackbones` sources: those are
++ * scoped by `requestBackbones` when the instance has none, and with no known
++ * backbones at all their scoped verdicts apply only on a trusted backbone.
   */
  export function evaluateSourceVerdicts(
    rows: readonly SourceVerdictRow[],
-@@ -111,12 +129,23 @@ export function evaluateSourceVerdicts(
+@@ -105,24 +124,43 @@ export function evaluateSourceVerdicts(
+     opts.gateMode === 'off'
+       ? new Set<string>()
+       : normalizeSet(opts.myBackbones, opts.grouping);
+-  const gateActive = opts.gateMode !== 'off' && myRoots.size > 0;
++  // A request's gateway backbones count only for the strict sources, and
++  // only where the instance has none of its own.
++  const strictRoots =
++    myRoots.size === 0 && opts.gateMode !== 'off' && opts.requestBackbones
++      ? normalizeSet(opts.requestBackbones, opts.grouping)
++      : myRoots;
+   const trustedRoots = normalizeTrustedSet(
+     opts.trustedBackbones,
      opts.grouping
    );
  
@@ -455,11 +468,14 @@ index fd3bd19..5eadb62 100644
  
    for (const row of rows) {
      if (row.trust === 'observe') continue;
++    const strict = strictSources.has(row.sourceId);
++    const roots = strict ? strictRoots : myRoots;
++    const gateActive = opts.gateMode !== 'off' && roots.size > 0;
 +    if (
 +      opts.gateMode !== 'off' &&
-+      myRoots.size === 0 &&
++      roots.size === 0 &&
 +      !row.isLocal &&
-+      strictSources.has(row.sourceId) &&
++      strict &&
 +      !scopedToTrusted(row.backbones, trustedRoots, opts.grouping)
 +    ) {
 +      continue;
@@ -467,8 +483,15 @@ index fd3bd19..5eadb62 100644
      if (
        gateActive &&
        !row.isLocal &&
+       !inScope(
+         row.backbones,
+-        myRoots,
++        roots,
+         trustedRoots,
+         opts.gateMode as 'overlap' | 'covers',
+         opts.grouping
 diff --git a/packages/core/src/release-blocklist/filter.ts b/packages/core/src/release-blocklist/filter.ts
-index 07e21b8..5b035d2 100644
+index 07e21b8..61d70bb 100644
 --- a/packages/core/src/release-blocklist/filter.ts
 +++ b/packages/core/src/release-blocklist/filter.ts
 @@ -2,6 +2,7 @@ import { config } from '../config/index.js';
@@ -487,14 +510,16 @@ index 07e21b8..5b035d2 100644
    };
  }
  
-@@ -31,10 +33,15 @@ export function blocklistEvalOptions(): BlocklistEvalOptions {
+@@ -31,10 +33,17 @@ export function blocklistEvalOptions(): BlocklistEvalOptions {
   * Drop blocklisted streams from a stream list. Fails open on any store
   * error, and shows everything when every stream is flagged so the viewer
   * is never left with an empty list.
 + *
 + * `fallbackBackbones` supplies the backbones this request's usenet streams
 + * are fetched from when the instance has no providers of its own (a stream
-+ * gateway account, say). It is only asked once there is something to judge.
++ * gateway account, say). They scope the subscribed list's verdicts only;
++ * every other source is judged exactly as upstream judges it. It is only
++ * asked once the subscribed list has something to judge.
   */
  export async function applyReleaseBlocklist<T extends BlocklistKeyableStream>(
    streams: T[],
@@ -504,7 +529,7 @@ index 07e21b8..5b035d2 100644
  ): Promise<T[]> {
    if (streams.length === 0 || !config.releaseBlocklist.enabled) return streams;
    try {
-@@ -47,9 +54,27 @@ export async function applyReleaseBlocklist<T extends BlocklistKeyableStream>(
+@@ -47,9 +56,27 @@ export async function applyReleaseBlocklist<T extends BlocklistKeyableStream>(
      }
      if (keys.size === 0) return streams;
  
@@ -521,7 +546,7 @@ index 07e21b8..5b035d2 100644
 +        opts.scopeRequiresBackbones ?? []
 +      ))
 +    ) {
-+      opts.myBackbones = await fallbackBackbones().catch((err) => {
++      opts.requestBackbones = await fallbackBackbones().catch((err) => {
 +        logger.warn(`could not resolve request backbones: ${err}`);
 +        return [];
 +      });
@@ -768,10 +793,10 @@ index 0000000..1fc5b5f
 +});
 diff --git a/packages/core/src/release-blocklist/subscription.test.ts b/packages/core/src/release-blocklist/subscription.test.ts
 new file mode 100644
-index 0000000..4d928dd
+index 0000000..48bf52f
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/subscription.test.ts
-@@ -0,0 +1,701 @@
+@@ -0,0 +1,788 @@
 +import assert from 'node:assert/strict';
 +import { after, before, beforeEach, describe, it, mock } from 'node:test';
 +import { mkdtempSync, rmSync } from 'node:fs';
@@ -1473,6 +1498,93 @@ index 0000000..4d928dd
 +    assert.equal(storeRequests, 1);
 +  });
 +});
++
++describe('gateway backbones scope only the subscribed list', () => {
++  it('a dashboard verdict filters the same with or without a subscription match beside it', async () => {
++    // The subscribed list: an Eweka-scoped and an Omicron-scoped verdict.
++    listBody = list([
++      { k: key(11), v: 'dead', n: 1, at: 1, bk: ['eweka-internet-services'] },
++      { k: key(12), v: 'dead', n: 1, at: 1, bk: ['omicron'] },
++    ]);
++    await setEnv({
++      RELEASE_BLOCKLIST_SUBSCRIPTION_URL: `${LIST}/list`,
++      RELEASE_BLOCKLIST_SUBSCRIPTION_TRUST: 'full',
++      RELEASE_BLOCKLIST_BACKBONE_SCOPE: 'covers',
++    });
++    await syncSubscriptionSource();
++    await ReleaseBlocklistRemoteService.refreshOne(
++      (await ReleaseBlocklistRepository.getSource(SUBSCRIPTION_SOURCE_ID))!
++    );
++    // A list added by hand: an Omicron-scoped verdict.
++    const manual = await ReleaseBlocklistRepository.addSource({
++      kind: 'remote',
++      name: 'by hand',
++      url: 'https://lists.example.com/list',
++      trust: 'full',
++    });
++    await ReleaseBlocklistRepository.bulkReplace(manual.id, [
++      { k: key(10), v: 'dead', n: 1, at: 1, bk: ['omicron'] },
++    ]);
++    // The gateway is on Eweka.
++    storeUser = { usenet_hosts: [EWEKA_HOST] };
++    let n = 0;
++    const filter = (keys: string[]) =>
++      new StreamFilterer({
++        services: [
++          { id: 'torbox', enabled: true, credentials: { apiKey: `k-iso-${++n}` } },
++        ],
++      })
++        .filterBlocklisted(keys.map(usenetStream))
++        .then((out: Array<{ releaseKey: string }>) => out.map((s) => s.releaseKey));
++
++    // Alone: no gateway lookup, so the hand-added list is judged as upstream
++    // judges an instance without backbones: it applies.
++    assert.deepEqual(await filter([key(10), key(99)]), [key(99)]);
++    assert.equal(storeRequests, 0);
++
++    // Beside a subscription match (which looks the gateway up): the same.
++    // The subscription itself is scoped by the gateway: the Eweka verdict
++    // filters, the Omicron one does not.
++    assert.deepEqual(
++      await filter([key(10), key(11), key(12), key(99)]),
++      [key(12), key(99)]
++    );
++    assert.equal(storeRequests, 1);
++  });
++
++  it('the evaluator applies request backbones to strict sources only', () => {
++    const opts = {
++      quorum: 1,
++      gateMode: 'covers' as const,
++      grouping: 'backbone' as const,
++      myBackbones: [] as string[],
++      trustedBackbones: [] as string[],
++      scopeRequiresBackbones: ['strict'],
++      requestBackbones: [EWEKA_HOST],
++    };
++    const row = (sourceId: string, backbones: string[]) => ({
++      sourceId,
++      isLocal: false,
++      trust: 'full' as const,
++      verdict: 'dead' as const,
++      backbones,
++    });
++    assert.equal(evaluateSourceVerdicts([row('other', ['omicron'])], opts).filtered, true);
++    assert.equal(evaluateSourceVerdicts([row('strict', ['omicron'])], opts).filtered, false);
++    assert.equal(
++      evaluateSourceVerdicts([row('strict', ['eweka-internet-services'])], opts).filtered,
++      true
++    );
++    // The instance's own backbones, when it has them, win for every source.
++    assert.equal(
++      evaluateSourceVerdicts([row('strict', ['eweka-internet-services'])], {
++        ...opts,
++        myBackbones: [OMICRON_HOST],
++      }).filtered,
++      false
++    );
++  });
++});
 diff --git a/packages/core/src/release-blocklist/subscription.ts b/packages/core/src/release-blocklist/subscription.ts
 new file mode 100644
 index 0000000..10b95e0
@@ -1639,10 +1751,10 @@ index 0000000..10b95e0
 +  return { action, refresh: refresh && current.enabled };
 +}
 diff --git a/packages/core/src/release-blocklist/types.ts b/packages/core/src/release-blocklist/types.ts
-index 691b6d9..9097477 100644
+index 691b6d9..9a40700 100644
 --- a/packages/core/src/release-blocklist/types.ts
 +++ b/packages/core/src/release-blocklist/types.ts
-@@ -129,6 +129,12 @@ export interface BlocklistEvalOptions {
+@@ -129,6 +129,18 @@ export interface BlocklistEvalOptions {
    myBackbones: string[];
    /** Extra backbones honoured under scope even though they are not mine. */
    trustedBackbones: string[];
@@ -1652,6 +1764,12 @@ index 691b6d9..9097477 100644
 +   * applied everywhere; its unscoped verdicts still apply.
 +   */
 +  scopeRequiresBackbones?: readonly string[];
++  /**
++   * Backbones that stand in for `myBackbones` for the `scopeRequiresBackbones`
++   * sources only (a request's stream gateway, when the instance has no
++   * providers of its own). Every other source is judged as if absent.
++   */
++  requestBackbones?: string[];
  }
  
  /** Outcome of evaluating one release key against all enabled sources. */
