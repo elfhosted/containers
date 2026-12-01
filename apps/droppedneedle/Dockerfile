@@ -9,8 +9,8 @@ RUN apk add --no-cache git
 RUN git clone --depth 1 -b ${VERSION} https://github.com/DroppedNeedle/DroppedNeedle.git /source
 COPY apps/droppedneedle/patches/*.patch /patches/
 # 01-cache-endpoints.patch: AUDIODB_API_BASE, LISTENBRAINZ_API_BASE,
-# MUSICBRAINZ_API_BASE (BrainzMash) and MUSICBRAINZ_OFFICIAL_API_BASE replace
-# those API roots, and AUDIODB_RATE_LIMIT_RPS replaces TheAudioDB's free-key
+# LISTENBRAINZ_LABS_API_BASE, MUSICBRAINZ_API_BASE (BrainzMash) and
+# MUSICBRAINZ_OFFICIAL_API_BASE replace those API roots, and AUDIODB_RATE_LIMIT_RPS replaces TheAudioDB's free-key
 # rate. Each unset keeps upstream's behaviour.
 RUN set -e; cd /source; for p in /patches/*.patch; do echo "Applying $p..."; git apply "$p"; done
 
