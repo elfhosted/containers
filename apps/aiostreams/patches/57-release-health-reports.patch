@@ -132,10 +132,10 @@ index 1ef7c77..4f444ee 100644
          status: usenetDownload.status,
 diff --git a/packages/core/src/release-blocklist/health-reports.test.ts b/packages/core/src/release-blocklist/health-reports.test.ts
 new file mode 100644
-index 0000000..4fcd5f4
+index 0000000..749e7bb
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/health-reports.test.ts
-@@ -0,0 +1,1474 @@
+@@ -0,0 +1,1528 @@
 +import assert from 'node:assert/strict';
 +import { after, before, beforeEach, describe, it, mock } from 'node:test';
 +import { mkdtempSync, rmSync } from 'node:fs';
@@ -146,6 +146,8 @@ index 0000000..4fcd5f4
 +import { join } from 'node:path';
 +
 +const scratch = mkdtempSync(join(tmpdir(), 'release-health-'));
++/** Makes message-ids unique per run: the engine's segment cache outlives a test process. */
++const RUN = `${process.pid}-${Date.now()}`;
 +// Read at start-up: a user the built-in Usenet service can authorise as.
 +process.env.AIOSTREAMS_AUTH = 'tester:test-pass';
 +
@@ -1221,7 +1223,7 @@ index 0000000..4fcd5f4
 +  function sevenPartPost(prefix: string, body?: Buffer, PARTS = 7, PART = 200) {
 +    const file =
 +      body ?? Buffer.concat([TINY_MKV, Buffer.alloc(PART * PARTS - TINY_MKV.length)]);
-+    const ids = Array.from({ length: PARTS }, (_, i) => `${prefix}-${i + 1}@x`);
++    const ids = Array.from({ length: PARTS }, (_, i) => `${prefix}-${i + 1}-${RUN}@x`);
 +    ids.forEach((id, i) =>
 +      articles.set(id, yencPart(file.subarray(i * PART, (i + 1) * PART), i + 1, PARTS, i * PART, file.length))
 +    );
@@ -1365,6 +1367,58 @@ index 0000000..4fcd5f4
 +    assert.deepEqual(observations(), pairing(nzb), 'a stream open pairs too');
 +  });
 +
++  it('a cached library play after a restart counts its warm read for the relay', async () => {
++    const providers = await serve('ok');
++    await setEnv({ ...ON, USENET_PROVIDERS: JSON.stringify(providers) });
++    const id = `wr-movie-${RUN}@x`;
++    articles.set(id, yencPart(TINY_MKV, 1, 1, 0, TINY_MKV.length));
++    const xml = Buffer.from(
++      `<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">` +
++        `<file poster="p" date="${now() - 10 * DAY}" subject="x [1/1] &quot;movie.mkv&quot; yEnc (1/1)">` +
++        `<groups><group>a.b</group></groups><segments>` +
++        `<segment bytes="${TINY_MKV.length}" number="1">${id}</segment></segments></file></nzb>`
++    );
++    const nzb = await parseNzb(xml);
++    nzbs.set('wr.nzb', xml);
++    const url = `${HUB}/nzb/wr.nzb`;
++    // Imported earlier, with the relay off.
++    assert.equal(await play(url, nzb, nzb.hash, providers), 'available');
++    await settle();
++
++    // A restart: no warm engine, no tracked posts. The relay is on now.
++    const { usenetEngineRegistry } = await import('../usenet/integration/engine.js');
++    usenetEngineRegistry.invalidate();
++    relayMod.resetRetentionRelayForTests();
++    await setEnv({
++      ...ON,
++      RETENTION_RELAY_URL: `${HUB}/relay`,
++      RETENTION_RELAY_HOSTS: '127.0.0.1',
++      USENET_PROVIDERS: JSON.stringify(providers),
++    });
++    received = [];
++    reports.resetHealthReportsForTests();
++    const { NativeUsenetService } = await import('../debrid/aiostreams.js');
++    const service = new NativeUsenetService({
++      token: Buffer.from(JSON.stringify({ aiostreamsAuth: 'tester:test-pass' })).toString('base64url'),
++    } as any);
++    await service.resolve(
++      { type: 'usenet', nzb: url, hash: nzb.hash, releaseKey: WD1, filename: 'movie.mkv' } as any,
++      'movie.mkv'
++    );
++    const until = Date.now() + 15000;
++    const keeps = () =>
++      received.filter((r) => r.path === '/relay/signal' && !r.body.repair);
++    while (keeps().length === 0 && Date.now() < until) {
++      await new Promise((r) => setTimeout(r, 100));
++    }
++    await settle();
++    delete process.env.USENET_PROVIDERS;
++    assert.deepEqual(
++      keeps().map((r) => [r.body.host, r.body.msgids]),
++      [['127.0.0.1', [id]]]
++    );
++  });
++
 +  it('articles read only while inspecting count toward a keep signal', async () => {
 +    const providers = await serve('ok');
 +    await setEnv({
@@ -1373,8 +1427,8 @@ index 0000000..4fcd5f4
 +      RETENTION_RELAY_HOSTS: '127.0.0.1',
 +      USENET_PROVIDERS: JSON.stringify(providers),
 +    });
-+    const movie = 'ks-movie@x';
-+    const sidecar = 'ks-nfo@x';
++    const movie = `ks-movie-${RUN}@x`;
++    const sidecar = `ks-nfo-${RUN}@x`;
 +    articles.set(movie, yencPart(TINY_MKV, 1, 1, 0, TINY_MKV.length));
 +    const nfo = Buffer.from('a small text sidecar\n'.repeat(10));
 +    articles.set(sidecar, yencPart(nfo, 1, 1, 0, nfo.length));
@@ -1612,11 +1666,12 @@ index 0000000..4fcd5f4
 +});
 diff --git a/packages/core/src/release-blocklist/health-reports.ts b/packages/core/src/release-blocklist/health-reports.ts
 new file mode 100644
-index 0000000..53c0729
+index 0000000..2e4b181
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/health-reports.ts
-@@ -0,0 +1,320 @@
+@@ -0,0 +1,328 @@
 +import { config } from '../config/index.js';
++import { exactUrlDispatcher } from '../utils/private-addresses.js';
 +import { createLogger } from '../logging/logger.js';
 +import { nzbContentKey, releaseKeyKind } from './keys.js';
 +
@@ -1709,7 +1764,12 @@ index 0000000..53c0729
 +  return [...ids].sort();
 +}
 +
-+/** POST JSON, resolving to whether a 2xx came back. Never throws. */
++/**
++ * POST JSON to an endpoint the operator configured, resolving to whether a
++ * 2xx came back. Never throws. The request may reach that exact URL on a
++ * private address (the rest of its host stays behind the address guard), and
++ * a redirect is not followed: it counts as a failure.
++ */
 +export async function postJson(
 +  url: string,
 +  body: unknown
@@ -1720,7 +1780,9 @@ index 0000000..53c0729
 +      headers: { 'content-type': 'application/json' },
 +      body: JSON.stringify(body),
 +      signal: AbortSignal.timeout(POST_TIMEOUT_MS),
-+    });
++      redirect: 'manual',
++      dispatcher: exactUrlDispatcher(),
++    } as RequestInit);
 +    const json = await res.json().catch(() => undefined);
 +    return { ok: res.ok, json };
 +  } catch (err) {
@@ -2166,6 +2228,45 @@ index 0000000..78439b7
 +export function resetRetentionRelayForTests(): void {
 +  tracked.clear();
 +}
+diff --git a/packages/core/src/release-blocklist/subscription-guard.test.ts b/packages/core/src/release-blocklist/subscription-guard.test.ts
+index 1fc5b5f..bd260b9 100644
+--- a/packages/core/src/release-blocklist/subscription-guard.test.ts
++++ b/packages/core/src/release-blocklist/subscription-guard.test.ts
+@@ -62,10 +62,13 @@ const { ReleaseBlocklistRemoteService } = await import('./remote.js');
+ const { syncSubscriptionSource, SUBSCRIPTION_SOURCE_ID } = await import(
+   './subscription.js'
+ );
++const { postJson } = await import('./health-reports.js');
+ 
+ async function setEnv(values: Record<string, string | undefined>) {
+   for (const key of [
+     'RELEASE_BLOCKLIST_SUBSCRIPTION_URL',
++    'RELEASE_HEALTH_REPORT_URL',
++    'RETENTION_RELAY_URL',
+   ]) {
+     delete process.env[key];
+   }
+@@ -139,4 +142,20 @@ describe('a subscription on a private address, through the connection guard', ()
+     assert.match(res, /^refused/);
+     assert.deepEqual(seen, ['GET /redirect']);
+   });
++
++  it('a configured report endpoint is reachable; the rest of its host is not', async () => {
++    await setEnv({ RELEASE_HEALTH_REPORT_URL: at('/obs') });
++    seen.length = 0;
++    assert.equal((await postJson(at('/obs'), { observations: [] })).ok, true);
++    assert.match(await get(at('/list')), /^refused/);
++    assert.deepEqual(seen, ['POST /obs']);
++  });
++
++  it('a configured retention relay is reachable; the rest of its host is not', async () => {
++    await setEnv({ RETENTION_RELAY_URL: at('/relay') });
++    seen.length = 0;
++    assert.equal((await postJson(at('/relay/check'), { keys: [] })).ok, true);
++    assert.match(await get(at('/list')), /^refused/);
++    assert.deepEqual(seen, ['POST /relay/check']);
++  });
+ });
 diff --git a/packages/core/src/usenet/integration/census-shadow.ts b/packages/core/src/usenet/integration/census-shadow.ts
 index aa91cdd..5fac028 100644
 --- a/packages/core/src/usenet/integration/census-shadow.ts
@@ -2375,7 +2476,7 @@ index bc359b7..a91e3e5 100644
  }
  
 diff --git a/packages/core/src/usenet/integration/stream-session.ts b/packages/core/src/usenet/integration/stream-session.ts
-index 2d1bdb2..1979b86 100644
+index 2d1bdb2..15fd53c 100644
 --- a/packages/core/src/usenet/integration/stream-session.ts
 +++ b/packages/core/src/usenet/integration/stream-session.ts
 @@ -48,7 +48,18 @@ import {
@@ -2455,15 +2556,18 @@ index 2d1bdb2..1979b86 100644
    fileIndex?: number;
    innerPath?: string;
    providers: ProviderConfig[];
-@@ -197,6 +251,7 @@ export function warmUsenetStreamTarget(target: {
+@@ -197,6 +251,10 @@ export function warmUsenetStreamTarget(target: {
  }): void {
    void (async () => {
      const nzb = await parseNzbCached(target.hash, await fetchNzb(target.nzb));
 +    reportPostPairing(target.releaseKey, nzb);
++    // The warm read is a real read: count it for the relay, which a cached
++    // entry (no import this process) has not been told about yet.
++    trackPostForRelay(nzb);
      let layout: unknown;
      if (target.innerPath) {
        const entry = await UsenetLibraryRepository.get(target.hash);
-@@ -295,7 +350,8 @@ function holeHooksFor(
+@@ -295,7 +353,8 @@ function holeHooksFor(
    hash: string,
    decoded: UsenetStreamToken,
    entry: UsenetLibraryEntry | undefined,
@@ -2473,7 +2577,7 @@ index 2d1bdb2..1979b86 100644
  ): { hooks: HoleHooks; holeBytes: HoleByteMap } {
    // onHole is synchronous in the pad path, so every hole registers here
    // before its zeros reach the serving transform.
-@@ -379,6 +435,9 @@ function holeHooksFor(
+@@ -379,6 +438,9 @@ function holeHooksFor(
        code
      ).catch(() => {});
      // Pad caps only trip on damage confirmed against every provider.
@@ -2483,7 +2587,7 @@ index 2d1bdb2..1979b86 100644
      markReleaseDead(decoded.releaseKey, nzbContentKey(hash));
      condemnArrDownload(hash, 'failed');
      // Drop the warm session so a player retry re-opens fresh and sees the
-@@ -528,9 +587,12 @@ async function getStreamSession(
+@@ -528,9 +590,12 @@ async function getStreamSession(
      // hash. Every library read/write below
      // must use the canonical hash or it would patch/poison a stray row.
      const hash = await canonicaliseNzbHash(decoded.hash, nzb, decoded.nzb);
@@ -2496,7 +2600,7 @@ index 2d1bdb2..1979b86 100644
      // Fetched up-front: seeds the hole hooks (persisted hole map → replay
      // pre-pad) and provides addedAt for Last-Modified below.
      const entry = await UsenetLibraryRepository.get(hash).catch(
-@@ -540,7 +602,8 @@ async function getStreamSession(
+@@ -540,7 +605,8 @@ async function getStreamSession(
        hash,
        decoded,
        entry,
@@ -2506,7 +2610,7 @@ index 2d1bdb2..1979b86 100644
      );
  
      let stream: SeekableStream | undefined;
-@@ -625,6 +688,11 @@ async function getStreamSession(
+@@ -625,6 +691,11 @@ async function getStreamSession(
          // archive is un-streamable for everyone (global); an all-provider
          // article miss is backbone-scoped evidence.
          if (err instanceof ArticleNotFoundError && err.allProviders) {
@@ -2811,3 +2915,16 @@ index 85772f8..20f62ad 100644
        );
      } finally {
        wire.end();
+diff --git a/packages/core/src/utils/private-addresses.ts b/packages/core/src/utils/private-addresses.ts
+index b449807..37ec292 100644
+--- a/packages/core/src/utils/private-addresses.ts
++++ b/packages/core/src/utils/private-addresses.ts
+@@ -67,6 +67,8 @@ function collect(value: unknown, out: Set<string>, depth = 0): void {
+  */
+ const EXACT_URL_SETTINGS: ReadonlyArray<readonly [string, string]> = [
+   ['releaseBlocklist', 'subscriptionUrl'],
++  ['releaseBlocklist', 'healthReportUrl'],
++  ['releaseBlocklist', 'retentionRelayUrl'],
+ ];
+ 
+ function withoutExactUrlSettings(current: unknown): unknown {
