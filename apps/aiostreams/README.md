@@ -39,6 +39,10 @@ with the option keep the stored value, which is ignored.
 | Variable | Effect |
 |---|---|
 | `INDEXER_EGRESS_PROXY` | An `http://` or `https://` forward proxy URL (optional `user:password@` and port; no path, query or fragment). When set, every Newznab API call and every NZB this process grabs itself is sent through it, in place of the forwarding endpoints, `REPLAY_BYPASS_HOSTS`, `BUILTIN_NAB_HTTP_PROXY` and `ADDON_PROXY`. Loopback, private (including names that resolve to private addresses), single-label and cluster-local destinations keep their usual route. An invalid value is logged once (without the value) and ignored. See `patches/49-indexer-egress-proxy.patch`. |
+| `RELEASE_BLOCKLIST_SUBSCRIPTION_URL` | An http(s) release blocklist URL subscribed to at start-up, as if added on the Blocklists page. Created once (an existing subscription to the same URL is taken over, never duplicated), brought in line with the settings below on every start, and removed when the variable is cleared. Only this exact URL is let past the list fetcher's private-address check. Backbone-scoped verdicts from it apply only once the instance knows its backbones: from its own Usenet providers, or else from the Usenet hosts a usenet-capable StremThru store account reports for the requesting user. With neither, only unscoped verdicts apply. See `patches/56-release-blocklist-subscription.patch`. |
+| `RELEASE_BLOCKLIST_SUBSCRIPTION_TRUST` | `full`, `corroborate` or `observe` (default). `observe` stores and counts the list without filtering anything. |
+| `RELEASE_BLOCKLIST_SUBSCRIPTION_REFRESH` | Seconds between fetches of the subscribed list, 60 to 2592000 (default 3600). |
+| `RELEASE_BLOCKLIST_SUBSCRIPTION_NAME` | Name shown for it on the Blocklists page (default `Release health source`). |
 
 `SECRET_KEY` in the Dockerfile is a placeholder to let the smoke test start the
 app. **It is not a usable key.** Any deployment must supply its own — it encrypts
