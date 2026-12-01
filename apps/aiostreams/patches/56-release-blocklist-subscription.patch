@@ -1,0 +1,1963 @@
+diff --git a/packages/core/src/config/schema/release-blocklist.ts b/packages/core/src/config/schema/release-blocklist.ts
+index f3f02e1..0070d52 100644
+--- a/packages/core/src/config/schema/release-blocklist.ts
++++ b/packages/core/src/config/schema/release-blocklist.ts
+@@ -1,8 +1,14 @@
+ import { z } from 'zod';
+-import { commaSeparatedList, positiveInt } from './helpers.js';
++import {
++  commaSeparatedList,
++  optionalUrlString,
++  positiveInt,
++} from './helpers.js';
+ import type { RuntimeConfigSection } from '../types.js';
+ 
+ const PUBLIC_EXPORT_UI = { hidden: true } as const;
++/** Set from the environment; the Blocklists page shows the source itself. */
++const SUBSCRIPTION_UI = { hidden: true } as const;
+ 
+ export const releaseBlocklistSchema = {
+   enabled: {
+@@ -57,6 +63,50 @@ export const releaseBlocklistSchema = {
+     requiresRestart: false,
+     secret: false,
+   },
++  subscriptionUrl: {
++    schema: optionalUrlString,
++    default: null as string | null,
++    label: 'Subscribed list URL',
++    description:
++      'An http(s) list URL to subscribe to at start-up, as if added on the Blocklists page. The source is created once and kept in step with these settings on every start; clearing the URL removes it. Its address is reachable even when private addresses are disallowed. Shared verdicts from it that are scoped to backbones only apply once this instance knows which backbones it uses.',
++    env: 'RELEASE_BLOCKLIST_SUBSCRIPTION_URL',
++    requiresRestart: true,
++    secret: false,
++    ui: SUBSCRIPTION_UI,
++  },
++  subscriptionTrust: {
++    schema: z.enum(['full', 'corroborate', 'observe']),
++    default: 'observe' as const,
++    label: 'Subscribed list trust',
++    description:
++      'Trust for the subscribed list. **observe** stores and counts its verdicts without filtering anything.',
++    env: 'RELEASE_BLOCKLIST_SUBSCRIPTION_TRUST',
++    requiresRestart: true,
++    secret: false,
++    ui: SUBSCRIPTION_UI,
++  },
++  subscriptionRefresh: {
++    schema: positiveInt.refine((n) => n >= 60 && n <= 30 * 24 * 3600, {
++      message: 'Refresh must be between 60 seconds and 30 days.',
++    }),
++    default: 3600,
++    label: 'Subscribed list refresh (seconds)',
++    description: 'How often the subscribed list is fetched again.',
++    env: 'RELEASE_BLOCKLIST_SUBSCRIPTION_REFRESH',
++    requiresRestart: true,
++    secret: false,
++    ui: SUBSCRIPTION_UI,
++  },
++  subscriptionName: {
++    schema: z.string().trim().min(1).max(120),
++    default: 'Release health source',
++    label: 'Subscribed list name',
++    description: 'Name shown for the subscribed list on the Blocklists page.',
++    env: 'RELEASE_BLOCKLIST_SUBSCRIPTION_NAME',
++    requiresRestart: true,
++    secret: false,
++    ui: SUBSCRIPTION_UI,
++  },
+   publicExport: {
+     schema: z.boolean(),
+     default: false,
+diff --git a/packages/core/src/db/repositories/release-blocklist.ts b/packages/core/src/db/repositories/release-blocklist.ts
+index 652f9e3..cdbce3f 100644
+--- a/packages/core/src/db/repositories/release-blocklist.ts
++++ b/packages/core/src/db/repositories/release-blocklist.ts
+@@ -304,6 +304,44 @@ export class ReleaseBlocklistRepository {
+     return result;
+   }
+ 
++  /**
++   * Whether any of these Usenet keys has a verdict, from one of `sourceIds`,
++   * that is enabled, trusted enough to filter (`full` or `corroborate`),
++   * scoped to backbones and not overridden.
++   */
++  static async hasActionableScopedUsenetEntries(
++    keys: string[],
++    sourceIds: readonly string[]
++  ): Promise<boolean> {
++    const usenet = [
++      ...new Set(keys.filter((k) => releaseKeyKind(k) === 'usenet')),
++    ];
++    if (usenet.length === 0 || sourceIds.length === 0) return false;
++    const ids = join(sourceIds.map((id) => sql`${id}`));
++    for (let i = 0; i < usenet.length; i += KEY_CHUNK_SIZE) {
++      const chunk = join(
++        usenet.slice(i, i + KEY_CHUNK_SIZE).map((k) => sql`${k}`)
++      );
++      const row = await getDb().maybeOne(
++        sql`SELECT 1 AS present
++            FROM release_blocklist_entries e
++            JOIN release_blocklist_keys kt ON kt.id = e.key_id
++            JOIN release_blocklist_sources s ON s.rid = e.source_rid
++            JOIN release_blocklist_backbone_sets bs ON bs.id = e.backbones_id
++            LEFT JOIN release_blocklist_overrides o ON o.k = kt.k
++            WHERE kt.k IN (${chunk})
++              AND s.id IN (${ids})
++              AND s.enabled = 1
++              AND s.trust IN ('full','corroborate')
++              AND bs.csv <> ''
++              AND o.k IS NULL
++            LIMIT 1`
++      );
++      if (row) return true;
++    }
++    return false;
++  }
++
+   /** Whether this instance's own list flags the key, any verdict. */
+   static async isLocallyBlocked(key: string): Promise<boolean> {
+     if (!isValidReleaseKey(key)) return false;
+@@ -527,6 +565,47 @@ export class ReleaseBlocklistRepository {
+     return source;
+   }
+ 
++  /**
++   * Insert a remote source under a fixed id. Does nothing when that id
++   * already exists, so concurrent callers create it once. Returns whether
++   * this call inserted it.
++   */
++  static async addSourceWithId(
++    id: string,
++    input: {
++      name: string;
++      url: string;
++      trust: BlocklistTrust;
++      refreshSeconds: number;
++    }
++  ): Promise<boolean> {
++    const result = await getDb().exec(
++      sql`INSERT INTO release_blocklist_sources
++            (id, kind, name, url, enabled, trust, refresh_seconds)
++          VALUES (${id}, 'remote', ${input.name}, ${input.url}, 1,
++                  ${input.trust}, ${clampRefreshSeconds(input.refreshSeconds)})
++          ON CONFLICT (id) DO NOTHING`
++    );
++    this.invalidatePresence();
++    return result.rowCount > 0;
++  }
++
++  /**
++   * Give a remote source a new id, keeping its entries (they reference the
++   * row, not the id). Does nothing when the new id is taken. Returns whether
++   * the source was renamed.
++   */
++  static async reassignSourceId(fromId: string, toId: string): Promise<boolean> {
++    if (fromId === LOCAL_SOURCE_ID || toId === LOCAL_SOURCE_ID) return false;
++    const result = await getDb().exec(
++      sql`UPDATE release_blocklist_sources SET id = ${toId}
++          WHERE id = ${fromId} AND kind = 'remote'
++            AND NOT EXISTS (
++              SELECT 1 FROM release_blocklist_sources t WHERE t.id = ${toId})`
++    );
++    return result.rowCount > 0;
++  }
++
+   static async updateSource(
+     id: string,
+     fields: {
+diff --git a/packages/core/src/debrid/stremthru.ts b/packages/core/src/debrid/stremthru.ts
+index fdcab18..1ef7c77 100644
+--- a/packages/core/src/debrid/stremthru.ts
++++ b/packages/core/src/debrid/stremthru.ts
+@@ -37,6 +37,48 @@ import { queueStremThruMediaInfo } from '../media-info/sources/stremthru.js';
+ const logger = createLogger('debrid:stremthru');
+ 
+ const CHECK_CACHE_READ_BATCH = 500;
++const USENET_HOSTS_FAILURE_TTL_MS = 60_000;
++
++/** Scheme, host and port of a gateway URL, lowercased, plus its path. */
++export function normaliseGatewayUrl(raw: string): string {
++  try {
++    const url = new URL(raw);
++    const path = url.pathname.replace(/\/+$/, '');
++    return `${url.protocol}//${url.host.toLowerCase()}${path}`;
++  } catch {
++    return raw.trim().replace(/\/+$/, '').toLowerCase();
++  }
++}
++
++/** Hostnames from a store user payload; see `getUsenetHosts`. */
++export function usenetHostsFromStoreUser(data: unknown): string[] {
++  const user = (data ?? {}) as {
++    usenet_hosts?: unknown;
++    byo_upstreams?: unknown;
++  };
++  const collected: unknown[] = [];
++  if (Array.isArray(user.usenet_hosts)) collected.push(...user.usenet_hosts);
++  if (Array.isArray(user.byo_upstreams)) {
++    for (const upstream of user.byo_upstreams as Array<{
++      enabled?: unknown;
++      usenet_hosts?: unknown;
++    } | null>) {
++      if (!upstream || upstream.enabled === false) continue;
++      if (Array.isArray(upstream.usenet_hosts)) {
++        collected.push(...upstream.usenet_hosts);
++      }
++    }
++  }
++  const hosts = new Set<string>();
++  for (const value of collected) {
++    if (typeof value !== 'string') continue;
++    const host = value.trim().toLowerCase();
++    // Hostnames only: anything with a scheme, path, port or credentials is
++    // not what this field promises, so it is not trusted.
++    if (/^[a-z0-9.-]+$/.test(host) && host.includes('.')) hosts.add(host);
++  }
++  return [...hosts];
++}
+ 
+ function convertStremThruError(error: StremThruError): DebridError {
+   return new DebridError(error.message, {
+@@ -148,6 +190,12 @@ export class StremThruService
+     'st:library'
+   );
+   private static inflightChecks = new Map<string, Promise<unknown>>();
++  private static usenetHostsCache = Cache.getInstance<string, string[]>(
++    'st:usenet-hosts'
++  );
++  /** Per account: until when a failed host lookup is not retried. */
++  private static usenetHostsFailures = new Map<string, number>();
++  private static usenetHostsInflight = new Map<string, Promise<string[]>>();
+ 
+   constructor(private readonly config: StremThruServiceConfig) {
+     this.serviceName = config.serviceName;
+@@ -181,6 +229,79 @@ export class StremThruService
+     });
+   }
+ 
++  /**
++   * The NNTP hostnames this account fetches Usenet articles from, as the
++   * store reports them (`usenet_hosts`, and the hosts of enabled
++   * `byo_upstreams`). Hostnames only. Empty when the store has no Usenet
++   * side or reports none. Cached per gateway and account; a failure is
++   * remembered for a minute (see `fetchUsenetHosts`).
++   */
++  public async getUsenetHosts(timeoutMs = 2000): Promise<string[]> {
++    if (!this.capabilities.usenet) return [];
++    // The gateway is part of the account's identity: the same token on two
++    // gateways can be two different accounts.
++    const cacheKey = `${this.serviceName}:${getSimpleTextHash(
++      `${normaliseGatewayUrl(this.config.stremthru.baseUrl)}\n${this.config.stremthru.token}`
++    )}`;
++    const cached = await StremThruService.usenetHostsCache.get(cacheKey);
++    if (cached) return cached;
++    const failedUntil = StremThruService.usenetHostsFailures.get(cacheKey);
++    if (failedUntil !== undefined) {
++      if (failedUntil > Date.now()) return [];
++      StremThruService.usenetHostsFailures.delete(cacheKey);
++    }
++    let inflight = StremThruService.usenetHostsInflight.get(cacheKey);
++    if (!inflight) {
++      inflight = this.fetchUsenetHosts(cacheKey, timeoutMs).finally(() =>
++        StremThruService.usenetHostsInflight.delete(cacheKey)
++      );
++      StremThruService.usenetHostsInflight.set(cacheKey, inflight);
++    }
++    return inflight;
++  }
++
++  /**
++   * One lookup. A failure or timeout is remembered for a minute (returning
++   * no hosts meanwhile), so a gateway that is down does not slow every
++   * filter pass.
++   */
++  private async fetchUsenetHosts(
++    cacheKey: string,
++    timeoutMs: number
++  ): Promise<string[]> {
++    let timer: ReturnType<typeof setTimeout> | undefined;
++    let result: Awaited<ReturnType<typeof this.stremthru.store.getUser>>;
++    try {
++      result = await Promise.race([
++        this.stremthru.store.getUser(),
++        new Promise<never>((_, reject) => {
++          timer = setTimeout(
++            () => reject(new Error('usenet host lookup timed out')),
++            timeoutMs
++          );
++        }),
++      ]);
++    } catch (err) {
++      if (StremThruService.usenetHostsFailures.size >= 1000) {
++        StremThruService.usenetHostsFailures.clear();
++      }
++      StremThruService.usenetHostsFailures.set(
++        cacheKey,
++        Date.now() + USENET_HOSTS_FAILURE_TTL_MS
++      );
++      throw err;
++    } finally {
++      clearTimeout(timer);
++    }
++    const hosts = usenetHostsFromStoreUser(result?.data);
++    await StremThruService.usenetHostsCache.set(
++      cacheKey,
++      hosts,
++      hosts.length > 0 ? 3600 : 300
++    );
++    return hosts;
++  }
++
+   //  Shared check cache helpers
+ 
+   private checkCacheKey(hash: string): string {
+diff --git a/packages/core/src/debrid/usenet-hosts.ts b/packages/core/src/debrid/usenet-hosts.ts
+new file mode 100644
+index 0000000..2c745f4
+--- /dev/null
++++ b/packages/core/src/debrid/usenet-hosts.ts
+@@ -0,0 +1,67 @@
++import type { UserData } from '../db/schemas.js';
++import { createLogger } from '../utils/index.js';
++import { getDebridService } from './index.js';
++import { StremThruService } from './stremthru.js';
++import { BuiltinAddonPreset } from '../presets/builtin.js';
++
++const logger = createLogger('debrid:usenet-hosts');
++
++const DEFAULT_TIMEOUT_MS = 2000;
++
++/**
++ * The Usenet provider hostnames behind this user's stream gateway accounts:
++ * every enabled service whose store fetches Usenet articles for it and
++ * reports the hosts it uses. Empty when there is none, when none reports
++ * hosts, or when the lookup does not finish within `timeoutMs`. Never throws.
++ */
++export async function userGatewayUsenetHosts(
++  userData: Pick<UserData, 'services'>,
++  timeoutMs = DEFAULT_TIMEOUT_MS
++): Promise<string[]> {
++  const lookups: Promise<string[]>[] = [];
++  for (const service of userData.services ?? []) {
++    if (service.enabled === false) continue;
++    let instance: unknown;
++    try {
++      // The same credential encoding the built-in addons use, so every
++      // usenet-capable gateway (an API key, or a URL plus token) is built
++      // the way playback builds it.
++      const credential = BuiltinAddonPreset.builtinServiceCredential(
++        service.id,
++        userData as UserData
++      );
++      if (typeof credential !== 'string' || !credential) continue;
++      instance = getDebridService(service.id, credential);
++    } catch {
++      continue;
++    }
++    if (!(instance instanceof StremThruService)) continue;
++    if (!instance.capabilities.usenet) continue;
++    lookups.push(
++      instance.getUsenetHosts(timeoutMs).catch((err) => {
++        logger.debug(
++          `could not read usenet hosts for ${service.id}: ${
++            err instanceof Error ? err.message : String(err)
++          }`
++        );
++        return [];
++      })
++    );
++  }
++  if (lookups.length === 0) return [];
++
++  let timer: ReturnType<typeof setTimeout> | undefined;
++  const timeout = new Promise<null>((resolve) => {
++    timer = setTimeout(() => resolve(null), timeoutMs);
++  });
++  try {
++    const result = await Promise.race([Promise.all(lookups), timeout]);
++    if (result === null) {
++      logger.debug('usenet host lookup timed out');
++      return [];
++    }
++    return [...new Set(result.flat())];
++  } finally {
++    clearTimeout(timer);
++  }
++}
+diff --git a/packages/core/src/presets/builtin.ts b/packages/core/src/presets/builtin.ts
+index fd609a6..14707bc 100644
+--- a/packages/core/src/presets/builtin.ts
++++ b/packages/core/src/presets/builtin.ts
+@@ -292,6 +292,15 @@ export class BuiltinAddonPreset extends Preset {
+     });
+   }
+ 
++  /**
++   * A service's credential exactly as the built-in addons encode it (an API
++   * key, or the service's own encoded form), for code outside the presets
++   * that needs to build the same service. Throws when it is not configured.
++   */
++  static builtinServiceCredential(serviceId: ServiceId, userData: UserData) {
++    return this.getServiceCredential(serviceId, userData);
++  }
++
+   protected static getBaseConfig(userData: UserData, services: ServiceId[]) {
+     return {
+       tmdbReadAccessToken: userData.tmdbAccessToken,
+diff --git a/packages/core/src/release-blocklist/evaluate.ts b/packages/core/src/release-blocklist/evaluate.ts
+index fd3bd19..dde7f1e 100644
+--- a/packages/core/src/release-blocklist/evaluate.ts
++++ b/packages/core/src/release-blocklist/evaluate.ts
+@@ -86,6 +86,23 @@ function inScope(
+   return true;
+ }
+ 
++/**
++ * For an instance that does not know its own backbones: a row with no known
++ * backbones applies everywhere, a scoped row only when it names a trusted one.
++ */
++function scopedToTrusted(
++  rowBackbones: readonly string[],
++  trustedRoots: ReadonlySet<string>,
++  grouping: BackboneGrouping
++): boolean {
++  const known = normalizeSet(rowBackbones, grouping);
++  if (known.size === 0) return true;
++  for (const backbone of known) {
++    if (trustedRoots.has(backbone)) return true;
++  }
++  return false;
++}
++
+ /**
+  * Reduce one release's per-source verdicts to a filter decision:
+  * - `observe` rows never filter
+@@ -94,7 +111,9 @@ function inScope(
+  * - non-local rows must pass the backbone gate when it is active
+  *
+  * Gating is inactive when the mode is `off` or this instance has no known
+- * backbones.
++ * backbones, except for rows from `scopeRequiresBackbones` sources: those are
++ * scoped by `requestBackbones` when the instance has none, and with no known
++ * backbones at all their scoped verdicts apply only on a trusted backbone.
+  */
+ export function evaluateSourceVerdicts(
+   rows: readonly SourceVerdictRow[],
+@@ -105,24 +124,43 @@ export function evaluateSourceVerdicts(
+     opts.gateMode === 'off'
+       ? new Set<string>()
+       : normalizeSet(opts.myBackbones, opts.grouping);
+-  const gateActive = opts.gateMode !== 'off' && myRoots.size > 0;
++  // A request's gateway backbones count only for the strict sources, and
++  // only where the instance has none of its own.
++  const strictRoots =
++    myRoots.size === 0 && opts.gateMode !== 'off' && opts.requestBackbones
++      ? normalizeSet(opts.requestBackbones, opts.grouping)
++      : myRoots;
+   const trustedRoots = normalizeTrustedSet(
+     opts.trustedBackbones,
+     opts.grouping
+   );
+ 
++  const strictSources = new Set(opts.scopeRequiresBackbones ?? []);
++
+   const corroborating = new Set<string>();
+   let fullVerdict: BlocklistVerdict | null = null;
+   let corroborateVerdict: BlocklistVerdict | null = null;
+ 
+   for (const row of rows) {
+     if (row.trust === 'observe') continue;
++    const strict = strictSources.has(row.sourceId);
++    const roots = strict ? strictRoots : myRoots;
++    const gateActive = opts.gateMode !== 'off' && roots.size > 0;
++    if (
++      opts.gateMode !== 'off' &&
++      roots.size === 0 &&
++      !row.isLocal &&
++      strict &&
++      !scopedToTrusted(row.backbones, trustedRoots, opts.grouping)
++    ) {
++      continue;
++    }
+     if (
+       gateActive &&
+       !row.isLocal &&
+       !inScope(
+         row.backbones,
+-        myRoots,
++        roots,
+         trustedRoots,
+         opts.gateMode as 'overlap' | 'covers',
+         opts.grouping
+diff --git a/packages/core/src/release-blocklist/filter.ts b/packages/core/src/release-blocklist/filter.ts
+index 07e21b8..61d70bb 100644
+--- a/packages/core/src/release-blocklist/filter.ts
++++ b/packages/core/src/release-blocklist/filter.ts
+@@ -2,6 +2,7 @@ import { config } from '../config/index.js';
+ import { createLogger } from '../logging/logger.js';
+ import { ReleaseBlocklistRepository } from '../db/repositories/release-blocklist.js';
+ import { instanceBackbones } from './backbones.js';
++import { SUBSCRIPTION_SOURCE_ID } from './subscription.js';
+ import {
+   streamReleaseKey,
+   type BlocklistKeyableStream,
+@@ -24,6 +25,7 @@ export function blocklistEvalOptions(): BlocklistEvalOptions {
+     grouping: settings.backboneGrouping as BackboneGrouping,
+     myBackbones: instanceBackbones(),
+     trustedBackbones: settings.trustedBackbones,
++    scopeRequiresBackbones: [SUBSCRIPTION_SOURCE_ID],
+   };
+ }
+ 
+@@ -31,10 +33,17 @@ export function blocklistEvalOptions(): BlocklistEvalOptions {
+  * Drop blocklisted streams from a stream list. Fails open on any store
+  * error, and shows everything when every stream is flagged so the viewer
+  * is never left with an empty list.
++ *
++ * `fallbackBackbones` supplies the backbones this request's usenet streams
++ * are fetched from when the instance has no providers of its own (a stream
++ * gateway account, say). They scope the subscribed list's verdicts only;
++ * every other source is judged exactly as upstream judges it. It is only
++ * asked once the subscribed list has something to judge.
+  */
+ export async function applyReleaseBlocklist<T extends BlocklistKeyableStream>(
+   streams: T[],
+-  onRemoved?: (stream: T, verdict: BlocklistEvalResult) => void
++  onRemoved?: (stream: T, verdict: BlocklistEvalResult) => void,
++  fallbackBackbones?: () => Promise<string[]>
+ ): Promise<T[]> {
+   if (streams.length === 0 || !config.releaseBlocklist.enabled) return streams;
+   try {
+@@ -47,9 +56,27 @@ export async function applyReleaseBlocklist<T extends BlocklistKeyableStream>(
+     }
+     if (keys.size === 0) return streams;
+ 
++    const opts = blocklistEvalOptions();
++    // Ask for the request's backbones only when the answer can change a
++    // decision: scoping is on, and a source that needs known backbones has
++    // an actionable, backbone-scoped Usenet verdict for one of these keys.
++    if (
++      opts.myBackbones.length === 0 &&
++      fallbackBackbones &&
++      opts.gateMode !== 'off' &&
++      (await ReleaseBlocklistRepository.hasActionableScopedUsenetEntries(
++        [...keys],
++        opts.scopeRequiresBackbones ?? []
++      ))
++    ) {
++      opts.requestBackbones = await fallbackBackbones().catch((err) => {
++        logger.warn(`could not resolve request backbones: ${err}`);
++        return [];
++      });
++    }
+     const verdicts = await ReleaseBlocklistRepository.evaluateKeys(
+       [...keys],
+-      blocklistEvalOptions()
++      opts
+     );
+     if (verdicts.size === 0) return streams;
+ 
+diff --git a/packages/core/src/release-blocklist/index.ts b/packages/core/src/release-blocklist/index.ts
+index 9160eab..5d8096f 100644
+--- a/packages/core/src/release-blocklist/index.ts
++++ b/packages/core/src/release-blocklist/index.ts
+@@ -39,6 +39,11 @@ export {
+   type BlocklistScope,
+ } from './feedback.js';
+ export { ReleaseBlocklistRemoteService, decodeListBody } from './remote.js';
++export {
++  SUBSCRIPTION_SOURCE_ID,
++  subscriptionUrl,
++  syncSubscriptionSource,
++} from './subscription.js';
+ export {
+   publicExportEnvLocks,
+   savePublicExportSettings,
+diff --git a/packages/core/src/release-blocklist/remote.ts b/packages/core/src/release-blocklist/remote.ts
+index cba92d2..485397a 100644
+--- a/packages/core/src/release-blocklist/remote.ts
++++ b/packages/core/src/release-blocklist/remote.ts
+@@ -5,6 +5,11 @@ import { ReleaseBlocklistRepository } from '../db/repositories/release-blocklist
+ import type { BlocklistSource } from './types.js';
+ import { parseNdjson } from './io.js';
+ import { fetchRemoteCapped } from '../utils/safe-fetch.js';
++import {
++  isConfiguredSubscription,
++  syncSubscriptionSource,
++  SUBSCRIPTION_SOURCE_ID,
++} from './subscription.js';
+ 
+ const logger = createLogger('release-blocklist');
+ 
+@@ -24,9 +29,14 @@ function nowSeconds(): number {
+   return Math.floor(Date.now() / 1000);
+ }
+ 
+-function fetchListUrl(url: string, etag: string | null) {
++function fetchListUrl(
++  url: string,
++  etag: string | null,
++  allowPrivateUrl?: string
++) {
+   return fetchRemoteCapped(url, {
+     etag,
++    allowPrivateUrl,
+     maxBytes: MAX_DOWNLOAD_BYTES,
+     timeoutMs: FETCH_TIMEOUT_MS,
+     maxRedirects: MAX_REDIRECTS,
+@@ -53,7 +63,11 @@ export class ReleaseBlocklistRemoteService {
+     const checkedAt = nowSeconds();
+     try {
+       if (!source.url) throw new Error('source has no URL');
+-      const result = await fetchListUrl(source.url, source.etag);
++      const result = await fetchListUrl(
++        source.url,
++        source.etag,
++        isConfiguredSubscription(source) ? source.url : undefined
++      );
+       if (result.notModified) {
+         await ReleaseBlocklistRepository.setSourceStatus(source.id, {
+           status: 'ok (not modified)',
+@@ -98,6 +112,23 @@ export class ReleaseBlocklistRemoteService {
+     }
+   }
+ 
++  /**
++   * Bring the subscription source in line with its settings, and fetch it in
++   * the background when it is new or points somewhere new. Never throws.
++   */
++  static async syncSubscription(): Promise<void> {
++    try {
++      const { refresh } = await syncSubscriptionSource();
++      if (refresh && config.releaseBlocklist.enabled) {
++        void this.refreshByIds([SUBSCRIPTION_SOURCE_ID]).catch((err) =>
++          logger.warn(`initial fetch of the subscribed list failed: ${err}`)
++        );
++      }
++    } catch (err) {
++      logger.warn(`could not set up the subscribed blocklist source: ${err}`);
++    }
++  }
++
+   /** Refresh every enabled remote source whose refresh interval has elapsed. */
+   static async refreshDue(): Promise<{ ok: boolean; message: string }> {
+     if (!config.releaseBlocklist.enabled) {
+diff --git a/packages/core/src/release-blocklist/subscription-guard.test.ts b/packages/core/src/release-blocklist/subscription-guard.test.ts
+new file mode 100644
+index 0000000..1fc5b5f
+--- /dev/null
++++ b/packages/core/src/release-blocklist/subscription-guard.test.ts
+@@ -0,0 +1,142 @@
++import assert from 'node:assert/strict';
++import { after, before, describe, it, mock } from 'node:test';
++import dns from 'node:dns';
++import { syncBuiltinESMExports } from 'node:module';
++import { mkdtempSync, rmSync } from 'node:fs';
++import { createServer, type Server } from 'node:http';
++import type { AddressInfo } from 'node:net';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++
++const scratch = mkdtempSync(join(tmpdir(), 'blocklist-guard-'));
++
++// A hub on a private address, reached through a DNS name: the literal-host
++// check cannot see that it is private, only the connection guard can.
++const seen: string[] = [];
++const hub: Server = createServer((req, res) => {
++  seen.push(`${req.method} ${req.url}`);
++  if (req.url === '/redirect') {
++    res.writeHead(302, { location: '/other' });
++    res.end();
++    return;
++  }
++  res.writeHead(200, { 'content-type': 'application/x-ndjson' });
++  res.end(
++    '{"blocklist":1,"updated":1}\n' +
++      `{"k":"wd1:${'0'.repeat(32)}","v":"dead","n":1,"at":0}\n`
++  );
++});
++await new Promise<void>((r) => hub.listen(0, '127.0.0.1', r));
++const PORT = (hub.address() as AddressInfo).port;
++const HOST = 'hub.private.test';
++const at = (path: string) => `http://${HOST}:${PORT}${path}`;
++
++// Test resolver: *.private.test is a private (loopback) address.
++const realLookup = dns.lookup;
++mock.method(dns, 'lookup', ((hostname: string, options: any, callback: any) => {
++  if (typeof options === 'function') {
++    callback = options;
++    options = {};
++  }
++  if (!hostname.endsWith('.private.test')) {
++    return (realLookup as any)(hostname, options, callback);
++  }
++  if (options?.all) return callback(null, [{ address: '127.0.0.1', family: 4 }]);
++  return callback(null, '127.0.0.1', 4);
++}) as any);
++syncBuiltinESMExports();
++
++process.env.ALLOW_PRIVATE_URLS = 'false';
++delete process.env.RELEASE_BLOCKLIST_SUBSCRIPTION_URL;
++
++const { settingsStore } = await import('../config/index.js');
++const { initDb, closeDb } = await import('../db/db.js');
++const { SettingsRepository } = await import('../db/repositories/settings.js');
++await import('../index.js');
++const { installPrivateAddressGuard } = await import('../utils/private-addresses.js');
++const { fetchRemoteCapped } = await import('../utils/safe-fetch.js');
++const { ReleaseBlocklistRepository } = await import(
++  '../db/repositories/release-blocklist.js'
++);
++const { ReleaseBlocklistRemoteService } = await import('./remote.js');
++const { syncSubscriptionSource, SUBSCRIPTION_SOURCE_ID } = await import(
++  './subscription.js'
++);
++
++async function setEnv(values: Record<string, string | undefined>) {
++  for (const key of [
++    'RELEASE_BLOCKLIST_SUBSCRIPTION_URL',
++  ]) {
++    delete process.env[key];
++  }
++  for (const [k, v] of Object.entries(values)) if (v) process.env[k] = v;
++  await settingsStore.reload();
++}
++
++const get = (url: string) =>
++  fetchRemoteCapped(url, { maxBytes: 1 << 20, timeoutMs: 5000 }).then(
++    () => 'ok',
++    (err: Error) => `refused: ${err.message}`
++  );
++
++before(async () => {
++  mock.method(SettingsRepository, 'getAll', async () => []);
++  mock.method(SettingsRepository, 'getVersion', async () => 0);
++  await settingsStore.initialise();
++  await initDb(`sqlite://${join(scratch, 'db.sqlite')}`);
++  installPrivateAddressGuard();
++});
++
++after(async () => {
++  await closeDb();
++  rmSync(scratch, { recursive: true, force: true });
++  hub.close();
++});
++
++describe('a subscription on a private address, through the connection guard', () => {
++  it('the host is refused while nothing configures it', async () => {
++    await setEnv({});
++    assert.match(await get(at('/list')), /^refused/);
++  });
++
++  it('the configured URL is fetched; other paths on its host are refused', async () => {
++    await setEnv({ RELEASE_BLOCKLIST_SUBSCRIPTION_URL: at('/list') });
++    await syncSubscriptionSource();
++    const source = await ReleaseBlocklistRepository.getSource(
++      SUBSCRIPTION_SOURCE_ID
++    );
++    seen.length = 0;
++    assert.match(await ReleaseBlocklistRemoteService.refreshOne(source!), /^ok/);
++    assert.deepEqual(seen, ['GET /list']);
++
++    seen.length = 0;
++    const other = await ReleaseBlocklistRepository.addSource({
++      kind: 'remote',
++      name: 'other list on the same host',
++      url: at('/other'),
++    });
++    assert.match(await ReleaseBlocklistRemoteService.refreshOne(other), /^error/);
++    assert.match(await get(at('/other')), /^refused/);
++    assert.match(await get(at('/list?x=1')), /^refused/);
++    assert.deepEqual(seen, [], 'nothing else reached the host');
++    await ReleaseBlocklistRepository.removeSource(other.id);
++  });
++
++  it('a redirect from the configured URL to another path is refused', async () => {
++    await setEnv({ RELEASE_BLOCKLIST_SUBSCRIPTION_URL: at('/redirect') });
++    seen.length = 0;
++    assert.match(await get(at('/redirect')), /^refused/);
++    // The configured fetch itself goes through; the hop does not.
++    seen.length = 0;
++    const res = await fetchRemoteCapped(at('/redirect'), {
++      maxBytes: 1 << 20,
++      timeoutMs: 5000,
++      allowPrivateUrl: at('/redirect'),
++    }).then(
++      () => 'ok',
++      (err: Error) => `refused: ${err.message}`
++    );
++    assert.match(res, /^refused/);
++    assert.deepEqual(seen, ['GET /redirect']);
++  });
++});
+diff --git a/packages/core/src/release-blocklist/subscription.test.ts b/packages/core/src/release-blocklist/subscription.test.ts
+new file mode 100644
+index 0000000..48bf52f
+--- /dev/null
++++ b/packages/core/src/release-blocklist/subscription.test.ts
+@@ -0,0 +1,788 @@
++import assert from 'node:assert/strict';
++import { after, before, beforeEach, describe, it, mock } from 'node:test';
++import { mkdtempSync, rmSync } from 'node:fs';
++import { createServer, type Server } from 'node:http';
++import type { AddressInfo } from 'node:net';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++
++const scratch = mkdtempSync(join(tmpdir(), 'blocklist-subscription-'));
++
++// A list server on a loopback address, which the remote fetcher refuses for
++// any URL an operator did not configure as the subscription.
++let listBody = '';
++let listRequests: string[] = [];
++const listServer: Server = createServer((req, res) => {
++  listRequests.push(req.url ?? '');
++  if (req.url === '/redirect') {
++    res.writeHead(302, { location: '/list' });
++    res.end();
++    return;
++  }
++  res.writeHead(200, { 'content-type': 'application/x-ndjson' });
++  res.end(listBody);
++});
++// Stands in for a stream gateway's store API.
++let storeUser: unknown = {};
++let storeRequests = 0;
++let storeStatus = 200;
++const storeServer: Server = createServer((req, res) => {
++  if (req.url === '/v0/store/user') storeRequests++;
++  res.writeHead(storeStatus, { 'content-type': 'application/json' });
++  res.end(JSON.stringify({ data: storeUser }));
++});
++await new Promise<void>((r) => listServer.listen(0, '127.0.0.1', r));
++await new Promise<void>((r) => storeServer.listen(0, '127.0.0.1', r));
++const LIST = `http://127.0.0.1:${(listServer.address() as AddressInfo).port}`;
++const STORE = `http://127.0.0.1:${(storeServer.address() as AddressInfo).port}`;
++
++process.env.BUILTIN_STREMTHRU_URL = STORE;
++// A store that fetches Usenet through the gateway, so it reports hosts.
++process.env.TORBOX_USENET_VIA_STREMTHRU = 'true';
++delete process.env.RELEASE_BLOCKLIST_SUBSCRIPTION_URL;
++
++const { settingsStore } = await import('../config/index.js');
++const { initDb, closeDb, getDb } = await import('../db/db.js');
++const { SettingsRepository } = await import('../db/repositories/settings.js');
++await import('../index.js');
++const { ReleaseBlocklistRepository } = await import(
++  '../db/repositories/release-blocklist.js'
++);
++const { ReleaseBlocklistRemoteService } = await import('./remote.js');
++const { syncSubscriptionSource, SUBSCRIPTION_SOURCE_ID } = await import(
++  './subscription.js'
++);
++const { applyReleaseBlocklist } = await import('./filter.js');
++const { evaluateSourceVerdicts } = await import('./evaluate.js');
++const StreamFilterer = (await import('../streams/filterer.js')).default as any;
++const { userGatewayUsenetHosts } = await import('../debrid/usenet-hosts.js');
++const { usenetHostsFromStoreUser } = await import('../debrid/stremthru.js');
++
++const ENV_KEYS = [
++  'RELEASE_BLOCKLIST_SUBSCRIPTION_URL',
++  'RELEASE_BLOCKLIST_SUBSCRIPTION_TRUST',
++  'RELEASE_BLOCKLIST_SUBSCRIPTION_REFRESH',
++  'RELEASE_BLOCKLIST_SUBSCRIPTION_NAME',
++  'RELEASE_BLOCKLIST_BACKBONE_SCOPE',
++];
++
++async function setEnv(values: Record<string, string | undefined>) {
++  for (const key of ENV_KEYS) delete process.env[key];
++  for (const [key, value] of Object.entries(values)) {
++    if (value !== undefined) process.env[key] = value;
++  }
++  await settingsStore.reload();
++}
++
++const remoteSources = async () =>
++  (await ReleaseBlocklistRepository.getSources()).filter(
++    (s) => s.kind === 'remote'
++  );
++
++const OMICRON_HOST = 'news.newshosting.com';
++const EWEKA_HOST = 'news.eweka.nl';
++const key = (n: number) => `wd1:${n.toString(16).padStart(32, '0')}`;
++const PLACEHOLDER = key(0);
++
++function list(records: object[]): string {
++  return [
++    JSON.stringify({ blocklist: 1, updated: 1 }),
++    JSON.stringify({ k: PLACEHOLDER, v: 'dead', n: 1, at: 0 }),
++    ...records.map((r) => JSON.stringify(r)),
++  ].join('\n');
++}
++
++const usenetStream = (releaseKey: string) => ({
++  type: 'usenet',
++  releaseKey,
++});
++
++before(async () => {
++  mock.method(SettingsRepository, 'getAll', async () => []);
++  mock.method(SettingsRepository, 'getVersion', async () => 0);
++  await settingsStore.initialise();
++  await initDb(`sqlite://${join(scratch, 'db.sqlite')}`);
++});
++
++beforeEach(async () => {
++  listRequests = [];
++  storeRequests = 0;
++  storeStatus = 200;
++  for (const s of await remoteSources()) {
++    await ReleaseBlocklistRepository.removeSource(s.id);
++  }
++  await getDb().exec('DELETE FROM release_blocklist_overrides');
++  await setEnv({});
++});
++
++after(async () => {
++  await closeDb();
++  rmSync(scratch, { recursive: true, force: true });
++  listServer.close();
++  storeServer.close();
++});
++
++describe('subscription source from the environment', () => {
++  it('does nothing while the URL is unset', async () => {
++    const result = await syncSubscriptionSource();
++    assert.equal(result.action, 'none');
++    assert.deepEqual(await remoteSources(), []);
++  });
++
++  it('creates the source once, at observe trust by default', async () => {
++    await setEnv({ RELEASE_BLOCKLIST_SUBSCRIPTION_URL: `${LIST}/list` });
++    // Every replica runs this at start-up, at the same time.
++    const results = await Promise.all([
++      syncSubscriptionSource(),
++      syncSubscriptionSource(),
++      syncSubscriptionSource(),
++    ]);
++    assert.equal(results.filter((r) => r.action === 'created').length, 1);
++    assert.equal((await syncSubscriptionSource()).action, 'unchanged');
++    const sources = await remoteSources();
++    assert.equal(sources.length, 1);
++    assert.equal(sources[0].id, SUBSCRIPTION_SOURCE_ID);
++    assert.equal(sources[0].url, `${LIST}/list`);
++    assert.equal(sources[0].trust, 'observe');
++    assert.equal(sources[0].refreshSeconds, 3600);
++    assert.equal(sources[0].name, 'Release health source');
++  });
++
++  it('follows changed settings on the next sync', async () => {
++    await setEnv({ RELEASE_BLOCKLIST_SUBSCRIPTION_URL: `${LIST}/list` });
++    await syncSubscriptionSource();
++    await setEnv({
++      RELEASE_BLOCKLIST_SUBSCRIPTION_URL: `${LIST}/list`,
++      RELEASE_BLOCKLIST_SUBSCRIPTION_TRUST: 'full',
++      RELEASE_BLOCKLIST_SUBSCRIPTION_REFRESH: '600',
++      RELEASE_BLOCKLIST_SUBSCRIPTION_NAME: 'Shared list',
++    });
++    const result = await syncSubscriptionSource();
++    assert.equal(result.action, 'updated');
++    const [source] = await remoteSources();
++    assert.equal(source.trust, 'full');
++    assert.equal(source.refreshSeconds, 600);
++    assert.equal(source.name, 'Shared list');
++  });
++
++  it('drops the old entries and refetches when the URL changes', async () => {
++    listBody = list([{ k: key(1), v: 'dead', n: 1, at: 1 }]);
++    await setEnv({ RELEASE_BLOCKLIST_SUBSCRIPTION_URL: `${LIST}/list` });
++    await syncSubscriptionSource();
++    const source = await ReleaseBlocklistRepository.getSource(
++      SUBSCRIPTION_SOURCE_ID
++    );
++    assert.match(await ReleaseBlocklistRemoteService.refreshOne(source!), /^ok/);
++    assert.equal(
++      (await ReleaseBlocklistRepository.getSource(SUBSCRIPTION_SOURCE_ID))!
++        .count,
++      2
++    );
++
++    await setEnv({ RELEASE_BLOCKLIST_SUBSCRIPTION_URL: `${LIST}/other` });
++    const result = await syncSubscriptionSource();
++    assert.equal(result.refresh, true);
++    const moved = await ReleaseBlocklistRepository.getSource(
++      SUBSCRIPTION_SOURCE_ID
++    );
++    assert.equal(moved!.url, `${LIST}/other`);
++    assert.equal(moved!.count, 0);
++    assert.equal(moved!.etag, null);
++    assert.equal(moved!.lastChecked, 0);
++  });
++
++  it('adopts a dashboard subscription to the same URL instead of adding a second', async () => {
++    const manual = await ReleaseBlocklistRepository.addSource({
++      kind: 'remote',
++      name: 'added by hand',
++      url: `${LIST}/list`,
++      trust: 'full',
++    });
++    await ReleaseBlocklistRepository.bulkReplace(manual.id, [
++      { k: key(7), v: 'dead', n: 1, at: 1 },
++    ]);
++    await setEnv({ RELEASE_BLOCKLIST_SUBSCRIPTION_URL: `${LIST}/list` });
++    const result = await syncSubscriptionSource();
++    assert.equal(result.action, 'adopted');
++    const sources = await remoteSources();
++    assert.equal(sources.length, 1);
++    assert.equal(sources[0].id, SUBSCRIPTION_SOURCE_ID);
++    assert.equal(sources[0].trust, 'observe');
++    assert.equal(sources[0].count, 1, 'adopted entries are kept');
++  });
++
++  it('a subscription paused before its first fetch is not fetched at start-up', async () => {
++    await setEnv({ RELEASE_BLOCKLIST_SUBSCRIPTION_URL: `${LIST}/list` });
++    await syncSubscriptionSource();
++    await ReleaseBlocklistRepository.updateSource(SUBSCRIPTION_SOURCE_ID, {
++      enabled: false,
++    });
++    assert.equal((await syncSubscriptionSource()).refresh, false);
++    await ReleaseBlocklistRemoteService.syncSubscription();
++    await new Promise((r) => setTimeout(r, 100));
++    assert.deepEqual(listRequests, []);
++  });
++
++  it('a paused subscription whose URL changed is not fetched at start-up', async () => {
++    await setEnv({ RELEASE_BLOCKLIST_SUBSCRIPTION_URL: `${LIST}/list` });
++    await syncSubscriptionSource();
++    await ReleaseBlocklistRepository.updateSource(SUBSCRIPTION_SOURCE_ID, {
++      enabled: false,
++    });
++    await setEnv({ RELEASE_BLOCKLIST_SUBSCRIPTION_URL: `${LIST}/moved` });
++    await ReleaseBlocklistRemoteService.syncSubscription();
++    await new Promise((r) => setTimeout(r, 100));
++    const source = await ReleaseBlocklistRepository.getSource(SUBSCRIPTION_SOURCE_ID);
++    assert.equal(source!.url, `${LIST}/moved`, 'the URL still follows the setting');
++    assert.equal(source!.enabled, false, 'and it stays paused');
++    assert.deepEqual(listRequests, []);
++    // Enabled again, it is fetched.
++    await ReleaseBlocklistRepository.updateSource(SUBSCRIPTION_SOURCE_ID, {
++      enabled: true,
++    });
++    await ReleaseBlocklistRemoteService.syncSubscription();
++    await new Promise((r) => setTimeout(r, 200));
++    assert.deepEqual(listRequests, ['/moved']);
++  });
++
++  it('removes the source when the URL is cleared', async () => {
++    await setEnv({ RELEASE_BLOCKLIST_SUBSCRIPTION_URL: `${LIST}/list` });
++    await syncSubscriptionSource();
++    await setEnv({});
++    const result = await syncSubscriptionSource();
++    assert.equal(result.action, 'removed');
++    assert.deepEqual(await remoteSources(), []);
++  });
++
++  it('ignores a URL that is not http(s)', async () => {
++    await setEnv({ RELEASE_BLOCKLIST_SUBSCRIPTION_URL: 'ftp://example.com/x' });
++    assert.equal((await syncSubscriptionSource()).action, 'none');
++    assert.deepEqual(await remoteSources(), []);
++  });
++});
++
++describe('fetching the subscribed list from a private address', () => {
++  it('fetches the configured URL and still refuses any other private one', async () => {
++    listBody = list([{ k: key(1), v: 'dead', n: 1, at: 1 }]);
++    await setEnv({ RELEASE_BLOCKLIST_SUBSCRIPTION_URL: `${LIST}/list` });
++    await syncSubscriptionSource();
++    const subscribed = await ReleaseBlocklistRepository.getSource(
++      SUBSCRIPTION_SOURCE_ID
++    );
++    assert.equal(
++      await ReleaseBlocklistRemoteService.refreshOne(subscribed!),
++      'ok (2 entries)'
++    );
++
++    // Same host, another path, added from the dashboard: refused.
++    const other = await ReleaseBlocklistRepository.addSource({
++      kind: 'remote',
++      name: 'other',
++      url: `${LIST}/elsewhere`,
++    });
++    const status = await ReleaseBlocklistRemoteService.refreshOne(other);
++    assert.match(status, /refused/);
++    assert.deepEqual(listRequests, ['/list']);
++  });
++
++  it('checks a redirect from the configured URL as usual', async () => {
++    listBody = list([]);
++    await setEnv({ RELEASE_BLOCKLIST_SUBSCRIPTION_URL: `${LIST}/redirect` });
++    await syncSubscriptionSource();
++    const status = await ReleaseBlocklistRemoteService.refreshOne(
++      (await ReleaseBlocklistRepository.getSource(SUBSCRIPTION_SOURCE_ID))!
++    );
++    assert.match(status, /refused/);
++    assert.deepEqual(listRequests, ['/redirect']);
++  });
++
++  it('refuses the subscription URL once the dashboard points it elsewhere', async () => {
++    await setEnv({ RELEASE_BLOCKLIST_SUBSCRIPTION_URL: `${LIST}/list` });
++    await syncSubscriptionSource();
++    await ReleaseBlocklistRepository.updateSource(SUBSCRIPTION_SOURCE_ID, {
++      url: `${LIST}/edited`,
++    });
++    const edited = await ReleaseBlocklistRepository.getSource(
++      SUBSCRIPTION_SOURCE_ID
++    );
++    assert.match(
++      await ReleaseBlocklistRemoteService.refreshOne(edited!),
++      /refused/
++    );
++    assert.deepEqual(listRequests, []);
++  });
++});
++
++describe('backbone scope of the subscribed list', () => {
++  const OMICRON_DEAD = key(1);
++  const EWEKA_DEAD = key(2);
++  const DEFECTIVE = key(3);
++  const BOTH_DEAD = key(4);
++
++  async function subscribe(trust: string) {
++    listBody = list([
++      { k: OMICRON_DEAD, v: 'dead', n: 1, at: 1, bk: ['omicron'] },
++      { k: EWEKA_DEAD, v: 'dead', n: 1, at: 1, bk: ['eweka-internet-services'] },
++      { k: DEFECTIVE, v: 'defective', n: 1, at: 1 },
++      {
++        k: BOTH_DEAD,
++        v: 'dead',
++        n: 1,
++        at: 1,
++        bk: ['omicron', 'eweka-internet-services'],
++      },
++    ]);
++    await setEnv({
++      RELEASE_BLOCKLIST_SUBSCRIPTION_URL: `${LIST}/list`,
++      RELEASE_BLOCKLIST_SUBSCRIPTION_TRUST: trust,
++      RELEASE_BLOCKLIST_BACKBONE_SCOPE: 'covers',
++    });
++    await syncSubscriptionSource();
++    const source = await ReleaseBlocklistRepository.getSource(
++      SUBSCRIPTION_SOURCE_ID
++    );
++    assert.match(await ReleaseBlocklistRemoteService.refreshOne(source!), /^ok/);
++  }
++
++  const kept = async (fallback?: () => Promise<string[]>) =>
++    (
++      await applyReleaseBlocklist(
++        [
++          usenetStream(OMICRON_DEAD),
++          usenetStream(EWEKA_DEAD),
++          usenetStream(DEFECTIVE),
++          usenetStream(BOTH_DEAD),
++          usenetStream(key(99)),
++        ],
++        undefined,
++        fallback
++      )
++    ).map((s) => s.releaseKey);
++
++  it('observe trust filters nothing', async () => {
++    await subscribe('observe');
++    assert.deepEqual(await kept(async () => [OMICRON_HOST]), [
++      OMICRON_DEAD,
++      EWEKA_DEAD,
++      DEFECTIVE,
++      BOTH_DEAD,
++      key(99),
++    ]);
++  });
++
++  it('with no known backbones, applies only unscoped verdicts', async () => {
++    await subscribe('full');
++    assert.deepEqual(await kept(), [
++      OMICRON_DEAD,
++      EWEKA_DEAD,
++      BOTH_DEAD,
++      key(99),
++    ]);
++    assert.deepEqual(await kept(async () => []), [
++      OMICRON_DEAD,
++      EWEKA_DEAD,
++      BOTH_DEAD,
++      key(99),
++    ]);
++  });
++
++  it('a gateway on one backbone ignores verdicts from another', async () => {
++    await subscribe('full');
++    assert.deepEqual(await kept(async () => [EWEKA_HOST]), [
++      OMICRON_DEAD,
++      key(99),
++    ]);
++    assert.deepEqual(await kept(async () => [OMICRON_HOST]), [
++      EWEKA_DEAD,
++      key(99),
++    ]);
++  });
++
++  it('covers: a gateway on two backbones needs the release gone from both', async () => {
++    await subscribe('full');
++    assert.deepEqual(await kept(async () => [OMICRON_HOST, EWEKA_HOST]), [
++      OMICRON_DEAD,
++      EWEKA_DEAD,
++      key(99),
++    ]);
++  });
++
++  it('a failing backbone lookup counts as unknown, not everywhere', async () => {
++    await subscribe('full');
++    assert.deepEqual(
++      await kept(async () => {
++        throw new Error('gateway down');
++      }),
++      [OMICRON_DEAD, EWEKA_DEAD, BOTH_DEAD, key(99)]
++    );
++  });
++
++  it('a list added from the dashboard keeps upstream scoping', async () => {
++    const manual = await ReleaseBlocklistRepository.addSource({
++      kind: 'remote',
++      name: 'by hand',
++      url: 'https://lists.example.com/list',
++      trust: 'full',
++    });
++    await ReleaseBlocklistRepository.bulkReplace(manual.id, [
++      { k: OMICRON_DEAD, v: 'dead', n: 1, at: 1, bk: ['omicron'] },
++    ]);
++    assert.deepEqual(
++      (await applyReleaseBlocklist([usenetStream(OMICRON_DEAD)])).length,
++      1,
++      'a lone stream is never filtered'
++    );
++    assert.deepEqual(
++      (
++        await applyReleaseBlocklist([
++          usenetStream(OMICRON_DEAD),
++          usenetStream(key(99)),
++        ])
++      ).map((s) => s.releaseKey),
++      [key(99)]
++    );
++  });
++});
++
++describe('evaluator: sources that need known backbones', () => {
++  const opts = (overrides: object = {}) => ({
++    quorum: 1,
++    gateMode: 'covers' as const,
++    grouping: 'backbone' as const,
++    myBackbones: [] as string[],
++    trustedBackbones: [] as string[],
++    scopeRequiresBackbones: ['strict'],
++    ...overrides,
++  });
++  const row = (sourceId: string, backbones: string[]) => ({
++    sourceId,
++    isLocal: false,
++    trust: 'full' as const,
++    verdict: 'dead' as const,
++    backbones,
++  });
++
++  it('skips a scoped row from a strict source when backbones are unknown', () => {
++    assert.equal(
++      evaluateSourceVerdicts([row('strict', ['omicron'])], opts()).filtered,
++      false
++    );
++    assert.equal(
++      evaluateSourceVerdicts([row('other', ['omicron'])], opts()).filtered,
++      true
++    );
++  });
++
++  it('applies it on a trusted backbone, and applies unscoped rows', () => {
++    assert.equal(
++      evaluateSourceVerdicts(
++        [row('strict', ['omicron'])],
++        opts({ trustedBackbones: ['omicron'] })
++      ).filtered,
++      true
++    );
++    assert.equal(evaluateSourceVerdicts([row('strict', [])], opts()).filtered, true);
++  });
++
++  it('leaves an explicit off mode alone', () => {
++    assert.equal(
++      evaluateSourceVerdicts(
++        [row('strict', ['omicron'])],
++        opts({ gateMode: 'off' })
++      ).filtered,
++      true
++    );
++  });
++});
++
++describe('stream gateway usenet hosts', () => {
++  it('reads hostnames only, from the account and its enabled upstreams', () => {
++    assert.deepEqual(
++      usenetHostsFromStoreUser({
++        usenet_hosts: ['News.Eweka.nl', ' news.eweka.nl '],
++        byo_upstreams: [
++          { enabled: true, usenet_hosts: ['news.newshosting.com'] },
++          { enabled: false, usenet_hosts: ['news.usenet.farm'] },
++          { usenet_hosts: ['nntps://user:pw@x.example.com:563', 42] },
++          null,
++        ],
++      }),
++      ['news.eweka.nl', 'news.newshosting.com']
++    );
++    assert.deepEqual(usenetHostsFromStoreUser(undefined), []);
++  });
++
++  it('asks a usenet-capable gateway account, once per cache period', async () => {
++    storeUser = { usenet_hosts: [EWEKA_HOST] };
++    const userData = {
++      services: [
++        { id: 'torbox', enabled: true, credentials: { apiKey: 'k-cache' } },
++        { id: 'realdebrid', enabled: true, credentials: { apiKey: 'rd' } },
++        { id: 'torbox', enabled: false, credentials: { apiKey: 'off' } },
++      ],
++    } as any;
++    assert.deepEqual(await userGatewayUsenetHosts(userData), [EWEKA_HOST]);
++    assert.deepEqual(await userGatewayUsenetHosts(userData), [EWEKA_HOST]);
++    assert.equal(storeRequests, 1);
++  });
++
++  it('keeps hosts apart for the same token on two gateways', async () => {
++    const other = createServer((req, res) => {
++      res.writeHead(200, { 'content-type': 'application/json' });
++      res.end(JSON.stringify({ data: { usenet_hosts: [OMICRON_HOST] } }));
++    });
++    await new Promise<void>((r) => other.listen(0, '127.0.0.1', r));
++    const otherUrl = `http://127.0.0.1:${(other.address() as AddressInfo).port}`;
++    storeUser = { usenet_hosts: [EWEKA_HOST] };
++    const user = {
++      services: [
++        { id: 'torbox', enabled: true, credentials: { apiKey: 'k-shared' } },
++      ],
++    } as any;
++    try {
++      assert.deepEqual(await userGatewayUsenetHosts(user), [EWEKA_HOST]);
++      process.env.BUILTIN_STREMTHRU_URL = `${otherUrl}/`;
++      await settingsStore.reload();
++      assert.deepEqual(await userGatewayUsenetHosts(user), [OMICRON_HOST]);
++    } finally {
++      process.env.BUILTIN_STREMTHRU_URL = STORE;
++      await settingsStore.reload();
++      other.close();
++    }
++  });
++
++  it('asks a StremThru Newz gateway, configured by URL and token', async () => {
++    storeUser = { usenet_hosts: [OMICRON_HOST] };
++    // The shape a user config stores for this service: no apiKey at all.
++    const user = {
++      services: [
++        {
++          id: 'stremthru_newz',
++          enabled: true,
++          credentials: { url: STORE, authToken: 'newz-token' },
++        },
++      ],
++    } as any;
++    assert.deepEqual(await userGatewayUsenetHosts(user), [OMICRON_HOST]);
++    assert.equal(storeRequests, 1);
++  });
++
++  it('gives up within the time limit', async () => {
++    const slow = createServer(() => {});
++    await new Promise<void>((r) => slow.listen(0, '127.0.0.1', r));
++    const port = (slow.address() as AddressInfo).port;
++    process.env.BUILTIN_STREMTHRU_URL = `http://127.0.0.1:${port}`;
++    await settingsStore.reload();
++    try {
++      const started = Date.now();
++      const hosts = await userGatewayUsenetHosts(
++        {
++          services: [
++            { id: 'torbox', enabled: true, credentials: { apiKey: 'k-slow' } },
++          ],
++        } as any,
++        200
++      );
++      assert.deepEqual(hosts, []);
++      assert.ok(Date.now() - started < 1500);
++    } finally {
++      process.env.BUILTIN_STREMTHRU_URL = STORE;
++      await settingsStore.reload();
++      slow.closeAllConnections();
++      slow.close();
++    }
++  });
++
++  it('the stream filter scopes the subscribed list by the gateway account', async () => {
++    listBody = list([
++      { k: key(1), v: 'dead', n: 1, at: 1, bk: ['omicron'] },
++      { k: key(2), v: 'dead', n: 1, at: 1, bk: ['eweka-internet-services'] },
++    ]);
++    await setEnv({
++      RELEASE_BLOCKLIST_SUBSCRIPTION_URL: `${LIST}/list`,
++      RELEASE_BLOCKLIST_SUBSCRIPTION_TRUST: 'full',
++      RELEASE_BLOCKLIST_BACKBONE_SCOPE: 'covers',
++    });
++    await syncSubscriptionSource();
++    await ReleaseBlocklistRemoteService.refreshOne(
++      (await ReleaseBlocklistRepository.getSource(SUBSCRIPTION_SOURCE_ID))!
++    );
++    storeUser = { usenet_hosts: [EWEKA_HOST] };
++    const filterer = new StreamFilterer({
++      services: [
++        { id: 'torbox', enabled: true, credentials: { apiKey: 'k-filter' } },
++      ],
++    });
++    const out = await filterer.filterBlocklisted([
++      usenetStream(key(1)),
++      usenetStream(key(2)),
++      usenetStream(key(99)),
++    ]);
++    assert.deepEqual(
++      out.map((s: { releaseKey: string }) => s.releaseKey),
++      [key(1), key(99)]
++    );
++  });
++});
++
++describe('when the gateway is asked for its hosts', () => {
++  async function subscribeWith(
++    records: object[],
++    trust: string,
++    scope = 'covers'
++  ) {
++    listBody = list(records);
++    await setEnv({
++      RELEASE_BLOCKLIST_SUBSCRIPTION_URL: `${LIST}/list`,
++      RELEASE_BLOCKLIST_SUBSCRIPTION_TRUST: trust,
++      RELEASE_BLOCKLIST_BACKBONE_SCOPE: scope,
++    });
++    await syncSubscriptionSource();
++    await ReleaseBlocklistRemoteService.refreshOne(
++      (await ReleaseBlocklistRepository.getSource(SUBSCRIPTION_SOURCE_ID))!
++    );
++  }
++  let account = 0;
++  const filter = (streams: object[]) =>
++    new StreamFilterer({
++      services: [
++        // A fresh account each time, so no earlier lookup is cached.
++        { id: 'torbox', enabled: true, credentials: { apiKey: `k-ask-${++account}` } },
++      ],
++    }).filterBlocklisted(streams);
++  const SCOPED = { k: key(1), v: 'dead', n: 1, at: 1, bk: ['omicron'] };
++  const TORRENT = `btih:${'e'.repeat(40)}`;
++
++  it('not for an observe-only list', async () => {
++    await subscribeWith([SCOPED], 'observe');
++    await filter([usenetStream(key(1)), usenetStream(key(99))]);
++    assert.equal(storeRequests, 0);
++  });
++
++  it('not with scoping off', async () => {
++    await subscribeWith([SCOPED], 'full', 'off');
++    await filter([usenetStream(key(1)), usenetStream(key(99))]);
++    assert.equal(storeRequests, 0);
++  });
++
++  it('not when only unscoped verdicts match', async () => {
++    await subscribeWith([{ k: key(3), v: 'defective', n: 1, at: 1 }, SCOPED], 'full');
++    await filter([usenetStream(key(3)), usenetStream(key(99))]);
++    assert.equal(storeRequests, 0);
++  });
++
++  it('not for torrent results', async () => {
++    // Even a backbone-scoped torrent verdict: backbones only matter for Usenet.
++    await subscribeWith([SCOPED, { k: TORRENT, v: 'dead', n: 1, at: 1, bk: ['omicron'] }], 'full');
++    await filter([
++      { type: 'debrid', torrent: { infoHash: 'e'.repeat(40) } },
++      { type: 'debrid', torrent: { infoHash: 'f'.repeat(40) } },
++    ]);
++    assert.equal(storeRequests, 0);
++  });
++
++  it('once a full-trust scoped verdict matches a result', async () => {
++    await subscribeWith([SCOPED], 'full');
++    await filter([usenetStream(key(1)), usenetStream(key(99))]);
++    assert.equal(storeRequests, 1);
++  });
++
++  it('a failed lookup is not retried for a while', async () => {
++    await subscribeWith([SCOPED], 'full');
++    storeStatus = 500;
++    const user = new StreamFilterer({
++      services: [{ id: 'torbox', enabled: true, credentials: { apiKey: 'k-fail' } }],
++    });
++    const streams = [usenetStream(key(1)), usenetStream(key(99))];
++    assert.equal((await user.filterBlocklisted(streams)).length, 2, 'unknown backbone: kept');
++    assert.equal((await user.filterBlocklisted(streams)).length, 2);
++    assert.equal(storeRequests, 1);
++  });
++});
++
++describe('gateway backbones scope only the subscribed list', () => {
++  it('a dashboard verdict filters the same with or without a subscription match beside it', async () => {
++    // The subscribed list: an Eweka-scoped and an Omicron-scoped verdict.
++    listBody = list([
++      { k: key(11), v: 'dead', n: 1, at: 1, bk: ['eweka-internet-services'] },
++      { k: key(12), v: 'dead', n: 1, at: 1, bk: ['omicron'] },
++    ]);
++    await setEnv({
++      RELEASE_BLOCKLIST_SUBSCRIPTION_URL: `${LIST}/list`,
++      RELEASE_BLOCKLIST_SUBSCRIPTION_TRUST: 'full',
++      RELEASE_BLOCKLIST_BACKBONE_SCOPE: 'covers',
++    });
++    await syncSubscriptionSource();
++    await ReleaseBlocklistRemoteService.refreshOne(
++      (await ReleaseBlocklistRepository.getSource(SUBSCRIPTION_SOURCE_ID))!
++    );
++    // A list added by hand: an Omicron-scoped verdict.
++    const manual = await ReleaseBlocklistRepository.addSource({
++      kind: 'remote',
++      name: 'by hand',
++      url: 'https://lists.example.com/list',
++      trust: 'full',
++    });
++    await ReleaseBlocklistRepository.bulkReplace(manual.id, [
++      { k: key(10), v: 'dead', n: 1, at: 1, bk: ['omicron'] },
++    ]);
++    // The gateway is on Eweka.
++    storeUser = { usenet_hosts: [EWEKA_HOST] };
++    let n = 0;
++    const filter = (keys: string[]) =>
++      new StreamFilterer({
++        services: [
++          { id: 'torbox', enabled: true, credentials: { apiKey: `k-iso-${++n}` } },
++        ],
++      })
++        .filterBlocklisted(keys.map(usenetStream))
++        .then((out: Array<{ releaseKey: string }>) => out.map((s) => s.releaseKey));
++
++    // Alone: no gateway lookup, so the hand-added list is judged as upstream
++    // judges an instance without backbones: it applies.
++    assert.deepEqual(await filter([key(10), key(99)]), [key(99)]);
++    assert.equal(storeRequests, 0);
++
++    // Beside a subscription match (which looks the gateway up): the same.
++    // The subscription itself is scoped by the gateway: the Eweka verdict
++    // filters, the Omicron one does not.
++    assert.deepEqual(
++      await filter([key(10), key(11), key(12), key(99)]),
++      [key(12), key(99)]
++    );
++    assert.equal(storeRequests, 1);
++  });
++
++  it('the evaluator applies request backbones to strict sources only', () => {
++    const opts = {
++      quorum: 1,
++      gateMode: 'covers' as const,
++      grouping: 'backbone' as const,
++      myBackbones: [] as string[],
++      trustedBackbones: [] as string[],
++      scopeRequiresBackbones: ['strict'],
++      requestBackbones: [EWEKA_HOST],
++    };
++    const row = (sourceId: string, backbones: string[]) => ({
++      sourceId,
++      isLocal: false,
++      trust: 'full' as const,
++      verdict: 'dead' as const,
++      backbones,
++    });
++    assert.equal(evaluateSourceVerdicts([row('other', ['omicron'])], opts).filtered, true);
++    assert.equal(evaluateSourceVerdicts([row('strict', ['omicron'])], opts).filtered, false);
++    assert.equal(
++      evaluateSourceVerdicts([row('strict', ['eweka-internet-services'])], opts).filtered,
++      true
++    );
++    // The instance's own backbones, when it has them, win for every source.
++    assert.equal(
++      evaluateSourceVerdicts([row('strict', ['eweka-internet-services'])], {
++        ...opts,
++        myBackbones: [OMICRON_HOST],
++      }).filtered,
++      false
++    );
++  });
++});
+diff --git a/packages/core/src/release-blocklist/subscription.ts b/packages/core/src/release-blocklist/subscription.ts
+new file mode 100644
+index 0000000..10b95e0
+--- /dev/null
++++ b/packages/core/src/release-blocklist/subscription.ts
+@@ -0,0 +1,159 @@
++import { config } from '../config/index.js';
++import { createLogger } from '../logging/logger.js';
++import { ReleaseBlocklistRepository } from '../db/repositories/release-blocklist.js';
++import type { BlocklistSource, BlocklistTrust } from './types.js';
++
++const logger = createLogger('release-blocklist');
++
++/** Fixed id of the remote source kept in step with the subscription settings. */
++export const SUBSCRIPTION_SOURCE_ID = 'subscription';
++
++/** The configured subscription URL, or null when unset or not http(s). */
++export function subscriptionUrl(): string | null {
++  const raw = config.releaseBlocklist.subscriptionUrl;
++  if (!raw) return null;
++  try {
++    const url = new URL(raw);
++    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
++  } catch {
++    return null;
++  }
++  return raw;
++}
++
++/**
++ * Whether `source` is the configured subscription at its configured URL.
++ * Only that exact URL is let past the remote fetcher's private-address check.
++ */
++export function isConfiguredSubscription(source: BlocklistSource): boolean {
++  const url = subscriptionUrl();
++  return (
++    url !== null && source.id === SUBSCRIPTION_SOURCE_ID && source.url === url
++  );
++}
++
++function redact(url: string): string {
++  const q = url.indexOf('?');
++  return q === -1 ? url : `${url.slice(0, q)}?<redacted>`;
++}
++
++export interface SubscriptionSyncResult {
++  /** What happened to the source. */
++  action: 'none' | 'created' | 'adopted' | 'updated' | 'removed' | 'unchanged';
++  /**
++   * Set when the source should be fetched now (new, never fetched, or its
++   * URL changed) and it is enabled.
++   */
++  refresh: boolean;
++}
++
++/**
++ * Create, update or remove the subscription source to match the settings.
++ * Idempotent and safe to run on every replica at start-up: the source has a
++ * fixed id, an existing subscription to the same URL is adopted rather than
++ * duplicated, and clearing the URL removes the source. Enabled/disabled is
++ * left as the dashboard set it.
++ */
++export async function syncSubscriptionSource(): Promise<SubscriptionSyncResult> {
++  const url = subscriptionUrl();
++  if (config.releaseBlocklist.subscriptionUrl && !url) {
++    logger.warn('subscription URL is not an http(s) URL; ignoring it');
++  }
++  const existing = await ReleaseBlocklistRepository.getSource(
++    SUBSCRIPTION_SOURCE_ID
++  );
++
++  if (!url) {
++    if (!existing) return { action: 'none', refresh: false };
++    await ReleaseBlocklistRepository.removeSource(SUBSCRIPTION_SOURCE_ID);
++    logger.info('subscription URL cleared; removed the subscribed source');
++    return { action: 'removed', refresh: false };
++  }
++
++  const wanted = {
++    name: config.releaseBlocklist.subscriptionName,
++    url,
++    trust: config.releaseBlocklist.subscriptionTrust as BlocklistTrust,
++    refreshSeconds: config.releaseBlocklist.subscriptionRefresh,
++  };
++
++  const others = (await ReleaseBlocklistRepository.getSources()).filter(
++    (s) => s.id !== SUBSCRIPTION_SOURCE_ID && s.kind === 'remote' && s.url === url
++  );
++
++  let action: SubscriptionSyncResult['action'] = 'unchanged';
++  let refresh = false;
++  let current = existing;
++  if (!current && others.length > 0) {
++    // Same list already subscribed from the dashboard: take it over so the
++    // list is held once.
++    if (
++      await ReleaseBlocklistRepository.reassignSourceId(
++        others[0].id,
++        SUBSCRIPTION_SOURCE_ID
++      )
++    ) {
++      action = 'adopted';
++      others.shift();
++    }
++    current = await ReleaseBlocklistRepository.getSource(SUBSCRIPTION_SOURCE_ID);
++  }
++  if (!current) {
++    if (
++      await ReleaseBlocklistRepository.addSourceWithId(
++        SUBSCRIPTION_SOURCE_ID,
++        wanted
++      )
++    ) {
++      action = 'created';
++      refresh = true;
++    }
++    current = await ReleaseBlocklistRepository.getSource(SUBSCRIPTION_SOURCE_ID);
++    if (!current) throw new Error('subscription source insert failed');
++  }
++
++  const changes: Parameters<typeof ReleaseBlocklistRepository.updateSource>[1] =
++    {};
++  if (current.name !== wanted.name) changes.name = wanted.name;
++  if (current.url !== wanted.url) changes.url = wanted.url;
++  if (current.trust !== wanted.trust) changes.trust = wanted.trust;
++  if (current.refreshSeconds !== wanted.refreshSeconds) {
++    changes.refreshSeconds = wanted.refreshSeconds;
++  }
++  if (Object.keys(changes).length > 0) {
++    await ReleaseBlocklistRepository.updateSource(
++      SUBSCRIPTION_SOURCE_ID,
++      changes
++    );
++    if (action === 'unchanged') action = 'updated';
++  }
++  if (changes.url !== undefined) {
++    // Another list: its etag means nothing here and its entries are stale.
++    await ReleaseBlocklistRepository.clearSource(SUBSCRIPTION_SOURCE_ID);
++    await ReleaseBlocklistRepository.setSourceStatus(SUBSCRIPTION_SOURCE_ID, {
++      etag: null,
++      status: null,
++      lastChecked: 0,
++      lastUpdated: 0,
++    });
++    refresh = true;
++  }
++  if (current.lastChecked === 0) refresh = true;
++
++  for (const other of others) {
++    if (!other.enabled) continue;
++    await ReleaseBlocklistRepository.updateSource(other.id, { enabled: false });
++    logger.warn(
++      `disabled blocklist source "${other.name}": it subscribes to the same list as the configured subscription`
++    );
++  }
++
++  if (action !== 'unchanged') {
++    logger.info(
++      `subscribed blocklist source ${action}: ${redact(url)} (trust ${wanted.trust})`
++    );
++  }
++  // A subscription paused from the dashboard stays paused: nothing fetches
++  // it, just as the scheduled refresh skips disabled sources.
++  return { action, refresh: refresh && current.enabled };
++}
+diff --git a/packages/core/src/release-blocklist/types.ts b/packages/core/src/release-blocklist/types.ts
+index 691b6d9..9a40700 100644
+--- a/packages/core/src/release-blocklist/types.ts
++++ b/packages/core/src/release-blocklist/types.ts
+@@ -129,6 +129,18 @@ export interface BlocklistEvalOptions {
+   myBackbones: string[];
+   /** Extra backbones honoured under scope even though they are not mine. */
+   trustedBackbones: string[];
++  /**
++   * Sources whose backbone-scoped verdicts only apply once this instance's
++   * backbones are known. Without them such a verdict is skipped rather than
++   * applied everywhere; its unscoped verdicts still apply.
++   */
++  scopeRequiresBackbones?: readonly string[];
++  /**
++   * Backbones that stand in for `myBackbones` for the `scopeRequiresBackbones`
++   * sources only (a request's stream gateway, when the instance has no
++   * providers of its own). Every other source is judged as if absent.
++   */
++  requestBackbones?: string[];
+ }
+ 
+ /** Outcome of evaluating one release key against all enabled sources. */
+diff --git a/packages/core/src/streams/filterer.ts b/packages/core/src/streams/filterer.ts
+index b14f11e..4768d12 100644
+--- a/packages/core/src/streams/filterer.ts
++++ b/packages/core/src/streams/filterer.ts
+@@ -18,6 +18,8 @@ import StreamUtils, {
+   isServiceWrapEligibleP2PStream,
+ } from './utils.js';
+ import { applyReleaseBlocklist } from '../release-blocklist/filter.js';
++import { subscriptionUrl } from '../release-blocklist/subscription.js';
++import { userGatewayUsenetHosts } from '../debrid/usenet-hosts.js';
+ import {
+   normaliseTitle,
+   preprocessTitle,
+@@ -297,8 +299,17 @@ class StreamFilterer {
+   public async filterBlocklisted(
+     streams: ParsedStream[]
+   ): Promise<ParsedStream[]> {
+-    return applyReleaseBlocklist(streams, (_stream, verdict) =>
+-      this.incrementRemovalReason('blocklisted', verdict.verdict ?? 'flagged')
++    return applyReleaseBlocklist(
++      streams,
++      (_stream, verdict) =>
++        this.incrementRemovalReason(
++          'blocklisted',
++          verdict.verdict ?? 'flagged'
++        ),
++      // Only with a subscribed list: without one, scoping stays as upstream.
++      subscriptionUrl()
++        ? () => userGatewayUsenetHosts(this.userData)
++        : undefined
+     );
+   }
+ 
+diff --git a/packages/core/src/utils/private-addresses.ts b/packages/core/src/utils/private-addresses.ts
+index 437853f..b449807 100644
+--- a/packages/core/src/utils/private-addresses.ts
++++ b/packages/core/src/utils/private-addresses.ts
+@@ -1,4 +1,4 @@
+-import { lookup as dnsLookup, type LookupAddress } from 'node:dns';
++import dns, { lookup as dnsLookup, type LookupAddress } from 'node:dns';
+ import { isIP, type LookupFunction } from 'node:net';
+ import {
+   Agent,
+@@ -60,13 +60,39 @@ function collect(value: unknown, out: Set<string>, depth = 0): void {
+   }
+ }
+ 
+-/** Anything the operator configured, in any setting, stays reachable. */
++/**
++ * Settings whose URL is reachable as that exact URL only, never host-wide:
++ * the requests made for them go through {@link exactUrlDispatcher}, and the
++ * rest of their host stays behind the guard.
++ */
++const EXACT_URL_SETTINGS: ReadonlyArray<readonly [string, string]> = [
++  ['releaseBlocklist', 'subscriptionUrl'],
++];
++
++function withoutExactUrlSettings(current: unknown): unknown {
++  const copy: Record<string, unknown> = {
++    ...(current as Record<string, unknown>),
++  };
++  for (const [section, key] of EXACT_URL_SETTINGS) {
++    const value = copy[section];
++    if (value && typeof value === 'object') {
++      const { [key]: _omitted, ...rest } = value as Record<string, unknown>;
++      copy[section] = rest;
++    }
++  }
++  return copy;
++}
++
++/**
++ * Anything the operator configured, in any setting, stays reachable, except
++ * the exact-URL settings above.
++ */
+ function exemptDestinations(): Set<string> {
+   const current = settingsStore.current;
+   if (current !== exemptFor) {
+     const next = new Set<string>();
+     collect(bootstrap, next);
+-    collect(current, next);
++    collect(withoutExactUrlSettings(current), next);
+     exempt = next;
+     exemptFor = current;
+   }
+@@ -290,6 +316,22 @@ const pathGuard: Dispatcher.DispatcherComposeInterceptor =
+     return true;
+   };
+ 
++// Looked up at call time, so a test resolver installed on `dns` applies.
++const liveLookup = ((hostname, options, callback) =>
++  dns.lookup(hostname, options, callback)) as LookupFunction;
++
++let exactAgent: Agent | undefined;
++
++/**
++ * For one request to an exact URL an operator configured (an exact-URL
++ * setting): reaches private addresses without the guard. Callers use it only
++ * for that URL, with redirects not followed through it.
++ */
++export function exactUrlDispatcher(): Dispatcher {
++  exactAgent ??= new Agent({ connect: buildConnector({ lookup: liveLookup }) });
++  return exactAgent;
++}
++
+ /** Not applied behind an outbound proxy, which reaches the target itself. */
+ export function installPrivateAddressGuard(): void {
+   setGlobalDispatcher(new Agent({ connect }).compose(pathGuard));
+diff --git a/packages/core/src/utils/safe-fetch.ts b/packages/core/src/utils/safe-fetch.ts
+index a20e537..74a0271 100644
+--- a/packages/core/src/utils/safe-fetch.ts
++++ b/packages/core/src/utils/safe-fetch.ts
+@@ -1,4 +1,4 @@
+-import { PrivateAddressError } from './private-addresses.js';
++import { PrivateAddressError, exactUrlDispatcher } from './private-addresses.js';
+ import { isUnsafeRemoteUrl } from './url-safety.js';
+ 
+ const DEFAULT_MAX_REDIRECTS = 5;
+@@ -11,6 +11,11 @@ export interface FetchRemoteOptions {
+   method?: 'GET' | 'HEAD';
+   /** Skip the literal-host check and leave private addresses to the connection guard. */
+   allowPrivateHosts?: boolean;
++  /**
++   * One exact http(s) URL the operator configured, let past the literal-host
++   * check like `allowPrivateHosts`. Redirects from it are checked as usual.
++   */
++  allowPrivateUrl?: string;
+   /** Defaults to true: a non-2xx response throws rather than being returned. */
+   throwOnHttpError?: boolean;
+   /** Defaults to true. When false the body is discarded and comes back empty. */
+@@ -78,6 +83,16 @@ export async function readBodyCapped(
+   return body;
+ }
+ 
++function isAllowedPrivateUrl(current: string, allowed?: string): boolean {
++  if (!allowed || current !== allowed) return false;
++  try {
++    const { protocol } = new URL(current);
++    return protocol === 'http:' || protocol === 'https:';
++  } catch {
++    return false;
++  }
++}
++
+ /**
+  * Fetch a URL with a size cap, following redirects by hand so every hop is
+  * re-checked against the SSRF guard, unless an operator has opted this URL out
+@@ -90,18 +105,26 @@ export async function fetchRemoteCapped(
+   const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_REDIRECTS;
+   let current = url;
+   for (let hop = 0; hop <= maxRedirects; hop++) {
+-    if (!options.allowPrivateHosts && isUnsafeRemoteUrl(current)) {
++    if (
++      !options.allowPrivateHosts &&
++      !isAllowedPrivateUrl(current, options.allowPrivateUrl) &&
++      isUnsafeRemoteUrl(current)
++    ) {
+       throw new Error('URL refused (unsafe scheme or private address)');
+     }
+     const headers: Record<string, string> = { Accept: '*/*' };
+     if (options.etag && current === url)
+       headers['If-None-Match'] = options.etag;
++    const exact = isAllowedPrivateUrl(current, options.allowPrivateUrl);
+     const res = await fetch(current, {
+       method: options.method ?? 'GET',
+       headers,
+       redirect: 'manual',
+       signal: AbortSignal.timeout(options.timeoutMs),
+-    }).catch((err: unknown) => {
++      // Only the configured URL itself bypasses the connection guard; each
++      // redirect hop is a new request and goes through the guard as usual.
++      ...(exact ? { dispatcher: exactUrlDispatcher() } : {}),
++    } as RequestInit).catch((err: unknown) => {
+       throw err instanceof Error && err.cause instanceof PrivateAddressError
+         ? err.cause
+         : err;
+diff --git a/packages/server/src/server.ts b/packages/server/src/server.ts
+index bff6e23..014f845 100644
+--- a/packages/server/src/server.ts
++++ b/packages/server/src/server.ts
+@@ -445,6 +445,7 @@ async function start() {
+     registerUsenetTasks();
+     registerStreamTasks();
+     registerReleaseBlocklistTasks();
++    await ReleaseBlocklistRemoteService.syncSubscription();
+     registerJellyfinTasks();
+     // Otherwise sessions from the last run stay active forever.
+     await recoverStreamSessions().catch((error) =>
