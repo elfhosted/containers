@@ -132,10 +132,10 @@ index 1ef7c77..4f444ee 100644
          status: usenetDownload.status,
 diff --git a/packages/core/src/release-blocklist/health-reports.test.ts b/packages/core/src/release-blocklist/health-reports.test.ts
 new file mode 100644
-index 0000000..155413b
+index 0000000..7a25245
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/health-reports.test.ts
-@@ -0,0 +1,1587 @@
+@@ -0,0 +1,1632 @@
 +import assert from 'node:assert/strict';
 +import { after, before, beforeEach, describe, it, mock } from 'node:test';
 +import { mkdtempSync, rmSync } from 'node:fs';
@@ -744,9 +744,54 @@ index 0000000..155413b
 +    await settle();
 +    assert.equal(received.filter((r) => r.path === '/relay/signal').length, 1);
 +    assert.deepEqual(relayMod.retentionRelayHoldingForTests(), { posts: [], ids: 0 });
-+    // Not taken up again soon after: it was just offered.
++    // Played again soon after: tracked (a miss could still need a repair),
++    // but it was just kept, so reading it all again sends no keep signal.
 +    relayMod.trackPostForRelay(nzb);
-+    assert.deepEqual(relayMod.retentionRelayHoldingForTests(), { posts: [], ids: 0 });
++    received = [];
++    for (const id of ids) {
++      await p.fetchSegment({ messageId: id, number: 1 }, nzb.hash, undefined);
++    }
++    await settle();
++    assert.deepEqual(received, []);
++  });
++
++  it('a post kept everywhere still gets a repair after a later live miss', async () => {
++    await setEnv({
++      ...ON,
++      RETENTION_RELAY_URL: `${HUB}/relay`,
++      RETENTION_RELAY_HOSTS: 'localhost',
++    });
++    const ids = ['kr-1@x', 'kr-2@x'];
++    const nzb = withPostDates({
++      hash: '2'.repeat(39) + 'b',
++      files: [{ date: now() - 3 * DAY, segments: ids.map((messageId) => ({ messageId })) }],
++    });
++    // Kept: every id read from the listed host.
++    const p1 = pool([{ host: 'localhost', port: await provider(ids) }]);
++    relayMod.trackPostForRelay(nzb);
++    for (const id of ids) {
++      await p1.fetchSegment({ messageId: id, number: 1 }, nzb.hash, undefined);
++    }
++    await settle();
++    assert.deepEqual(received.map((r) => [r.path, r.body.repair]), [
++      ['/relay/check', undefined],
++      ['/relay/signal', undefined],
++    ]);
++    // Later the listed host has lost the articles; a backup serves them.
++    received = [];
++    const p2 = pool([
++      { host: 'localhost', port: await provider([]) },
++      { host: '127.0.0.1', port: await provider(ids) },
++    ]);
++    relayMod.trackPostForRelay(nzb);
++    for (const id of ids) {
++      await p2.fetchSegment({ messageId: id, number: 1 }, nzb.hash, undefined);
++    }
++    await settle();
++    assert.deepEqual(received.map((r) => [r.path, r.body.host, r.body.repair]), [
++      ['/relay/check', 'localhost', true],
++      ['/relay/signal', 'localhost', true],
++    ]);
 +  });
 +
 +  it('keeps a budget of held ids across posts, dropping the oldest', async () => {
@@ -2059,10 +2104,10 @@ index 0000000..2e4b181
 +}
 diff --git a/packages/core/src/release-blocklist/retention-relay.ts b/packages/core/src/release-blocklist/retention-relay.ts
 new file mode 100644
-index 0000000..c2662eb
+index 0000000..4d05f3d
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/retention-relay.ts
-@@ -0,0 +1,302 @@
+@@ -0,0 +1,303 @@
 +import { config } from '../config/index.js';
 +import { createLogger } from '../logging/logger.js';
 +import {
@@ -2095,7 +2140,7 @@ index 0000000..c2662eb
 +let maxTotalIds = 500_000;
 +/** A post nothing has read or missed for this long is dropped. */
 +let idleMs = 6 * 3600_000;
-+/** Finished posts (offered to every listed host) are not tracked again for this long. */
++/** Finished posts (kept on every listed host) get no keep signal again for this long. */
 +const FINISHED_TTL_MS = 6 * 3600_000;
 +const FINISHED_MAX = 4096;
 +const MIN_POST_AGE_SECONDS = 48 * 3600;
@@ -2206,7 +2251,6 @@ index 0000000..c2662eb
 +    existing.lastActivity = now;
 +    return;
 +  }
-+  if (finished.has(nzb.hash)) return;
 +  const key = nzbContentKey(nzb.hash);
 +  if (!key) return;
 +  const ids = canonicalMessageIds(nzb.files);
@@ -2226,8 +2270,10 @@ index 0000000..c2662eb
 +    ids,
 +    idSet: new Set(ids),
 +    readBy: new Map(),
-+    done: new Set(),
 +    postedAt: postAgeFloor(nzb),
++    // Kept everywhere already: no keep signal again, but a later live miss
++    // can still ask for a repair.
++    done: finished.has(nzb.hash) ? new Set(relayHosts()) : new Set(),
 +    repaired: new Set(),
 +    inFlight: new Set(),
 +    lastActivity: now,

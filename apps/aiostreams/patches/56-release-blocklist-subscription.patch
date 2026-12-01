@@ -314,14 +314,15 @@ index fdcab18..1ef7c77 100644
    private checkCacheKey(hash: string): string {
 diff --git a/packages/core/src/debrid/usenet-hosts.ts b/packages/core/src/debrid/usenet-hosts.ts
 new file mode 100644
-index 0000000..e9de55c
+index 0000000..2c745f4
 --- /dev/null
 +++ b/packages/core/src/debrid/usenet-hosts.ts
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,67 @@
 +import type { UserData } from '../db/schemas.js';
 +import { createLogger } from '../utils/index.js';
 +import { getDebridService } from './index.js';
 +import { StremThruService } from './stremthru.js';
++import { BuiltinAddonPreset } from '../presets/builtin.js';
 +
 +const logger = createLogger('debrid:usenet-hosts');
 +
@@ -340,11 +341,17 @@ index 0000000..e9de55c
 +  const lookups: Promise<string[]>[] = [];
 +  for (const service of userData.services ?? []) {
 +    if (service.enabled === false) continue;
-+    const apiKey = service.credentials?.apiKey;
-+    if (!apiKey) continue;
 +    let instance: unknown;
 +    try {
-+      instance = getDebridService(service.id, apiKey);
++      // The same credential encoding the built-in addons use, so every
++      // usenet-capable gateway (an API key, or a URL plus token) is built
++      // the way playback builds it.
++      const credential = BuiltinAddonPreset.builtinServiceCredential(
++        service.id,
++        userData as UserData
++      );
++      if (typeof credential !== 'string' || !credential) continue;
++      instance = getDebridService(service.id, credential);
 +    } catch {
 +      continue;
 +    }
@@ -378,6 +385,26 @@ index 0000000..e9de55c
 +    clearTimeout(timer);
 +  }
 +}
+diff --git a/packages/core/src/presets/builtin.ts b/packages/core/src/presets/builtin.ts
+index fd609a6..14707bc 100644
+--- a/packages/core/src/presets/builtin.ts
++++ b/packages/core/src/presets/builtin.ts
+@@ -292,6 +292,15 @@ export class BuiltinAddonPreset extends Preset {
+     });
+   }
+ 
++  /**
++   * A service's credential exactly as the built-in addons encode it (an API
++   * key, or the service's own encoded form), for code outside the presets
++   * that needs to build the same service. Throws when it is not configured.
++   */
++  static builtinServiceCredential(serviceId: ServiceId, userData: UserData) {
++    return this.getServiceCredential(serviceId, userData);
++  }
++
+   protected static getBaseConfig(userData: UserData, services: ServiceId[]) {
+     return {
+       tmdbReadAccessToken: userData.tmdbAccessToken,
 diff --git a/packages/core/src/release-blocklist/evaluate.ts b/packages/core/src/release-blocklist/evaluate.ts
 index fd3bd19..5eadb62 100644
 --- a/packages/core/src/release-blocklist/evaluate.ts
@@ -741,10 +768,10 @@ index 0000000..1fc5b5f
 +});
 diff --git a/packages/core/src/release-blocklist/subscription.test.ts b/packages/core/src/release-blocklist/subscription.test.ts
 new file mode 100644
-index 0000000..8fcf303
+index 0000000..4d928dd
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/subscription.test.ts
-@@ -0,0 +1,685 @@
+@@ -0,0 +1,701 @@
 +import assert from 'node:assert/strict';
 +import { after, before, beforeEach, describe, it, mock } from 'node:test';
 +import { mkdtempSync, rmSync } from 'node:fs';
@@ -1296,6 +1323,22 @@ index 0000000..8fcf303
 +      await settingsStore.reload();
 +      other.close();
 +    }
++  });
++
++  it('asks a StremThru Newz gateway, configured by URL and token', async () => {
++    storeUser = { usenet_hosts: [OMICRON_HOST] };
++    // The shape a user config stores for this service: no apiKey at all.
++    const user = {
++      services: [
++        {
++          id: 'stremthru_newz',
++          enabled: true,
++          credentials: { url: STORE, authToken: 'newz-token' },
++        },
++      ],
++    } as any;
++    assert.deepEqual(await userGatewayUsenetHosts(user), [OMICRON_HOST]);
++    assert.equal(storeRequests, 1);
 +  });
 +
 +  it('gives up within the time limit', async () => {
