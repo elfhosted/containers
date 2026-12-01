@@ -741,10 +741,10 @@ index 0000000..1fc5b5f
 +});
 diff --git a/packages/core/src/release-blocklist/subscription.test.ts b/packages/core/src/release-blocklist/subscription.test.ts
 new file mode 100644
-index 0000000..8e0b259
+index 0000000..8fcf303
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/subscription.test.ts
-@@ -0,0 +1,651 @@
+@@ -0,0 +1,685 @@
 +import assert from 'node:assert/strict';
 +import { after, before, beforeEach, describe, it, mock } from 'node:test';
 +import { mkdtempSync, rmSync } from 'node:fs';
@@ -956,6 +956,40 @@ index 0000000..8e0b259
 +    assert.equal(sources[0].id, SUBSCRIPTION_SOURCE_ID);
 +    assert.equal(sources[0].trust, 'observe');
 +    assert.equal(sources[0].count, 1, 'adopted entries are kept');
++  });
++
++  it('a subscription paused before its first fetch is not fetched at start-up', async () => {
++    await setEnv({ RELEASE_BLOCKLIST_SUBSCRIPTION_URL: `${LIST}/list` });
++    await syncSubscriptionSource();
++    await ReleaseBlocklistRepository.updateSource(SUBSCRIPTION_SOURCE_ID, {
++      enabled: false,
++    });
++    assert.equal((await syncSubscriptionSource()).refresh, false);
++    await ReleaseBlocklistRemoteService.syncSubscription();
++    await new Promise((r) => setTimeout(r, 100));
++    assert.deepEqual(listRequests, []);
++  });
++
++  it('a paused subscription whose URL changed is not fetched at start-up', async () => {
++    await setEnv({ RELEASE_BLOCKLIST_SUBSCRIPTION_URL: `${LIST}/list` });
++    await syncSubscriptionSource();
++    await ReleaseBlocklistRepository.updateSource(SUBSCRIPTION_SOURCE_ID, {
++      enabled: false,
++    });
++    await setEnv({ RELEASE_BLOCKLIST_SUBSCRIPTION_URL: `${LIST}/moved` });
++    await ReleaseBlocklistRemoteService.syncSubscription();
++    await new Promise((r) => setTimeout(r, 100));
++    const source = await ReleaseBlocklistRepository.getSource(SUBSCRIPTION_SOURCE_ID);
++    assert.equal(source!.url, `${LIST}/moved`, 'the URL still follows the setting');
++    assert.equal(source!.enabled, false, 'and it stays paused');
++    assert.deepEqual(listRequests, []);
++    // Enabled again, it is fetched.
++    await ReleaseBlocklistRepository.updateSource(SUBSCRIPTION_SOURCE_ID, {
++      enabled: true,
++    });
++    await ReleaseBlocklistRemoteService.syncSubscription();
++    await new Promise((r) => setTimeout(r, 200));
++    assert.deepEqual(listRequests, ['/moved']);
 +  });
 +
 +  it('removes the source when the URL is cleared', async () => {
@@ -1398,10 +1432,10 @@ index 0000000..8e0b259
 +});
 diff --git a/packages/core/src/release-blocklist/subscription.ts b/packages/core/src/release-blocklist/subscription.ts
 new file mode 100644
-index 0000000..0c0013b
+index 0000000..10b95e0
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/subscription.ts
-@@ -0,0 +1,154 @@
+@@ -0,0 +1,159 @@
 +import { config } from '../config/index.js';
 +import { createLogger } from '../logging/logger.js';
 +import { ReleaseBlocklistRepository } from '../db/repositories/release-blocklist.js';
@@ -1444,7 +1478,10 @@ index 0000000..0c0013b
 +export interface SubscriptionSyncResult {
 +  /** What happened to the source. */
 +  action: 'none' | 'created' | 'adopted' | 'updated' | 'removed' | 'unchanged';
-+  /** Set when the source should be fetched now (new, or its URL changed). */
++  /**
++   * Set when the source should be fetched now (new, never fetched, or its
++   * URL changed) and it is enabled.
++   */
 +  refresh: boolean;
 +}
 +
@@ -1554,7 +1591,9 @@ index 0000000..0c0013b
 +      `subscribed blocklist source ${action}: ${redact(url)} (trust ${wanted.trust})`
 +    );
 +  }
-+  return { action, refresh };
++  // A subscription paused from the dashboard stays paused: nothing fetches
++  // it, just as the scheduled refresh skips disabled sources.
++  return { action, refresh: refresh && current.enabled };
 +}
 diff --git a/packages/core/src/release-blocklist/types.ts b/packages/core/src/release-blocklist/types.ts
 index 691b6d9..9097477 100644

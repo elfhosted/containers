@@ -132,10 +132,10 @@ index 1ef7c77..4f444ee 100644
          status: usenetDownload.status,
 diff --git a/packages/core/src/release-blocklist/health-reports.test.ts b/packages/core/src/release-blocklist/health-reports.test.ts
 new file mode 100644
-index 0000000..749e7bb
+index 0000000..155413b
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/health-reports.test.ts
-@@ -0,0 +1,1528 @@
+@@ -0,0 +1,1587 @@
 +import assert from 'node:assert/strict';
 +import { after, before, beforeEach, describe, it, mock } from 'node:test';
 +import { mkdtempSync, rmSync } from 'node:fs';
@@ -724,6 +724,65 @@ index 0000000..749e7bb
 +    await p.fetchSegment({ messageId: 'r2@x', number: 1 }, nzb.hash, undefined);
 +    await settle();
 +    assert.deepEqual(received, [], 'offered once');
++  });
++
++  it('lets a post\'s ids go once every listed host has its keep signal', async () => {
++    await setEnv({
++      ...ON,
++      RETENTION_RELAY_URL: `${HUB}/relay`,
++      RETENTION_RELAY_HOSTS: 'localhost',
++    });
++    const ids = ['rel-1@x', 'rel-2@x'];
++    const port = await provider(ids);
++    const p = pool([{ host: 'localhost', port }]);
++    const nzb = { hash: '2'.repeat(39) + 'a', files: files(...ids) };
++    relayMod.trackPostForRelay(nzb);
++    assert.deepEqual(relayMod.retentionRelayHoldingForTests(), { posts: [nzb.hash], ids: 2 });
++    for (const id of ids) {
++      await p.fetchSegment({ messageId: id, number: 1 }, nzb.hash, undefined);
++    }
++    await settle();
++    assert.equal(received.filter((r) => r.path === '/relay/signal').length, 1);
++    assert.deepEqual(relayMod.retentionRelayHoldingForTests(), { posts: [], ids: 0 });
++    // Not taken up again soon after: it was just offered.
++    relayMod.trackPostForRelay(nzb);
++    assert.deepEqual(relayMod.retentionRelayHoldingForTests(), { posts: [], ids: 0 });
++  });
++
++  it('keeps a budget of held ids across posts, dropping the oldest', async () => {
++    await setEnv({
++      ...ON,
++      RETENTION_RELAY_URL: `${HUB}/relay`,
++      RETENTION_RELAY_HOSTS: 'localhost',
++    });
++    relayMod.setRetentionRelayLimitsForTests({ maxTotalIds: 5 });
++    const post = (n: number, count: number) => ({
++      hash: String(n).repeat(40).slice(0, 40),
++      files: files(...Array.from({ length: count }, (_, i) => `b${n}-${i}@x`)),
++    });
++    relayMod.trackPostForRelay(post(3, 2));
++    relayMod.trackPostForRelay(post(4, 2));
++    assert.equal(relayMod.retentionRelayHoldingForTests().ids, 4);
++    relayMod.trackPostForRelay(post(5, 3));
++    const held = relayMod.retentionRelayHoldingForTests();
++    assert.deepEqual(held.posts, [post(4, 2).hash, post(5, 3).hash]);
++    assert.equal(held.ids, 5);
++    // A post larger than the whole budget is not tracked at all.
++    relayMod.trackPostForRelay(post(6, 6));
++    assert.deepEqual(relayMod.retentionRelayHoldingForTests(), held);
++  });
++
++  it('drops a post nothing has touched for a while', async () => {
++    await setEnv({
++      ...ON,
++      RETENTION_RELAY_URL: `${HUB}/relay`,
++      RETENTION_RELAY_HOSTS: 'localhost',
++    });
++    relayMod.setRetentionRelayLimitsForTests({ idleMs: 50 });
++    relayMod.trackPostForRelay({ hash: '7'.repeat(40), files: files('idle-1@x') });
++    await new Promise((r) => setTimeout(r, 80));
++    relayMod.trackPostForRelay({ hash: '8'.repeat(40), files: files('idle-2@x') });
++    assert.deepEqual(relayMod.retentionRelayHoldingForTests().posts, ['8'.repeat(40)]);
 +  });
 +
 +  it('does not relay reads from a provider that is not listed', async () => {
@@ -2000,10 +2059,10 @@ index 0000000..2e4b181
 +}
 diff --git a/packages/core/src/release-blocklist/retention-relay.ts b/packages/core/src/release-blocklist/retention-relay.ts
 new file mode 100644
-index 0000000..78439b7
+index 0000000..c2662eb
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/retention-relay.ts
-@@ -0,0 +1,224 @@
+@@ -0,0 +1,302 @@
 +import { config } from '../config/index.js';
 +import { createLogger } from '../logging/logger.js';
 +import {
@@ -2032,6 +2091,13 @@ index 0000000..78439b7
 +
 +const MAX_TRACKED_POSTS = 32;
 +const MAX_IDS_PER_POST = 250_000;
++/** Message-ids held across every tracked post; the oldest posts go first. */
++let maxTotalIds = 500_000;
++/** A post nothing has read or missed for this long is dropped. */
++let idleMs = 6 * 3600_000;
++/** Finished posts (offered to every listed host) are not tracked again for this long. */
++const FINISHED_TTL_MS = 6 * 3600_000;
++const FINISHED_MAX = 4096;
 +const MIN_POST_AGE_SECONDS = 48 * 3600;
 +
 +interface TrackedPost {
@@ -2048,6 +2114,8 @@ index 0000000..78439b7
 +  repaired: Set<string>;
 +  /** `keep:<host>` / `repair:<host>` requests on the wire right now. */
 +  inFlight: Set<string>;
++  /** Last time the post was tracked, read or missed (epoch ms). */
++  lastActivity: number;
 +}
 +
 +type PostFiles = ReadonlyArray<{
@@ -2057,6 +2125,38 @@ index 0000000..78439b7
 +
 +/** Keyed by the engine's NZB hash (the post's content hash). */
 +const tracked = new Map<string, TrackedPost>();
++/** Total message-ids held by `tracked`. */
++let trackedIds = 0;
++/** Posts already offered to every listed host, and when. */
++const finished = new Map<string, number>();
++
++function drop(nzbHash: string): void {
++  const post = tracked.get(nzbHash);
++  if (!post) return;
++  tracked.delete(nzbHash);
++  trackedIds -= post.ids.length;
++}
++
++/** Drop posts idle past `idleMs`, and stale finished marks. */
++function sweep(now: number): void {
++  for (const [hash, post] of tracked) {
++    if (now - post.lastActivity > idleMs) drop(hash);
++  }
++  for (const [hash, at] of finished) {
++    if (now - at > FINISHED_TTL_MS) finished.delete(hash);
++  }
++}
++
++/** Once every listed host has answered its keep signal, the ids go. */
++function releaseIfFinished(nzbHash: string, post: TrackedPost): void {
++  for (const host of relayHosts()) if (!post.done.has(host)) return;
++  drop(nzbHash);
++  if (finished.size >= FINISHED_MAX) {
++    const oldest = finished.keys().next().value;
++    if (oldest !== undefined) finished.delete(oldest);
++  }
++  finished.set(nzbHash, Date.now());
++}
 +
 +function relayBase(): string | null {
 +  const raw = config.releaseBlocklist.retentionRelayUrl;
@@ -2098,15 +2198,29 @@ index 0000000..78439b7
 +  files: PostFiles;
 +  postDates?: { newest?: number; undated: boolean };
 +}): void {
-+  if (!relayActive() || tracked.has(nzb.hash)) return;
++  if (!relayActive()) return;
++  const now = Date.now();
++  sweep(now);
++  const existing = tracked.get(nzb.hash);
++  if (existing) {
++    existing.lastActivity = now;
++    return;
++  }
++  if (finished.has(nzb.hash)) return;
 +  const key = nzbContentKey(nzb.hash);
 +  if (!key) return;
 +  const ids = canonicalMessageIds(nzb.files);
-+  if (!ids || ids.length > MAX_IDS_PER_POST) return;
-+  if (tracked.size >= MAX_TRACKED_POSTS) {
++  if (!ids || ids.length > MAX_IDS_PER_POST || ids.length > maxTotalIds) return;
++  // Oldest posts make room: by count, and by the total ids held.
++  while (
++    tracked.size > 0 &&
++    (tracked.size >= MAX_TRACKED_POSTS || trackedIds + ids.length > maxTotalIds)
++  ) {
 +    const oldest = tracked.keys().next().value;
-+    if (oldest !== undefined) tracked.delete(oldest);
++    if (oldest === undefined) break;
++    drop(oldest);
 +  }
++  trackedIds += ids.length;
 +  tracked.set(nzb.hash, {
 +    key,
 +    ids,
@@ -2116,6 +2230,7 @@ index 0000000..78439b7
 +    postedAt: postAgeFloor(nzb),
 +    repaired: new Set(),
 +    inFlight: new Set(),
++    lastActivity: now,
 +  });
 +}
 +
@@ -2130,6 +2245,7 @@ index 0000000..78439b7
 +  if (!post || !post.idSet.has(messageId)) return;
 +  const h = host.trim().toLowerCase();
 +  if (post.done.has(h) || !relayHosts().has(h)) return;
++  post.lastActivity = Date.now();
 +  let read = post.readBy.get(h);
 +  if (!read) {
 +    read = new Set();
@@ -2147,6 +2263,7 @@ index 0000000..78439b7
 +    if (answered) {
 +      post.done.add(h);
 +      post.readBy.delete(h);
++      if (tracked.get(nzbHash) === post) releaseIfFinished(nzbHash, post);
 +    }
 +  });
 +}
@@ -2167,6 +2284,7 @@ index 0000000..78439b7
 +  if (!post || !post.idSet.has(messageId)) return;
 +  const h = host.trim().toLowerCase();
 +  if (post.repaired.has(h) || !relayHosts().has(h)) return;
++  post.lastActivity = Date.now();
 +  const age =
 +    post.postedAt !== undefined
 +      ? Math.floor(Date.now() / 1000) - post.postedAt
@@ -2224,9 +2342,28 @@ index 0000000..78439b7
 +  return signal.ok;
 +}
 +
-+/** Test hook. */
++/** Test hooks. */
 +export function resetRetentionRelayForTests(): void {
 +  tracked.clear();
++  trackedIds = 0;
++  finished.clear();
++  maxTotalIds = 500_000;
++  idleMs = 6 * 3600_000;
++}
++
++export function setRetentionRelayLimitsForTests(limits: {
++  maxTotalIds?: number;
++  idleMs?: number;
++}): void {
++  if (limits.maxTotalIds !== undefined) maxTotalIds = limits.maxTotalIds;
++  if (limits.idleMs !== undefined) idleMs = limits.idleMs;
++}
++
++export function retentionRelayHoldingForTests(): {
++  posts: string[];
++  ids: number;
++} {
++  return { posts: [...tracked.keys()], ids: trackedIds };
 +}
 diff --git a/packages/core/src/release-blocklist/subscription-guard.test.ts b/packages/core/src/release-blocklist/subscription-guard.test.ts
 index 1fc5b5f..bd260b9 100644
