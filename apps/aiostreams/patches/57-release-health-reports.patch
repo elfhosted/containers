@@ -120,10 +120,10 @@ index 1ef7c77..4f444ee 100644
          status: usenetDownload.status,
 diff --git a/packages/core/src/release-blocklist/health-reports.test.ts b/packages/core/src/release-blocklist/health-reports.test.ts
 new file mode 100644
-index 0000000..4970436
+index 0000000..72f995a
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/health-reports.test.ts
-@@ -0,0 +1,1042 @@
+@@ -0,0 +1,1216 @@
 +import assert from 'node:assert/strict';
 +import { after, before, beforeEach, describe, it, mock } from 'node:test';
 +import { mkdtempSync, rmSync } from 'node:fs';
@@ -211,7 +211,12 @@ index 0000000..4970436
 +}
 +/** Pre-encoded articles, served as they are. */
 +const articles = new Map<string, Buffer>();
-+function nntpServer(have: Set<string>, bodies = new Map<string, Buffer>()): TcpServer {
++function nntpServer(
++  have: Set<string>,
++  bodies = new Map<string, Buffer>(),
++  /** Answer every STAT 430, whatever BODY serves. */
++  statAbsent = false
++): TcpServer {
 +  return createTcpServer((sock) => {
 +    sock.write('200 ready\r\n');
 +    let buf = '';
@@ -232,7 +237,11 @@ index 0000000..4970436
 +          } else sock.write('430 No Such Article\r\n');
 +        } else if (/^STAT <(.+)>$/.test(line)) {
 +          const id = /^STAT <(.+)>$/.exec(line)![1];
-+          sock.write(have.has(id) ? `223 0 <${id}>\r\n` : '430 No Such Article\r\n');
++          sock.write(
++            !statAbsent && (have.has(id) || articles.has(id))
++              ? `223 0 <${id}>\r\n`
++              : '430 No Such Article\r\n'
++          );
 +        } else if (line.startsWith('DATE')) sock.write('111 20260101000000\r\n');
 +        else if (line.startsWith('QUIT')) sock.end('205 bye\r\n');
 +        else sock.write('500 what\r\n');
@@ -596,6 +605,55 @@ index 0000000..4970436
 +      .catch((e: unknown) => e);
 +    assert.ok(again instanceof ArticleNotFoundError);
 +    assert.equal(again.missingOn, undefined);
++  });
++
++  it('STAT: shared evidence only when every provider asked answered 430', async () => {
++    const { LocalSegmentFetcher } = await import('../usenet/nntp/segment-fetcher.js');
++    const absentA = nntpServer(new Set(), new Map(), true);
++    const absentB = nntpServer(new Set(), new Map(), true);
++    servers.push(absentA, absentB);
++    for (const srv of [absentA, absentB]) {
++      await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
++    }
++    const closed = createTcpServer();
++    await new Promise<void>((r) => closed.listen(0, '127.0.0.1', r));
++    const deadPort = (closed.address() as AddressInfo).port;
++    await new Promise<void>((r) => closed.close(() => r()));
++    const fetcher = (ports: Array<[string, number]>) =>
++      new LocalSegmentFetcher(
++        ports.map(([host, port], i) => ({
++          id: `s${i}`,
++          host,
++          port,
++          tls: false,
++          maxConnections: 2,
++          priority: i,
++        })),
++        { ...DEFAULT_ENGINE_OPTIONS, dialTimeoutMs: 2000 },
++        new StatsAccumulator()
++      );
++    const portOf = (srv: TcpServer) => (srv.address() as AddressInfo).port;
++
++    const both = fetcher([
++      ['127.0.0.1', portOf(absentA)],
++      ['localhost', portOf(absentB)],
++    ]);
++    const since = Date.now();
++    const detail = await both.statSegmentDetailed('st-1@x', 'stat-post-1', 1, undefined);
++    assert.equal(detail.present, false);
++    assert.deepEqual(
++      reports.missingEvidenceSince('stat-post-1', since).sort(),
++      ['127.0.0.1', 'localhost']
++    );
++    both.close();
++
++    const partly = fetcher([
++      ['127.0.0.1', portOf(absentA)],
++      ['localhost', deadPort],
++    ]);
++    await partly.statSegmentDetailed('st-2@x', 'stat-post-2', 1, undefined).catch(() => {});
++    assert.deepEqual(reports.missingEvidenceSince('stat-post-2', since), []);
++    partly.close();
 +  });
 +
 +  it('names no host when a provider was unreachable', async () => {
@@ -1109,6 +1167,122 @@ index 0000000..4970436
 +    );
 +  });
 +
++  it('a post-open report that fails or only pairs leaves the post open', async () => {
++    const { reportPostOpenFailure } = await import('../usenet/integration/stream-session.js');
++    const post = withPostDates({
++      hash: 'b'.repeat(39) + 'd',
++      meta: {},
++      files: [{ date: now() - 3 * DAY, segments: [{ messageId: 'open-1@x' }] }],
++    });
++    const since = Date.now() - 1000;
++    // No evidence yet: pairing only.
++    await reportPostOpenFailure(post as any, WD1, since);
++    reports.recordMissingEvidence(post.hash, ['news.a.example']);
++    // The endpoint is down.
++    status = 503;
++    await reportPostOpenFailure(post as any, WD1, since);
++    status = 200;
++    await reportPostOpenFailure(post as any, WD1, since);
++    reports.recordMissingEvidence(post.hash, ['news.b.example']);
++    await reportPostOpenFailure(post as any, WD1, since);
++    await settle();
++    assert.deepEqual(
++      received.map((r) => [r.body.observations[0].outcome ?? 'pair', r.body.observations[0].hosts]),
++      [
++        ['pair', undefined],
++        ['missing', ['news.a.example']],
++        ['missing', ['news.a.example']],
++      ]
++    );
++  });
++
++  async function censusImport(prefix: string, extraEnv: Record<string, string> = {}) {
++    const PART = 200;
++    const PARTS = 7;
++    const file = Buffer.concat([TINY_MKV, Buffer.alloc(PART * PARTS - TINY_MKV.length)]);
++    const ids = Array.from({ length: PARTS }, (_, i) => `${prefix}-${i + 1}@x`);
++    ids.forEach((id, i) =>
++      articles.set(id, yencPart(file.subarray(i * PART, (i + 1) * PART), i + 1, PARTS, i * PART, file.length))
++    );
++    // BODY serves every article; STAT answers 430 for all of them.
++    const server = nntpServer(new Set(), new Map(), true);
++    servers.push(server);
++    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
++    const port = (server.address() as AddressInfo).port;
++    await setEnv({
++      ...ON,
++      ...extraEnv,
++      USENET_PROVIDERS: JSON.stringify([
++        { id: 'only', host: 'localhost', port, tls: false, maxConnections: 2, priority: 0 },
++      ]),
++    });
++    const xml = Buffer.from(
++      `<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">` +
++        `<file poster="p" date="${now() - 10 * DAY}" subject="x [1/1] &quot;movie.mkv&quot; yEnc (1/${PARTS})">` +
++        `<groups><group>a.b</group></groups><segments>` +
++        ids.map((id, i) => `<segment bytes="${PART}" number="${i + 1}">${id}</segment>`).join('') +
++        `</segments></file></nzb>`
++    );
++    const nzb = await parseNzb(xml);
++    nzbs.set(`${prefix}.nzb`, xml);
++    received = [];
++    reports.resetHealthReportsForTests();
++    const { resolveFileList } = await import('../usenet/integration/library.js');
++    const outcome = await resolveFileList(
++      { type: 'usenet', nzb: `${HUB}/nzb/${prefix}.nzb`, hash: nzb.hash, releaseKey: WD1 } as any,
++      nzb.hash,
++      JSON.parse(process.env.USENET_PROVIDERS!),
++      {},
++      undefined
++    ).then(
++      () => 'available',
++      (e: Error) => `failed: ${e.message}`
++    );
++    // The import serves the post (BODY works); the census audits it after.
++    const { UsenetLibraryRepository } = await import(
++      '../db/repositories/usenet-library.js'
++    );
++    const until = Date.now() + 20000;
++    let status = (await UsenetLibraryRepository.get(nzb.hash))?.status;
++    while (status !== 'failed' && Date.now() < until) {
++      await new Promise((r) => setTimeout(r, 100));
++      status = (await UsenetLibraryRepository.get(nzb.hash))?.status;
++    }
++    await settle();
++    delete process.env.USENET_PROVIDERS;
++    return { outcome, nzb, status };
++  }
++
++  it('the census\'s live STAT 430s from every provider make a missing verdict', async () => {
++    const { outcome, nzb, status } = await censusImport('cs');
++    assert.equal(outcome, 'available', 'every BODY probe succeeded');
++    assert.equal(status, 'failed', 'the census failed it');
++    const keys = [`nh1:${nzb.hash}`, WD1].sort();
++    const obs = observations();
++    // The import's pairing, then the census's verdict.
++    assert.equal(obs.length, 2, JSON.stringify(obs));
++    assert.deepEqual(obs[0], { keys });
++    assert.deepEqual(obs[1].keys, keys);
++    assert.equal(obs[1].outcome, 'missing');
++    assert.deepEqual(obs[1].hosts, ['localhost']);
++  });
++
++  it('and a listed provider\'s STAT 430 asks the relay for a repair', async () => {
++    const { nzb } = await censusImport('cr', {
++      RETENTION_RELAY_URL: `${HUB}/relay`,
++      RETENTION_RELAY_HOSTS: 'localhost',
++    });
++    const relay = received.filter((r) => r.path.startsWith('/relay/'));
++    assert.deepEqual(
++      relay.map((r) => [r.path, r.body.host, r.body.repair]),
++      [
++        ['/relay/check', 'localhost', true],
++        ['/relay/signal', 'localhost', true],
++      ]
++    );
++    assert.equal(relay[1].body.key, `nh1:${nzb.hash}`);
++  });
++
 +  for (const [name, ids, expectPairing] of [
 +    ['canonical ids: pairing only', ['sc-1@x', 'sc-2@x'], true],
 +    ['a non-canonical id: nothing', ['sn-1@x', 'snü@x'], false],
@@ -1168,10 +1342,10 @@ index 0000000..4970436
 +});
 diff --git a/packages/core/src/release-blocklist/health-reports.ts b/packages/core/src/release-blocklist/health-reports.ts
 new file mode 100644
-index 0000000..0c71e03
+index 0000000..4a3b069
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/health-reports.ts
-@@ -0,0 +1,304 @@
+@@ -0,0 +1,305 @@
 +import { config } from '../config/index.js';
 +import { createLogger } from '../logging/logger.js';
 +import { releaseKeyKind } from './keys.js';
@@ -1416,7 +1590,8 @@ index 0000000..0c71e03
 + * Articles of this post were answered missing (430) by `missingOn`, live, in
 + * this job. Sent only when every file of the post is dated and the newest is
 + * at least two days old, and its message-ids are canonical; otherwise only
-+ * the keys are paired.
++ * the keys are paired. Resolves true only when this call sent a `missing`
++ * verdict and it was accepted (2xx). Never rejects.
 + */
 +export function reportMissing(input: {
 +  keys: Array<string | null | undefined>;
@@ -1425,19 +1600,19 @@ index 0000000..0c71e03
 +    files: ReadonlyArray<{ segments: ReadonlyArray<{ messageId: string }> }>;
 +    postDates?: { newest?: number; undated: boolean };
 +  };
-+}): void {
-+  if (!healthReportsEnabled()) return;
++}): Promise<boolean> {
++  if (!healthReportsEnabled()) return Promise.resolve(false);
 +  const keys = input.keys.filter((k): k is string => !!k);
 +  const files = input.post.files;
 +  const newest = postAgeFloor(input.post);
 +  const old =
 +    newest !== undefined && nowSeconds() - newest >= MIN_POST_AGE_SECONDS;
-+  if (canonicalMessageIds(files) === null) return;
++  if (canonicalMessageIds(files) === null) return Promise.resolve(false);
 +  if (!input.missingOn?.length || !old) {
 +    void sendObservation({ keys });
-+    return;
++    return Promise.resolve(false);
 +  }
-+  void sendObservation({
++  return sendObservation({
 +    keys,
 +    outcome: 'missing',
 +    hosts: [...input.missingOn],
@@ -1706,8 +1881,68 @@ index 0000000..78439b7
 +export function resetRetentionRelayForTests(): void {
 +  tracked.clear();
 +}
+diff --git a/packages/core/src/usenet/integration/census-shadow.ts b/packages/core/src/usenet/integration/census-shadow.ts
+index aa91cdd..5fac028 100644
+--- a/packages/core/src/usenet/integration/census-shadow.ts
++++ b/packages/core/src/usenet/integration/census-shadow.ts
+@@ -6,6 +6,10 @@ import {
+   retractRelease,
+ } from '../../release-blocklist/feedback.js';
+ import { nzbContentKey } from '../../release-blocklist/keys.js';
++import {
++  missingEvidenceSince,
++  reportMissing,
++} from '../../release-blocklist/health-reports.js';
+ import {
+   classifyHoles,
+   serializeHoles,
+@@ -224,6 +228,12 @@ export async function applyCensusVerdictToLibrary(args: {
+   targets: VerdictTarget[];
+   releaseKey?: string;
+   mode: 'full' | 'sample';
++  /**
++   * The audited post and when its audit began: a failed verdict is shared
++   * from the live 430s (STAT or BODY) recorded since then. Without it,
++   * nothing is reported.
++   */
++  report?: { nzb: Nzb; since: number };
+ }): Promise<CensusOutcome> {
+   const { nzbHash, name, snap, targets, releaseKey, mode } = args;
+   if (mode === 'full' && !snap.complete) {
+@@ -274,6 +284,14 @@ export async function applyCensusVerdictToLibrary(args: {
+       name,
+       'missing_on_providers'
+     );
++    if (args.report) {
++      const { nzb, since } = args.report;
++      void reportMissing({
++        keys: [releaseKey, nzbContentKey(nzb.hash)],
++        missingOn: missingEvidenceSince(nzb.hash, since),
++        post: nzb,
++      });
++    }
+     markReleaseDead(releaseKey, nzbContentKey(nzbHash));
+     return 'failed';
+   }
+@@ -342,6 +360,8 @@ export function spawnCensusShadow(args: {
+   content: NzbContent;
+   engine: UsenetEngine;
+   releaseKey?: string;
++  /** When the census began (epoch ms): live evidence counts from here. */
++  since?: number;
+   /**
+    * Runs once the verdict has been applied. Supplied by the caller: reaching
+    * for the follow-up work here would import the library layer that imports
+@@ -366,6 +386,7 @@ export function spawnCensusShadow(args: {
+       targets: targetsFromContent(engine, nzb, content),
+       releaseKey,
+       mode: 'full',
++      report: { nzb, since: args.since ?? Date.now() },
+     });
+     await onSettled?.(outcome);
+   })()
 diff --git a/packages/core/src/usenet/integration/library.ts b/packages/core/src/usenet/integration/library.ts
-index 2c5ce36..ff7e9dc 100644
+index 2c5ce36..d4f3be9 100644
 --- a/packages/core/src/usenet/integration/library.ts
 +++ b/packages/core/src/usenet/integration/library.ts
 @@ -41,6 +41,13 @@ import {
@@ -1739,7 +1974,7 @@ index 2c5ce36..ff7e9dc 100644
 +  sinceMs: number
 +): void {
 +  const missingOn = missingEvidenceSince(nzb.hash, sinceMs);
-+  reportMissing({
++  void reportMissing({
 +    keys: [releaseKey, nzbContentKey(nzb.hash)],
 +    missingOn,
 +    post: nzb,
@@ -1762,7 +1997,7 @@ index 2c5ce36..ff7e9dc 100644
        recordOnce('failed', { errorCode: friendly.code });
        if (err instanceof ArticleNotFoundError && err.allProviders) {
 +        const missingOn = missingEvidenceSince(nzb.hash, inspectStart);
-+        reportMissing({
++        void reportMissing({
 +          keys: [spec.releaseKey, nzbContentKey(nzb.hash)],
 +          missingOn,
 +          post: nzb,
@@ -1819,7 +2054,15 @@ index 2c5ce36..ff7e9dc 100644
      if (origin === 'sabnzbd') {
        const row = await UsenetLibraryRepository.get(nzbHash);
        if (row) onArrDownloadReady(row);
-@@ -813,6 +871,12 @@ export async function resolveFileList(
+@@ -642,6 +700,7 @@ async function importNzb(
+       content,
+       engine,
+       releaseKey: spec.releaseKey,
++      since: inspectStart,
+       onSettled: async (outcome) => {
+         if (origin === 'sabnzbd') {
+           await handleArrCensusSettled(nzbHash, outcome);
+@@ -813,6 +872,12 @@ export async function resolveFileList(
        playbackInfo.releaseKey,
        nzbContentKey(contentHash)
      );
@@ -1832,8 +2075,37 @@ index 2c5ce36..ff7e9dc 100644
      throw new DebridError('nzb previously failed on all providers', {
        statusCode: 404,
        statusText: 'Not Found',
+diff --git a/packages/core/src/usenet/integration/recheck.ts b/packages/core/src/usenet/integration/recheck.ts
+index bc359b7..a91e3e5 100644
+--- a/packages/core/src/usenet/integration/recheck.ts
++++ b/packages/core/src/usenet/integration/recheck.ts
+@@ -18,6 +18,7 @@ import {
+   shouldSkipDegraded,
+ } from './damage-policy.js';
+ import { nextCheckAt, withinRecheckWindow } from './recheck-schedule.js';
++import { trackPostForRelay } from '../../release-blocklist/retention-relay.js';
+ import { verifyEntryContentAndMark } from './verify-content.js';
+ import { enqueueArrRepair, processArrRepairs } from './arr-bridge.js';
+ 
+@@ -59,6 +60,8 @@ export async function recheckEntry(
+   if (targets.length === 0) return 'inconclusive';
+ 
+   const sampleSize = appConfig.usenet.recheck.sampleSegments;
++  const auditStart = Date.now();
++  trackPostForRelay(nzb);
+   const run = opts.engine.census(nzb, {
+     signal: opts.signal,
+     maxSamples: opts.depth === 'sample' ? sampleSize : undefined,
+@@ -88,6 +91,7 @@ export async function recheckEntry(
+     targets,
+     releaseKey: entry.releaseKey,
+     mode,
++    report: { nzb, since: auditStart },
+   });
+ }
+ 
 diff --git a/packages/core/src/usenet/integration/stream-session.ts b/packages/core/src/usenet/integration/stream-session.ts
-index 2d1bdb2..1cbd825 100644
+index 2d1bdb2..ec855ab 100644
 --- a/packages/core/src/usenet/integration/stream-session.ts
 +++ b/packages/core/src/usenet/integration/stream-session.ts
 @@ -48,7 +48,17 @@ import {
@@ -1855,13 +2127,15 @@ index 2d1bdb2..1cbd825 100644
  import {
    indexerLabelFor,
    recordGrabOutcome,
-@@ -117,6 +127,36 @@ interface UsenetStreamSession {
+@@ -117,6 +127,47 @@ interface UsenetStreamSession {
    matroska: boolean;
  }
  
 +const POST_OPEN_REPORTED_MAX = 1024;
 +/** Posts whose post-open failure was already reported (once per post). */
 +const postOpenReported = new Set<string>();
++/** Posts with a post-open report on the wire right now. */
++const postOpenInFlight = new Set<string>();
 +
 +/**
 + * Playback failed for good after the stream opened: a pad cap tripped on
@@ -1875,24 +2149,33 @@ index 2d1bdb2..1cbd825 100644
 +  nzb: Nzb,
 +  releaseKey: string | undefined,
 +  sinceMs: number
-+): void {
-+  if (postOpenReported.has(nzb.hash)) return;
-+  if (postOpenReported.size >= POST_OPEN_REPORTED_MAX) {
-+    const oldest = postOpenReported.values().next().value;
-+    if (oldest !== undefined) postOpenReported.delete(oldest);
++): Promise<void> {
++  if (postOpenReported.has(nzb.hash) || postOpenInFlight.has(nzb.hash)) {
++    return Promise.resolve();
 +  }
-+  postOpenReported.add(nzb.hash);
-+  reportMissing({
++  postOpenInFlight.add(nzb.hash);
++  return reportMissing({
 +    keys: [releaseKey, nzbContentKey(nzb.hash)],
 +    missingOn: missingEvidenceSince(nzb.hash, sinceMs),
 +    post: nzb,
-+  });
++  })
++    .then((accepted) => {
++      // Only an accepted `missing` verdict closes the post: a pairing, a
++      // failed send or reports being off leave it open for a later failure.
++      if (!accepted) return;
++      if (postOpenReported.size >= POST_OPEN_REPORTED_MAX) {
++        const oldest = postOpenReported.values().next().value;
++        if (oldest !== undefined) postOpenReported.delete(oldest);
++      }
++      postOpenReported.add(nzb.hash);
++    })
++    .finally(() => postOpenInFlight.delete(nzb.hash));
 +}
 +
  /** Identity of a resolved (token → file) stream, independent of byte range. */
  function streamSessionKey(token: UsenetStreamToken): string {
    return `${token.hash}:${token.fileIndex ?? 'auto'}:${token.innerPath ?? ''}`;
-@@ -295,7 +335,8 @@ function holeHooksFor(
+@@ -295,7 +346,8 @@ function holeHooksFor(
    hash: string,
    decoded: UsenetStreamToken,
    entry: UsenetLibraryEntry | undefined,
@@ -1902,17 +2185,17 @@ index 2d1bdb2..1cbd825 100644
  ): { hooks: HoleHooks; holeBytes: HoleByteMap } {
    // onHole is synchronous in the pad path, so every hole registers here
    // before its zeros reach the serving transform.
-@@ -379,6 +420,9 @@ function holeHooksFor(
+@@ -379,6 +431,9 @@ function holeHooksFor(
        code
      ).catch(() => {});
      // Pad caps only trip on damage confirmed against every provider.
 +    if (!sawUndecodable) {
-+      reportPostOpenFailure(post.nzb, decoded.releaseKey, post.since);
++      void reportPostOpenFailure(post.nzb, decoded.releaseKey, post.since);
 +    }
      markReleaseDead(decoded.releaseKey, nzbContentKey(hash));
      condemnArrDownload(hash, 'failed');
      // Drop the warm session so a player retry re-opens fresh and sees the
-@@ -531,6 +575,7 @@ async function getStreamSession(
+@@ -531,6 +586,7 @@ async function getStreamSession(
      // Legacy tokens carry a pre-rekey hash; stickiness is keyed canonically.
      noteStreamActivity(hash);
      const engine = usenetEngineRegistry.get(providers, options);
@@ -1920,7 +2203,7 @@ index 2d1bdb2..1cbd825 100644
      // Fetched up-front: seeds the hole hooks (persisted hole map → replay
      // pre-pad) and provides addedAt for Last-Modified below.
      const entry = await UsenetLibraryRepository.get(hash).catch(
-@@ -540,7 +585,8 @@ async function getStreamSession(
+@@ -540,7 +596,8 @@ async function getStreamSession(
        hash,
        decoded,
        entry,
@@ -1930,11 +2213,11 @@ index 2d1bdb2..1cbd825 100644
      );
  
      let stream: SeekableStream | undefined;
-@@ -625,6 +671,11 @@ async function getStreamSession(
+@@ -625,6 +682,11 @@ async function getStreamSession(
          // archive is un-streamable for everyone (global); an all-provider
          // article miss is backbone-scoped evidence.
          if (err instanceof ArticleNotFoundError && err.allProviders) {
-+          reportMissing({
++          void reportMissing({
 +            keys: [decoded.releaseKey, nzbContentKey(nzb.hash)],
 +            missingOn: err.missingOn,
 +            post: nzb,
@@ -1974,7 +2257,7 @@ index 8ff234c..b6cfdd3 100644
        Error.captureStackTrace(this, ArticleNotFoundError);
    }
 diff --git a/packages/core/src/usenet/nntp/segment-fetcher.ts b/packages/core/src/usenet/nntp/segment-fetcher.ts
-index 683ffe7..022e982 100644
+index 683ffe7..543add2 100644
 --- a/packages/core/src/usenet/nntp/segment-fetcher.ts
 +++ b/packages/core/src/usenet/nntp/segment-fetcher.ts
 @@ -24,6 +24,11 @@ import {
@@ -1999,7 +2282,36 @@ index 683ffe7..022e982 100644
      );
    }
  
-@@ -552,9 +558,11 @@ export class LocalSegmentFetcher implements SegmentFetcher {
+@@ -435,6 +441,8 @@ export class LocalSegmentFetcher implements SegmentFetcher {
+     // priority (behind playback) and do NOT consume the global download budget.
+     let answered = false;
+     let lastErr: unknown;
++    /** Hosts that answered "absent" (430) for this article, live. */
++    const absentOn: string[] = [];
+     for (const pool of this.orderedCandidates(nzbHash)) {
+       if (providerIds && !providerIds.includes(pool.id)) continue;
+       try {
+@@ -461,6 +469,9 @@ export class LocalSegmentFetcher implements SegmentFetcher {
+           this.affinity.record(nzbHash, pool.id, !exists, 'stat');
+         }
+         if (exists) return { present: true, answeredBy: pool.id, answered };
++        absentOn.push(pool.config.host);
++        // A listed provider's own live 430 is enough to ask for a repair.
++        recordArticleMiss(nzbHash, pool.config.host, messageId);
+       } catch (err) {
+         lastErr = err;
+         logger.debug(
+@@ -470,6 +481,9 @@ export class LocalSegmentFetcher implements SegmentFetcher {
+         continue;
+       }
+     }
++    // Shared `missing` evidence needs every candidate asked to have answered
++    // absent, none unreachable, as on the BODY path.
++    if (answered && !lastErr) recordMissingEvidence(nzbHash, absentOn);
+     // A provider answered "absent" on every reachable candidate → missing.
+     if (answered) return { present: false, answered };
+     // Nobody could be reached/queried: unknown, not missing.
+@@ -552,9 +566,11 @@ export class LocalSegmentFetcher implements SegmentFetcher {
      nzbHash: string | undefined,
      priority: CommandPriority,
      run: (conn: NntpConnection) => Promise<{ value: T; bytes: number }>,
@@ -2012,7 +2324,7 @@ index 683ffe7..022e982 100644
      const undecodable = new Map<string, YencDecodeError>();
      let lastTransient: NntpError | null = null;
      let lastUnreachable: NntpError | null = null;
-@@ -593,6 +601,7 @@ export class LocalSegmentFetcher implements SegmentFetcher {
+@@ -593,6 +609,7 @@ export class LocalSegmentFetcher implements SegmentFetcher {
            signal,
          });
          if (nzbHash) this.affinity.record(nzbHash, pool.id, false, 'body');
@@ -2020,7 +2332,7 @@ index 683ffe7..022e982 100644
          this.stats.record({
            type: 'segment_fetched',
            providerId: pool.id,
-@@ -614,6 +623,8 @@ export class LocalSegmentFetcher implements SegmentFetcher {
+@@ -614,6 +631,8 @@ export class LocalSegmentFetcher implements SegmentFetcher {
          if (signal?.aborted) throw err;
          if (err instanceof NntpError && err.kind === 'article_not_found') {
            notFound.add(pool.id);
@@ -2029,7 +2341,7 @@ index 683ffe7..022e982 100644
            if (nzbHash) this.affinity.record(nzbHash, pool.id, true, 'body');
            this.stats.record({ type: 'segment_missing', providerId: pool.id });
            logger.debug(
-@@ -699,9 +710,14 @@ export class LocalSegmentFetcher implements SegmentFetcher {
+@@ -699,9 +718,14 @@ export class LocalSegmentFetcher implements SegmentFetcher {
        { messageId: segment.messageId, notFoundOn: [...notFound] },
        'article not found on any provider'
      );
