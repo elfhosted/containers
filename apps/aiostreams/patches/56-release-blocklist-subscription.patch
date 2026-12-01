@@ -122,13 +122,24 @@ index 652f9e3..8829a4f 100644
      id: string,
      fields: {
 diff --git a/packages/core/src/debrid/stremthru.ts b/packages/core/src/debrid/stremthru.ts
-index fdcab18..e8a8b22 100644
+index fdcab18..5b9423b 100644
 --- a/packages/core/src/debrid/stremthru.ts
 +++ b/packages/core/src/debrid/stremthru.ts
-@@ -38,6 +38,36 @@ const logger = createLogger('debrid:stremthru');
+@@ -38,6 +38,47 @@ const logger = createLogger('debrid:stremthru');
  
  const CHECK_CACHE_READ_BATCH = 500;
  
++/** Scheme, host and port of a gateway URL, lowercased, plus its path. */
++export function normaliseGatewayUrl(raw: string): string {
++  try {
++    const url = new URL(raw);
++    const path = url.pathname.replace(/\/+$/, '');
++    return `${url.protocol}//${url.host.toLowerCase()}${path}`;
++  } catch {
++    return raw.trim().replace(/\/+$/, '').toLowerCase();
++  }
++}
++
 +/** Hostnames from a store user payload; see `getUsenetHosts`. */
 +export function usenetHostsFromStoreUser(data: unknown): string[] {
 +  const user = (data ?? {}) as {
@@ -162,7 +173,7 @@ index fdcab18..e8a8b22 100644
  function convertStremThruError(error: StremThruError): DebridError {
    return new DebridError(error.message, {
      statusCode: error.statusCode,
-@@ -148,6 +178,9 @@ export class StremThruService
+@@ -148,6 +189,9 @@ export class StremThruService
      'st:library'
    );
    private static inflightChecks = new Map<string, Promise<unknown>>();
@@ -172,7 +183,7 @@ index fdcab18..e8a8b22 100644
  
    constructor(private readonly config: StremThruServiceConfig) {
      this.serviceName = config.serviceName;
-@@ -181,6 +214,29 @@ export class StremThruService
+@@ -181,6 +225,31 @@ export class StremThruService
      });
    }
  
@@ -184,8 +195,10 @@ index fdcab18..e8a8b22 100644
 +   */
 +  public async getUsenetHosts(): Promise<string[]> {
 +    if (!this.capabilities.usenet) return [];
++    // The gateway is part of the account's identity: the same token on two
++    // gateways can be two different accounts.
 +    const cacheKey = `${this.serviceName}:${getSimpleTextHash(
-+      this.config.stremthru.token
++      `${normaliseGatewayUrl(this.config.stremthru.baseUrl)}\n${this.config.stremthru.token}`
 +    )}`;
 +    const cached = await StremThruService.usenetHostsCache.get(cacheKey);
 +    if (cached) return cached;
@@ -472,10 +485,10 @@ index cba92d2..485397a 100644
      if (!config.releaseBlocklist.enabled) {
 diff --git a/packages/core/src/release-blocklist/subscription.test.ts b/packages/core/src/release-blocklist/subscription.test.ts
 new file mode 100644
-index 0000000..bdb3c8a
+index 0000000..20e0dc8
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/subscription.test.ts
-@@ -0,0 +1,549 @@
+@@ -0,0 +1,574 @@
 +import assert from 'node:assert/strict';
 +import { after, before, beforeEach, describe, it, mock } from 'node:test';
 +import { mkdtempSync, rmSync } from 'node:fs';
@@ -966,6 +979,31 @@ index 0000000..bdb3c8a
 +    assert.deepEqual(await userGatewayUsenetHosts(userData), [EWEKA_HOST]);
 +    assert.deepEqual(await userGatewayUsenetHosts(userData), [EWEKA_HOST]);
 +    assert.equal(storeRequests, 1);
++  });
++
++  it('keeps hosts apart for the same token on two gateways', async () => {
++    const other = createServer((req, res) => {
++      res.writeHead(200, { 'content-type': 'application/json' });
++      res.end(JSON.stringify({ data: { usenet_hosts: [OMICRON_HOST] } }));
++    });
++    await new Promise<void>((r) => other.listen(0, '127.0.0.1', r));
++    const otherUrl = `http://127.0.0.1:${(other.address() as AddressInfo).port}`;
++    storeUser = { usenet_hosts: [EWEKA_HOST] };
++    const user = {
++      services: [
++        { id: 'torbox', enabled: true, credentials: { apiKey: 'k-shared' } },
++      ],
++    } as any;
++    try {
++      assert.deepEqual(await userGatewayUsenetHosts(user), [EWEKA_HOST]);
++      process.env.BUILTIN_STREMTHRU_URL = `${otherUrl}/`;
++      await settingsStore.reload();
++      assert.deepEqual(await userGatewayUsenetHosts(user), [OMICRON_HOST]);
++    } finally {
++      process.env.BUILTIN_STREMTHRU_URL = STORE;
++      await settingsStore.reload();
++      other.close();
++    }
 +  });
 +
 +  it('gives up within the time limit', async () => {
