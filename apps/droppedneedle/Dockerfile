@@ -12,6 +12,11 @@ COPY apps/droppedneedle/patches/*.patch /patches/
 # LISTENBRAINZ_LABS_API_BASE, MUSICBRAINZ_API_BASE (BrainzMash) and
 # MUSICBRAINZ_OFFICIAL_API_BASE replace those API roots, and AUDIODB_RATE_LIMIT_RPS replaces TheAudioDB's free-key
 # rate. Each unset keeps upstream's behaviour.
+# 02-fuse-removal-identity.patch: a removal's set-aside file whose identity
+# moved with the rename (rclone FUSE mounts give a renamed file a new inode)
+# is checked by its bytes before the removal refuses, as the other set-aside
+# paths already do. Without it every delete and upgrade on an rclone mount
+# unwinds with "changed while it was being removed".
 RUN set -e; cd /source; for p in /patches/*.patch; do echo "Applying $p..."; git apply "$p"; done
 
 # Upstream's own build of the binaries (the "builder" stage of its

@@ -1,0 +1,23 @@
+diff --git a/server/library/src/publish/remove.rs b/server/library/src/publish/remove.rs
+index 0e50a6c..575a46d 100644
+--- a/server/library/src/publish/remove.rs
++++ b/server/library/src/publish/remove.rs
+@@ -696,6 +696,18 @@ pub(super) fn set_aside(
+     if FileStat::read(aside).is_ok_and(|now| known.same_moved(&now)) {
+         return Ok(());
+     }
++    // ElfHosted: a FUSE mount that does not keep inode numbers (rclone's
++    // mount derives each from its parent folder and name) gives every
++    // renamed file a new identity. As the other set-aside paths do, a
++    // file whose identity moved is checked by its bytes before it is
++    // called changed.
++    if paths::holds(aside, sha256) {
++        tracing::debug!(
++            file = %aside.display(),
++            "set-aside file kept by its bytes: its identity moved with the rename"
++        );
++        return Ok(());
++    }
+     match place::place_with(mode, aside, dest, seams) {
+         Ok(_) => Err(replaced()),
+         Err(PlaceError::Unsynced(error)) => {
