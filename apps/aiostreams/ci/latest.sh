@@ -15,9 +15,15 @@ if [[ "${channel}" == "dev" ]]; then
   version=$(curl -fsSL "${headers[@]}" "${url}" | jq --raw-output '.sha')
 else
   # Upstream also publishes unrelated release lineages such as
-  # seanime-extensions-vX.Y.Z. Track only stable AIOStreams application tags.
-  url="https://api.github.com/repos/${repo}/releases?per_page=100"
-  version=$(curl -fsSL "${headers[@]}" "${url}"     | jq --raw-output 'map(select(.draft==false and .prerelease==false and (.tag_name|test("^v[0-9]")))) | .[0].tag_name')
+  # seanime-extensions-vX.Y.Z, and many nightly prereleases that can push the
+  # latest stable release past the first page. Track only stable AIOStreams
+  # application tags, searching a few pages back.
+  version=""
+  for page in 1 2 3 4 5; do
+    url="https://api.github.com/repos/${repo}/releases?per_page=100&page=${page}"
+    version=$(curl -fsSL "${headers[@]}" "${url}" | jq --raw-output 'map(select(.draft==false and .prerelease==false and (.tag_name|test("^v[0-9]")))) | .[0].tag_name // empty')
+    [[ -n "${version}" ]] && break
+  done
 fi
 
 if [[ -z "${version}" || "${version}" == "null" ]]; then
