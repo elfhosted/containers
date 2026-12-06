@@ -1,0 +1,214 @@
+diff --git a/packages/core/src/transformers/chilllink.test.ts b/packages/core/src/transformers/chilllink.test.ts
+new file mode 100644
+index 000000000..4d17c12b2
+--- /dev/null
++++ b/packages/core/src/transformers/chilllink.test.ts
+@@ -0,0 +1,114 @@
++import { afterEach, before, describe, it, mock } from 'node:test';
++import assert from 'node:assert/strict';
++
++// Imported dynamically: TMDB auth reads settings, which must be loaded first.
++const { settingsStore } = await import('../config/index.js');
++const { SettingsRepository } = await import('../db/repositories/settings.js');
++await import('../index.js');
++const { IdMappingDataset } = await import('../metadata/id-mappings.js');
++const { TMDBMetadata } = await import('../metadata/tmdb.js');
++const { ChillLinkTransformer } = await import('./chilllink.js');
++
++const transformer = new ChillLinkTransformer({
++  tmdbAccessToken: 'test-token',
++} as any);
++
++let mapped: Record<string, string> = {};
++let fromTmdb: Record<string, string> = {};
++let tmdbCalls: string[] = [];
++
++before(async () => {
++  mock.method(SettingsRepository, 'getAll', async () => []);
++  mock.method(SettingsRepository, 'getVersion', async () => 0);
++  await settingsStore.initialise();
++  mock.method(
++    IdMappingDataset.getInstance(),
++    'imdbIdFor',
++    (mediaType: string, provider: string, id: number) =>
++      mapped[`${mediaType}:${provider}:${id}`]
++  );
++  mock.method(
++    TMDBMetadata.prototype,
++    'getImdbId',
++    async (mediaType: string, id: number) => {
++      tmdbCalls.push(`${mediaType}:${id}`);
++      const key = `${mediaType}:${id}`;
++      if (key === 'movie:500') throw new Error('TMDB unavailable');
++      return fromTmdb[key];
++    }
++  );
++});
++
++afterEach(() => {
++  mapped = {};
++  fromTmdb = {};
++  tmdbCalls = [];
++});
++
++describe('ChillLink stream ids', () => {
++  it('uses the IMDb id when ChillLink sends one', async () => {
++    const id = await transformer.toStremioId({
++      type: 'movie',
++      tmdbID: '872585',
++      imdbID: 'tt15398776',
++    });
++    assert.equal(id, 'tt15398776');
++    assert.deepEqual(tmdbCalls, []);
++  });
++
++  it('looks up a missing IMDb id in the id mappings first', async () => {
++    mapped['series:tmdb:1396'] = 'tt0903747';
++    const id = await transformer.toStremioId({
++      type: 'series',
++      tmdbID: '1396',
++      season: 2,
++      episode: 3,
++    });
++    assert.equal(id, 'tt0903747:2:3');
++    assert.deepEqual(tmdbCalls, []);
++  });
++
++  it('asks TMDB when the id mappings have no match', async () => {
++    fromTmdb['movie:872585'] = 'tt15398776';
++    const id = await transformer.toStremioId({
++      type: 'movie',
++      tmdbID: '872585',
++    });
++    assert.equal(id, 'tt15398776');
++    assert.deepEqual(tmdbCalls, ['movie:872585']);
++  });
++
++  it('asks TMDB for a series as a tv show', async () => {
++    fromTmdb['tv:1396'] = 'tt0903747';
++    const id = await transformer.toStremioId({
++      type: 'series',
++      tmdbID: '1396',
++      season: 1,
++      episode: 1,
++    });
++    assert.equal(id, 'tt0903747:1:1');
++    assert.deepEqual(tmdbCalls, ['tv:1396']);
++  });
++
++  it('falls back to the TMDB id when no IMDb id is found', async () => {
++    const id = await transformer.toStremioId({
++      type: 'movie',
++      tmdbID: '999999999',
++    });
++    assert.equal(id, 'tmdb:999999999');
++  });
++
++  it('falls back to the TMDB id when the TMDB lookup fails', async () => {
++    const id = await transformer.toStremioId({ type: 'movie', tmdbID: '500' });
++    assert.equal(id, 'tmdb:500');
++  });
++
++  it('does not look up an id that is not a TMDB number', async () => {
++    const id = await transformer.toStremioId({
++      type: 'movie',
++      tmdbID: 'abc',
++    });
++    assert.equal(id, 'tmdb:abc');
++    assert.deepEqual(tmdbCalls, []);
++  });
++});
+diff --git a/packages/core/src/transformers/chilllink.ts b/packages/core/src/transformers/chilllink.ts
+index 6799e2b46..bb73dcf1f 100644
+--- a/packages/core/src/transformers/chilllink.ts
++++ b/packages/core/src/transformers/chilllink.ts
+@@ -4,6 +4,11 @@ import { AIOStreamsError, AIOStreamsResponse } from '../main/types.js';
+ import { z } from 'zod';
+ import { StreamType } from '../utils/constants.js';
+ import { config as appConfig } from '../config/index.js';
++import { IdMappingDataset } from '../metadata/id-mappings.js';
++import { TMDBMetadata } from '../metadata/tmdb.js';
++import { createLogger } from '../logging/logger.js';
++
++const logger = createLogger('chilllink');
+ 
+ type ErrorOptions = {
+   errorTitle?: string;
+@@ -33,6 +38,55 @@ export class ChillLinkTransformer {
+   ];
+   constructor(private readonly userData: UserData) {}
+ 
++  /**
++   * The Stremio-style id to fetch streams for. ChillLink always sends a TMDB id
++   * and only sometimes an IMDb id, while most addons accept IMDb ids only, so a
++   * missing IMDb id is looked up before falling back to the TMDB id.
++   */
++  async toStremioId(request: {
++    type: string;
++    tmdbID: string;
++    imdbID?: string;
++    season?: number;
++    episode?: number;
++  }): Promise<string> {
++    const baseId =
++      request.imdbID ||
++      (await this.lookupImdbId(request.type, request.tmdbID)) ||
++      `tmdb:${request.tmdbID}`;
++    return (
++      baseId +
++      (request.season ? `:${request.season}` : '') +
++      (request.episode ? `:${request.episode}` : '')
++    );
++  }
++
++  private async lookupImdbId(
++    type: string,
++    tmdbID: string
++  ): Promise<string | undefined> {
++    const tmdbId = Number(tmdbID);
++    if (!Number.isInteger(tmdbId) || tmdbId <= 0) return undefined;
++    const isMovie = type === 'movie';
++    const mapped = IdMappingDataset.getInstance().imdbIdFor(
++      isMovie ? 'movie' : 'series',
++      'tmdb',
++      tmdbId
++    );
++    if (mapped) return mapped;
++    try {
++      return await new TMDBMetadata({
++        accessToken: this.userData.tmdbAccessToken,
++        apiKey: this.userData.tmdbApiKey,
++      }).getImdbId(isMovie ? 'movie' : 'tv', tmdbId);
++    } catch (error) {
++      logger.debug(
++        `Could not look up the IMDb id for TMDB ${type} ${tmdbId}: ${error instanceof Error ? error.message : error}`
++      );
++      return undefined;
++    }
++  }
++
+   public showError(resource: Resource, errors: AIOStreamsError[]) {
+     if (
+       errors.length > 0 &&
+diff --git a/packages/server/src/routes/chilllink/streams.ts b/packages/server/src/routes/chilllink/streams.ts
+index 69a990f83..82b81f587 100644
+--- a/packages/server/src/routes/chilllink/streams.ts
++++ b/packages/server/src/routes/chilllink/streams.ts
+@@ -41,10 +41,13 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
+     const { tmdbID, imdbID, type, season, episode } =
+       ChillLinkQuerySchema.parse(req.query);
+ 
+-    const stremioId =
+-      (imdbID || `tmdb:${tmdbID}`) +
+-      (season ? `:${season}` : '') +
+-      (episode ? `:${episode}` : '');
++    const stremioId = await transformer.toStremioId({
++      type,
++      tmdbID,
++      imdbID,
++      season,
++      episode,
++    });
+ 
+     const aiostreams = await new AIOStreams(req.userData).initialise();
+ 
