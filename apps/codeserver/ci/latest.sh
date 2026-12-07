@@ -17,10 +17,13 @@ for tag in ${tags}; do
     -H "Authorization: Bearer ${token}" \
     -H "Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.docker.distribution.manifest.v2+json" \
     "https://ghcr.io/v2/${repo}/manifests/${version}")
-  if [[ "${status}" == "200" ]]; then
-    printf "%s" "${version}"
-    exit 0
-  fi
+  case "${status}" in
+    200) printf "%s" "${version}"; exit 0 ;;
+    # Only a confirmed missing image moves on to an older release; any other
+    # answer (rate limit, 5xx) fails, so a registry hiccup never rolls back.
+    404) continue ;;
+    *) echo "ERROR: ghcr.io answered ${status} for ${repo}:${version}" >&2; exit 1 ;;
+  esac
 done
 
 echo "ERROR: no recent ${repo} release has a published image on ghcr.io" >&2
