@@ -1,7 +1,7 @@
-From 6f40d85fae4e7d9cd45ed3bb490c20886f1933b7 Mon Sep 17 00:00:00 2001
+From 6c098d016f02bb299175fc3303ea2006b712793a Mon Sep 17 00:00:00 2001
 From: ElfHosted <noreply@elfhosted.com>
 Date: Sat, 10 Oct 2026 16:55:53 +1300
-Subject: [PATCH 3/3] Use the configured base URLs for TVDB and TVMaze
+Subject: [PATCH 3/6] Use the configured base URLs for TVDB and TVMaze
 
 Build TVDB and TVMaze request URLs, including the calendar's TVMaze
 lookups and the TVDB key check in Settings, from settings.TVDB_BASE_URL
@@ -18,10 +18,10 @@ paced the same way.
  6 files changed, 170 insertions(+), 6 deletions(-)
 
 diff --git a/src/app/providers/credentials.py b/src/app/providers/credentials.py
-index f978d4867..a77209cff 100644
+index 25ced34d9..d5162e275 100644
 --- a/src/app/providers/credentials.py
 +++ b/src/app/providers/credentials.py
-@@ -152,7 +152,7 @@ def _validate_tvdb(values):
+@@ -216,7 +216,7 @@ def _validate_tvdb(values):
          payload["pin"] = values["pin"]
      return _probe(
          "POST",
@@ -31,7 +31,7 @@ index f978d4867..a77209cff 100644
          headers={"Content-Type": "application/json"},
      )
 diff --git a/src/app/providers/services.py b/src/app/providers/services.py
-index a05c8e4dc..4036d0274 100644
+index 46d73af18..a4b285bef 100644
 --- a/src/app/providers/services.py
 +++ b/src/app/providers/services.py
 @@ -10,6 +10,7 @@ from contextlib import contextmanager
@@ -42,7 +42,7 @@ index a05c8e4dc..4036d0274 100644
  
  import requests
  from defusedxml import ElementTree
-@@ -465,6 +466,33 @@ session.mount(
+@@ -506,6 +507,33 @@ session.mount(
  )
  
  
@@ -77,10 +77,10 @@ index a05c8e4dc..4036d0274 100644
  def resilient_request(method, url, **kwargs):
      """Send a request through the shared rate-limited session.
 diff --git a/src/app/providers/tvdb.py b/src/app/providers/tvdb.py
-index c1719cf3d..78ac4cbb3 100644
+index b6bd12f46..8801eea7b 100644
 --- a/src/app/providers/tvdb.py
 +++ b/src/app/providers/tvdb.py
-@@ -21,7 +21,9 @@ logger = logging.getLogger(__name__)
+@@ -23,7 +23,9 @@ logger = logging.getLogger(__name__)
  RATING_SCALE_MAX = 10  # upper bound of a 0-10 rating scale
  PERCENT_SCALE_MAX = 100  # upper bound of a 0-100 percent-style rating scale
  
@@ -265,10 +265,10 @@ index 409bb9fc2..853e559c6 100644
 +
 +        self.assertEqual(mock_request.call_args.args[1], f"{MIRROR}/tvdb/v4/login")
 diff --git a/src/events/calendar/tv.py b/src/events/calendar/tv.py
-index d32eaf9e7..be0ea2c77 100644
+index b45482bfb..cc0b462b1 100644
 --- a/src/events/calendar/tv.py
 +++ b/src/events/calendar/tv.py
-@@ -780,7 +780,7 @@ def get_tvmaze_episode_map(tvdb_id):
+@@ -767,7 +767,7 @@ def get_tvmaze_episode_map(tvdb_id):
  
  def get_tvmaze_response(tvdb_id):
      """Fetch episode data from TVMaze using TVDB ID."""
@@ -277,7 +277,7 @@ index d32eaf9e7..be0ea2c77 100644
      try:
          lookup_response = services.api_request("TVMaze", "GET", lookup_url)
      except requests.exceptions.HTTPError as err:
-@@ -808,7 +808,7 @@ def get_tvmaze_response(tvdb_id):
+@@ -795,7 +795,7 @@ def get_tvmaze_response(tvdb_id):
          logger.warning("%s - TVMaze ID not found for TVDB ID", tvdb_id)
          return {}
  

@@ -1,4 +1,4 @@
-From 9ce574057def618e78de52c71e0c8d3fa430d2b0 Mon Sep 17 00:00:00 2001
+From 2cf28a48bd3b587a3aaf5a4382f17ad1200dec5f Mon Sep 17 00:00:00 2001
 From: ElfHosted <hello@elfhosted.com>
 Date: Tue, 13 Oct 2026 12:35:08 +1300
 Subject: [PATCH 5/6] Optionally hide error details from signed-out visitors
@@ -200,10 +200,10 @@ index 848bdb8d2..017359ebc 100644
      path("csrf-protected/", csrf_protected),
  ]
 diff --git a/src/config/settings.py b/src/config/settings.py
-index a56317b44..3e2201ada 100644
+index 792e54d4f..9538850ed 100644
 --- a/src/config/settings.py
 +++ b/src/config/settings.py
-@@ -2353,3 +2353,9 @@ DEMO_ACCOUNT_ENABLED = config("DEMO_ACCOUNT_ENABLED", default=False, cast=bool)
+@@ -2443,3 +2443,9 @@ DEMO_ACCOUNT_ENABLED = config("DEMO_ACCOUNT_ENABLED", default=False, cast=bool)
  # Applies when an account is created and after migrations, and only while the
  # instance has no superuser at all, so it never adds a second one.
  FIRST_USER_SUPERUSER = config("FIRST_USER_SUPERUSER", default=False, cast=bool)
