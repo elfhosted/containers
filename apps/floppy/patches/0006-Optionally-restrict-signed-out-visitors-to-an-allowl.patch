@@ -1,8 +1,8 @@
-From c628be50685cb0aeeabcf9866a4d51e1c944d761 Mon Sep 17 00:00:00 2001
+From 64cc4af9cfb1094dd146b53833d99bcbc5d8099f Mon Sep 17 00:00:00 2001
 From: ElfHosted <hello@elfhosted.com>
 Date: Tue, 13 Oct 2026 12:51:10 +1300
-Subject: [PATCH] Optionally restrict signed-out visitors to an allowlist of
- views
+Subject: [PATCH 6/6] Optionally restrict signed-out visitors to an allowlist
+ of views
 
 ANONYMOUS_VIEW_ALLOWLIST (default off, upstream behaviour). When on, a
 signed-out request reaches a login_not_required view only if it is on
@@ -17,10 +17,10 @@ lists, full health and the rest then need a login.
  create mode 100644 src/app/tests/test_anonymous_allowlist.py
 
 diff --git a/src/app/middleware.py b/src/app/middleware.py
-index 285d58533..c33d65320 100644
+index d01380872..4cb1091d0 100644
 --- a/src/app/middleware.py
 +++ b/src/app/middleware.py
-@@ -8,6 +8,7 @@ from urllib.parse import urlparse
+@@ -9,6 +9,7 @@ from urllib.parse import urlparse
  from django.conf import settings
  from django.contrib import messages
  from django.contrib.auth import get_user_model, login
@@ -28,7 +28,7 @@ index 285d58533..c33d65320 100644
  from django.contrib.sessions.exceptions import SessionInterrupted
  from django.db import DatabaseError, connection
  from django.db.utils import OperationalError
-@@ -647,3 +648,83 @@ class DemoAccountGuardMiddleware:
+@@ -667,3 +668,83 @@ class DemoAccountGuardMiddleware:
              return response
          messages.error(request, self.MESSAGE)
          return redirect(request.path)
@@ -204,10 +204,10 @@ index 000000000..2149dabd7
 +        self.assertIsNone(_run("/details/tmdb/movie/1/anything", user=user))
 +        self.assertIsNone(_run("/health/full/", user=user))
 diff --git a/src/config/settings.py b/src/config/settings.py
-index ea325da3d..3c657e1d3 100644
+index 9538850ed..e9b810397 100644
 --- a/src/config/settings.py
 +++ b/src/config/settings.py
-@@ -466,6 +466,17 @@ if FLOPPY_AUTO_LOGIN_USERNAME:
+@@ -490,6 +490,17 @@ if FLOPPY_AUTO_LOGIN_USERNAME:
      _index = MIDDLEWARE.index("django.contrib.auth.middleware.AuthenticationMiddleware")
      MIDDLEWARE.insert(_index + 1, "app.middleware.AutoLoginMiddleware")
  

@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 61553445905d777503af08910be5ed74f17569a6 Mon Sep 17 00:00:00 2001
 From: ElfHosted <noreply@elfhosted.com>
 Date: Sat, 10 Oct 2026 16:55:15 +1300
-Subject: [PATCH 2/3] Use the configured base URL for TMDB API requests
+Subject: [PATCH 2/6] Use the configured base URL for TMDB API requests
 
 Build TMDB request URLs, including the Discover adapter, the backfill
 command and the API key check in Settings, from settings.TMDB_BASE_URL
@@ -15,7 +15,7 @@ instead of hardcoded constants. Image and web links are unchanged.
  5 files changed, 79 insertions(+), 5 deletions(-)
 
 diff --git a/src/app/discover/providers/tmdb_adapter.py b/src/app/discover/providers/tmdb_adapter.py
-index 87abdfc..25d5eb6 100644
+index 87abdfc4c..25d5eb6f1 100644
 --- a/src/app/discover/providers/tmdb_adapter.py
 +++ b/src/app/discover/providers/tmdb_adapter.py
 @@ -14,7 +14,7 @@ from app.providers import credentials, services
@@ -28,7 +28,7 @@ index 87abdfc..25d5eb6 100644
      """Return TMDB auth params, resolved per call so UI changes take effect."""
      return {
 diff --git a/src/app/management/commands/backfill_discover_metadata.py b/src/app/management/commands/backfill_discover_metadata.py
-index 82ed5f6..72621cd 100644
+index 82ed5f61e..72621cd89 100644
 --- a/src/app/management/commands/backfill_discover_metadata.py
 +++ b/src/app/management/commands/backfill_discover_metadata.py
 @@ -9,7 +9,7 @@ from django.utils import timezone
@@ -41,10 +41,10 @@ index 82ed5f6..72621cd 100644
  
  class Command(BaseCommand):
 diff --git a/src/app/providers/credentials.py b/src/app/providers/credentials.py
-index 4794ee9..50b8755 100644
+index 929021160..25ced34d9 100644
 --- a/src/app/providers/credentials.py
 +++ b/src/app/providers/credentials.py
-@@ -220,7 +220,7 @@ def _validate_tmdb(values):
+@@ -284,7 +284,7 @@ def _validate_tmdb(values):
          return None
      return _probe(
          "GET",
@@ -54,10 +54,10 @@ index 4794ee9..50b8755 100644
      )
  
 diff --git a/src/app/providers/tmdb.py b/src/app/providers/tmdb.py
-index 166b58e..142189c 100644
+index 4cbefd2b2..a2953b225 100644
 --- a/src/app/providers/tmdb.py
 +++ b/src/app/providers/tmdb.py
-@@ -20,7 +20,9 @@ logger = logging.getLogger(__name__)
+@@ -21,7 +21,9 @@ logger = logging.getLogger(__name__)
  YEAR_STRING_LENGTH = 4
  TMDB_GENDER_MALE = 2
  TMDB_GENDER_NON_BINARY = 3
@@ -69,7 +69,7 @@ index 166b58e..142189c 100644
  # The /changes result for a given day doesn't change once fetched, and the
  # calendar reload is the only caller.
 diff --git a/src/app/tests/providers/test_base_urls.py b/src/app/tests/providers/test_base_urls.py
-index f5d964c..409bb9f 100644
+index f5d964c86..409bb9fc2 100644
 --- a/src/app/tests/providers/test_base_urls.py
 +++ b/src/app/tests/providers/test_base_urls.py
 @@ -1,10 +1,31 @@
@@ -160,3 +160,6 @@ index f5d964c..409bb9f 100644
 +        self.assertIsNone(credentials._validate_tmdb({"api_key": "test-key"}))
 +
 +        self.assertEqual(mock_request.call_args.args[1], f"{MIRROR}/tmdb/3/configuration")
+-- 
+2.43.0
+

@@ -1,7 +1,7 @@
-From 559d14e2854f8bc6a792346e69588e1071251abb Mon Sep 17 00:00:00 2001
+From 0221f9ac8cb087e7018c2a99ee12f6bbd1fe1736 Mon Sep 17 00:00:00 2001
 From: ElfHosted <hello@elfhosted.com>
 Date: Mon, 12 Oct 2026 16:37:18 +1300
-Subject: [PATCH] Optionally make the first account a superuser
+Subject: [PATCH 4/6] Optionally make the first account a superuser
 
 FIRST_USER_SUPERUSER (default off) promotes the earliest real account
 when the instance has no superuser, on account creation and after
@@ -14,10 +14,10 @@ migrations, for hosts where the owner cannot run promote_superuser.
  create mode 100644 src/users/tests/test_first_user_superuser.py
 
 diff --git a/src/config/settings.py b/src/config/settings.py
-index 575503f..967aede 100644
+index 862ca3914..792e54d4f 100644
 --- a/src/config/settings.py
 +++ b/src/config/settings.py
-@@ -2100,3 +2100,9 @@ REDIRECT_LOGIN_TO_SSO = config("REDIRECT_LOGIN_TO_SSO", default=False, cast=bool
+@@ -2437,3 +2437,9 @@ REDIRECT_LOGIN_TO_SSO = config("REDIRECT_LOGIN_TO_SSO", default=False, cast=bool
  # this setting gates provisioning, not the account itself (see
  # floppy_preflight's demo check for how to notice and retire it).
  DEMO_ACCOUNT_ENABLED = config("DEMO_ACCOUNT_ENABLED", default=False, cast=bool)
@@ -28,7 +28,7 @@ index 575503f..967aede 100644
 +# instance has no superuser at all, so it never adds a second one.
 +FIRST_USER_SUPERUSER = config("FIRST_USER_SUPERUSER", default=False, cast=bool)
 diff --git a/src/users/signals.py b/src/users/signals.py
-index bb0730e..31cecab 100644
+index cf7039794..1a36e9164 100644
 --- a/src/users/signals.py
 +++ b/src/users/signals.py
 @@ -2,7 +2,8 @@ from django.conf import settings
@@ -106,7 +106,7 @@ index bb0730e..31cecab 100644
 +    promote_first_account()
 diff --git a/src/users/tests/test_first_user_superuser.py b/src/users/tests/test_first_user_superuser.py
 new file mode 100644
-index 0000000..715a33f
+index 000000000..715a33f45
 --- /dev/null
 +++ b/src/users/tests/test_first_user_superuser.py
 @@ -0,0 +1,105 @@
@@ -216,5 +216,5 @@ index 0000000..715a33f
 +
 +        self.assertEqual(_flags("owner"), (False, False))
 -- 
-2.54.0
+2.43.0
 
