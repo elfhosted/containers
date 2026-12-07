@@ -49,8 +49,10 @@ ENV NGINX_PORT=8080 \
     RESOLVER=127.0.0.1 \
     CF_CONNECTING_IP="" \
     BASE_PATH="" \
-    MEDIA_UPLOAD_MAX=48m \
-    CONTENT_SECURITY_POLICY="default-src 'self'; script-src 'self' 'sha256-xUZtZS1nWJaAyUqA7ZKgkLhjdEisnY0MiRmax16aGFg='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; font-src 'self' data:; connect-src 'self' https: http:; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    MEDIA_UPLOAD_MAX=112m \
+    MCP_BACKEND=127.0.0.1 \
+    MCP_PORT=3100 \
+    CONTENT_SECURITY_POLICY="default-src 'self'; script-src 'self' 'sha256-G6hveK3W3qL6wotsg9mMbpCvPnzXurSHhi8Jb3TS2Vc='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; font-src 'self' data:; connect-src 'self' https: http:; worker-src 'self'; manifest-src 'self'; frame-src https://www.youtube-nocookie.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 # CONTENT_SECURITY_POLICY: v1.4.2 added a real CSP to web/nginx.conf.template (one add_header
 # per location). Upstream's own web/Dockerfile sets this exact default (v1.4.3 changed the
 # inline-script hash); we pre-render the template at build time with a fixed envsubst
@@ -58,12 +60,17 @@ ENV NGINX_PORT=8080 \
 # renders it empty / the unrendered-variable guard aborts.
 # The value is upstream's verbatim default, preserved and not weakened. If upstream changes the
 # inline-script hash or this policy, re-sync this string from upstream's web/Dockerfile.
-RUN envsubst '${NGINX_PORT} ${BACKEND} ${PORT} ${RESOLVER} ${CF_CONNECTING_IP} ${BASE_PATH} ${MEDIA_UPLOAD_MAX} ${CONTENT_SECURITY_POLICY}' \
+# MCP_BACKEND/MCP_PORT: v1.4.6 added a /mcp location for upstream's optional mcp container,
+# which this image does not bundle. Pointing it at a port nothing listens on makes /mcp answer
+# upstream's own JSON 503 "MCP is not running", as an upstream stack without that container does.
+# The api_upstream count is 3 since v1.4.6: /api/, /api/media/ and the OAuth .well-known documents.
+# MEDIA_UPLOAD_MAX follows upstream's default (above the API's own 100 MB video cap).
+RUN envsubst '${NGINX_PORT} ${BACKEND} ${PORT} ${RESOLVER} ${CF_CONNECTING_IP} ${BASE_PATH} ${MEDIA_UPLOAD_MAX} ${CONTENT_SECURITY_POLICY} ${MCP_BACKEND} ${MCP_PORT}' \
       < /tmp/nginx.conf.template > /tmp/opengym.conf \
  && if grep -nE '\$\{[A-Z_]+\}' /tmp/opengym.conf; then echo "unrendered template variable" >&2; exit 1; fi \
- && test "$(grep -c 'set $api_upstream http://127.0.0.1:3000;' /tmp/opengym.conf)" = 2 \
+ && test "$(grep -c 'set $api_upstream http://127.0.0.1:3000;' /tmp/opengym.conf)" = 3 \
  && sed -i 's#set $api_upstream http://127.0.0.1:3000;#set $api_upstream http://opengym_api;#' /tmp/opengym.conf \
- && test "$(grep -c 'set $api_upstream http://opengym_api;' /tmp/opengym.conf)" = 2
+ && test "$(grep -c 'set $api_upstream http://opengym_api;' /tmp/opengym.conf)" = 3
 
 FROM node:22-alpine
 ARG VERSION
