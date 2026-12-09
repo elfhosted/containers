@@ -1,8 +1,8 @@
 diff --git a/packages/core/src/utils/cache.ts b/packages/core/src/utils/cache.ts
-index 02e6897..49d3d35 100644
+index 594d8bf1c..a7b5c6b29 100644
 --- a/packages/core/src/utils/cache.ts
 +++ b/packages/core/src/utils/cache.ts
-@@ -50,6 +50,19 @@ export class Cache<K, V> {
+@@ -56,6 +56,19 @@ export class Cache<K, V> {
  
    // Redis client singleton
    private static redisClient: RedisClientType | null = null;
@@ -22,7 +22,7 @@ index 02e6897..49d3d35 100644
  
    private constructor(
      name: string,
-@@ -75,7 +88,7 @@ export class Cache<K, V> {
+@@ -83,7 +96,7 @@ export class Cache<K, V> {
      const { storePreference: store, maxSize, name } = this;
      if (store === 'sql') {
        this._backend = new SQLCacheBackend<K, V>(`${name}:`, maxSize);
@@ -31,7 +31,7 @@ index 02e6897..49d3d35 100644
        this._backend = new RedisCacheBackend<K, V>(
          Cache.getRedisClient(),
          `${name}:`,
-@@ -114,7 +127,7 @@ export class Cache<K, V> {
+@@ -125,7 +138,7 @@ export class Cache<K, V> {
            });
          })
          .catch((err: any) => {
@@ -40,7 +40,7 @@ index 02e6897..49d3d35 100644
          });
      }
  
-@@ -126,7 +139,7 @@ export class Cache<K, V> {
+@@ -137,7 +150,7 @@ export class Cache<K, V> {
     * @throws Error if Redis connection test fails
     */
    public static async testRedisConnection(): Promise<void> {
@@ -49,7 +49,7 @@ index 02e6897..49d3d35 100644
        return;
      }
  
-@@ -163,6 +176,7 @@ export class Cache<K, V> {
+@@ -174,6 +187,7 @@ export class Cache<K, V> {
  
        logger.info('Redis connection test successful');
      } catch (err: any) {
@@ -58,10 +58,10 @@ index 02e6897..49d3d35 100644
      }
    }
 diff --git a/packages/server/src/server.ts b/packages/server/src/server.ts
-index c4c1171..bd7988e 100644
+index 8570120a3..84906ac56 100644
 --- a/packages/server/src/server.ts
 +++ b/packages/server/src/server.ts
-@@ -290,8 +290,13 @@ function registerReleaseBlocklistTasks() {
+@@ -430,8 +430,13 @@ function registerReleaseBlocklistTasks() {
  }
  
  async function initialiseRedis() {

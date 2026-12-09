@@ -1,4 +1,33 @@
 ---
+# The programs the server starts by name from the PATH. A missing one does not
+# stop the server from answering, so the HTTP check alone would not notice.
+file:
+  /usr/local/bin/aiostreams-engine:
+    exists: true
+    filetype: file
+    mode: "0755"
+  /usr/local/bin/impersonate:
+    exists: true
+    filetype: file
+    mode: "0755"
+  /usr/local/bin/ffprobe:
+    exists: true
+    filetype: file
+    mode: "0755"
+
+# Each one actually runs in this image (right architecture, nothing missing
+# that it links against).
+command:
+  engine-runs:
+    exec: "/usr/local/bin/aiostreams-engine --version"
+    exit-status: 0
+  ffprobe-runs:
+    exec: "/usr/local/bin/ffprobe -version"
+    exit-status: 0
+  impersonate-runs:
+    exec: "/usr/local/bin/impersonate fetch -h"
+    exit-status: 0
+
 http:
   http://localhost:3000:
     status: 200

@@ -1,8 +1,8 @@
 diff --git a/packages/core/src/config/schema/release-blocklist.ts b/packages/core/src/config/schema/release-blocklist.ts
-index 0070d52..db22416 100644
+index 0070d5204..931e17fb2 100644
 --- a/packages/core/src/config/schema/release-blocklist.ts
 +++ b/packages/core/src/config/schema/release-blocklist.ts
-@@ -107,6 +107,39 @@ export const releaseBlocklistSchema = {
+@@ -107,6 +107,17 @@ export const releaseBlocklistSchema = {
      secret: false,
      ui: SUBSCRIPTION_UI,
    },
@@ -11,30 +11,8 @@ index 0070d52..db22416 100644
 +    default: null as string | null,
 +    label: 'Release health report URL',
 +    description:
-+      'An http(s) endpoint that receives what the built-in Usenet engine proved about a release: the release keys it knows, plus a verdict only when it has first-hand evidence (articles a named provider answered as missing, or an encrypted archive with no password). Release keys only: never a title, URL or NZB. Unset sends nothing.',
++      'An http(s) endpoint that is told which release keys name the same Usenet post (a search result and the NZB it resolved to), and of an encrypted archive that came with no password. Release keys only: never a title, URL, NZB or provider. Unset sends nothing.',
 +    env: 'RELEASE_HEALTH_REPORT_URL',
-+    requiresRestart: false,
-+    secret: false,
-+    ui: SUBSCRIPTION_UI,
-+  },
-+  retentionRelayUrl: {
-+    schema: optionalUrlString,
-+    default: null as string | null,
-+    label: 'Retention relay URL',
-+    description:
-+      'Base URL of a retention relay (`/check` and `/signal` are appended). After the built-in engine has read every article of a post from a provider listed in **Retention relay hosts**, or that provider answered one as missing, the post\'s message-ids are offered to the relay. Unset sends nothing.',
-+    env: 'RETENTION_RELAY_URL',
-+    requiresRestart: false,
-+    secret: false,
-+    ui: SUBSCRIPTION_UI,
-+  },
-+  retentionRelayHosts: {
-+    schema: commaSeparatedList,
-+    default: [],
-+    label: 'Retention relay hosts',
-+    description:
-+      'Provider hostnames whose reads are offered to the retention relay. Empty sends nothing.',
-+    env: 'RETENTION_RELAY_HOSTS',
 +    requiresRestart: false,
 +    secret: false,
 +    ui: SUBSCRIPTION_UI,
@@ -42,62 +20,19 @@ index 0070d52..db22416 100644
    publicExport: {
      schema: z.boolean(),
      default: false,
-diff --git a/packages/core/src/debrid/aiostreams.ts b/packages/core/src/debrid/aiostreams.ts
-index 8893b3e..ddc00ba 100644
---- a/packages/core/src/debrid/aiostreams.ts
-+++ b/packages/core/src/debrid/aiostreams.ts
-@@ -375,6 +375,7 @@ export class NativeUsenetService implements UsenetDebridService {
-     warmUsenetStreamTarget({
-       nzb: playbackInfo.nzb,
-       hash: contentHash,
-+      releaseKey: playbackInfo.releaseKey,
-       fileIndex: selected.index,
-       innerPath: selected.path,
-       providers,
 diff --git a/packages/core/src/debrid/stremthru.ts b/packages/core/src/debrid/stremthru.ts
-index 1ef7c77..4f444ee 100644
+index 6993fa14f..20e7a8c81 100644
 --- a/packages/core/src/debrid/stremthru.ts
 +++ b/packages/core/src/debrid/stremthru.ts
-@@ -33,12 +33,38 @@ import {
- } from './base.js';
+@@ -34,6 +34,7 @@ import {
  import assert from 'assert';
  import { queueStremThruMediaInfo } from '../media-info/sources/stremthru.js';
-+import {
-+  healthReportsEnabled,
-+  reportPairingForPost,
-+} from '../release-blocklist/health-reports.js';
-+import { nzbContentKey, releaseKeyKind } from '../release-blocklist/keys.js';
-+import { parseNzb } from '../usenet/nzb/parse.js';
+ import { fileToAdd } from '../torrent/metainfo/index.js';
++import { reportNzbPairing } from '../release-blocklist/health-reports.js';
  
  const logger = createLogger('debrid:stremthru');
  
- const CHECK_CACHE_READ_BATCH = 500;
- const USENET_HOSTS_FAILURE_TTL_MS = 60_000;
- 
-+/**
-+ * Pair a search-time release key with the content key of the NZB it resolved
-+ * to. Sends nothing when reports are off, the key is not a usenet one, the
-+ * NZB does not parse, or any of its message-ids is not canonical.
-+ */
-+export function reportNzbPairing(
-+  bytes: Buffer,
-+  releaseKey: string | undefined
-+): void {
-+  if (!releaseKey || !healthReportsEnabled()) return;
-+  if (releaseKeyKind(releaseKey) !== 'usenet') return;
-+  void parseNzb(bytes)
-+    .then((nzb) => {
-+      reportPairingForPost([releaseKey, nzbContentKey(nzb.hash)], nzb.files);
-+    })
-+    .catch(() => {
-+      // Not an NZB this process can read: nothing to pair.
-+    });
-+}
-+
- /** Scheme, host and port of a gateway URL, lowercased, plus its path. */
- export function normaliseGatewayUrl(raw: string): string {
-   try {
-@@ -1027,7 +1053,11 @@ export class StremThruService
+@@ -1036,7 +1037,11 @@ export class StremThruService
      return Buffer.concat(chunks);
    }
  
@@ -110,7 +45,7 @@ index 1ef7c77..4f444ee 100644
      let bytes: Buffer;
      try {
        const res = await makeRequest(nzb, {
-@@ -1084,6 +1114,10 @@ export class StremThruService
+@@ -1093,6 +1098,10 @@ export class StremThruService
        });
      }
  
@@ -121,7 +56,7 @@ index 1ef7c77..4f444ee 100644
      try {
        const file = new File([bytes], StremThruService.nzbFilename(name), {
          type: 'application/x-nzb',
-@@ -1653,7 +1687,7 @@ export class StremThruService
+@@ -1663,7 +1672,7 @@ export class StremThruService
          hash,
        });
  
@@ -132,32 +67,21 @@ index 1ef7c77..4f444ee 100644
          status: usenetDownload.status,
 diff --git a/packages/core/src/release-blocklist/health-reports.test.ts b/packages/core/src/release-blocklist/health-reports.test.ts
 new file mode 100644
-index 0000000..7a25245
+index 000000000..ebd61184d
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/health-reports.test.ts
-@@ -0,0 +1,1632 @@
+@@ -0,0 +1,283 @@
 +import assert from 'node:assert/strict';
++import { createHash } from 'node:crypto';
 +import { after, before, beforeEach, describe, it, mock } from 'node:test';
-+import { mkdtempSync, rmSync } from 'node:fs';
 +import { createServer, type Server } from 'node:http';
-+import { createServer as createTcpServer, type Server as TcpServer } from 'node:net';
 +import type { AddressInfo } from 'node:net';
-+import { tmpdir } from 'node:os';
-+import { join } from 'node:path';
 +
-+const scratch = mkdtempSync(join(tmpdir(), 'release-health-'));
-+/** Makes message-ids unique per run: the engine's segment cache outlives a test process. */
-+const RUN = `${process.pid}-${Date.now()}`;
-+// Read at start-up: a user the built-in Usenet service can authorise as.
-+process.env.AIOSTREAMS_AUTH = 'tester:test-pass';
-+
-+// The release health endpoint and the retention relay, recording what they get.
++// The release health endpoint, recording what it gets, and an indexer that
++// serves NZBs.
 +type Received = { path: string; body: any };
 +let received: Received[] = [];
 +let status = 200;
-+/** When set, the relay's /signal answers with this instead. */
-+let signalStatus: number | undefined;
-+let relayWants = true;
 +const nzbs = new Map<string, Buffer>();
 +const hub: Server = createServer((req, res) => {
 +  if (req.method === 'GET' && req.url?.startsWith('/nzb/')) {
@@ -169,133 +93,25 @@ index 0000000..7a25245
 +  let raw = '';
 +  req.on('data', (c) => (raw += c));
 +  req.on('end', () => {
-+    const body = raw ? JSON.parse(raw) : undefined;
-+    received.push({ path: req.url ?? '', body });
-+    res.writeHead(
-+      req.url === '/relay/signal' && signalStatus ? signalStatus : status,
-+      { 'content-type': 'application/json' }
-+    );
-+    if (req.url === '/relay/check') {
-+      res.end(
-+        JSON.stringify({
-+          enabled: true,
-+          wanted: relayWants ? body.keys : [],
-+        })
-+      );
-+    } else {
-+      res.end('{}');
-+    }
++    received.push({ path: req.url ?? '', body: raw ? JSON.parse(raw) : undefined });
++    res.writeHead(status, { 'content-type': 'application/json' });
++    res.end('{}');
 +  });
 +});
 +await new Promise<void>((r) => hub.listen(0, '127.0.0.1', r));
 +const HUB = `http://127.0.0.1:${(hub.address() as AddressInfo).port}`;
 +
-+// A minimal NNTP provider: serves the articles in `have`, 430 for the rest.
-+function yenc(data: Buffer, part: number): Buffer {
-+  const out: number[] = [];
-+  for (const b of data) {
-+    const o = (b + 42) & 0xff;
-+    if (o === 0 || o === 10 || o === 13 || o === 61) out.push(61, (o + 64) & 0xff);
-+    else out.push(o);
-+  }
-+  return Buffer.concat([
-+    Buffer.from(
-+      `=ybegin part=${part} total=1 line=128 size=${data.length} name=t.bin\r\n` +
-+        `=ypart begin=1 end=${data.length}\r\n`
-+    ),
-+    Buffer.from(out),
-+    Buffer.from(`\r\n=yend size=${data.length} part=${part}\r\n.\r\n`),
-+  ]);
-+}
-+const BODY = Buffer.alloc(100, 'A');
-+/** One part of a multi-part yEnc post: bytes [begin, begin+data.length) of size. */
-+function yencPart(data: Buffer, part: number, total: number, begin: number, size: number): Buffer {
-+  const out: number[] = [];
-+  for (const b of data) {
-+    const o = (b + 42) & 0xff;
-+    if (o === 0 || o === 10 || o === 13 || o === 61) out.push(61, (o + 64) & 0xff);
-+    else out.push(o);
-+  }
-+  return Buffer.concat([
-+    Buffer.from(
-+      `=ybegin part=${part} total=${total} line=128 size=${size} name=movie.mkv\r\n` +
-+        `=ypart begin=${begin + 1} end=${begin + data.length}\r\n`
-+    ),
-+    Buffer.from(out),
-+    Buffer.from(`\r\n=yend size=${data.length} part=${part}\r\n.\r\n`),
-+  ]);
-+}
-+/** Pre-encoded articles, served as they are. */
-+const articles = new Map<string, Buffer>();
-+function nntpServer(
-+  have: Set<string>,
-+  bodies = new Map<string, Buffer>(),
-+  /** Answer every STAT 430, whatever BODY serves. */
-+  statAbsent = false,
-+  /** A lying provider: every STAT 223, every BODY 430. */
-+  liar = false
-+): TcpServer {
-+  return createTcpServer((sock) => {
-+    sock.write('200 ready\r\n');
-+    let buf = '';
-+    sock.on('data', (d) => {
-+      buf += d.toString('latin1');
-+      let i;
-+      while ((i = buf.indexOf('\r\n')) >= 0) {
-+        const line = buf.slice(0, i);
-+        buf = buf.slice(i + 2);
-+        const m = /^BODY <(.+)>$/.exec(line);
-+        if (m) {
-+          if (liar) {
-+            sock.write('430 No Such Article\r\n');
-+          } else if (articles.has(m[1])) {
-+            sock.write(`222 0 <${m[1]}>\r\n`);
-+            sock.write(articles.get(m[1])!);
-+          } else if (have.has(m[1])) {
-+            sock.write(`222 0 <${m[1]}>\r\n`);
-+            sock.write(yenc(bodies.get(m[1]) ?? BODY, 1));
-+          } else sock.write('430 No Such Article\r\n');
-+        } else if (/^STAT <(.+)>$/.test(line)) {
-+          const id = /^STAT <(.+)>$/.exec(line)![1];
-+          sock.write(
-+            liar || (!statAbsent && (have.has(id) || articles.has(id)))
-+              ? `223 0 <${id}>\r\n`
-+              : '430 No Such Article\r\n'
-+          );
-+        } else if (line.startsWith('DATE')) sock.write('111 20260101000000\r\n');
-+        else if (line.startsWith('QUIT')) sock.end('205 bye\r\n');
-+        else sock.write('500 what\r\n');
-+      }
-+    });
-+    sock.on('error', () => {});
-+  });
-+}
-+
 +const { settingsStore } = await import('../config/index.js');
-+const { initDb, closeDb } = await import('../db/db.js');
 +const { SettingsRepository } = await import('../db/repositories/settings.js');
 +await import('../index.js');
 +const reports = await import('./health-reports.js');
-+const relayMod = await import('./retention-relay.js');
++const { readNzbPost, nzbPostHash } = await import('./nzb-post.js');
 +const { markReleaseDead, markReleaseDeadForCode, retractRelease } =
 +  await import('./feedback.js');
-+const { MultiProviderPool } = await import('../usenet/pool/multi-provider-pool.js');
-+const { SegmentCache } = await import('../usenet/pool/segment-cache.js');
-+const { StatsAccumulator } = await import('../usenet/stats/accumulator.js');
-+const { DEFAULT_ENGINE_OPTIONS } = await import('../usenet/types.js');
-+const { ArticleNotFoundError } = await import('../usenet/nntp/errors.js');
-+const { reportNzbPairing } = await import('../debrid/stremthru.js');
-+const { parseNzb } = await import('../usenet/nzb/parse.js');
++const { StremThruService } = await import('../debrid/stremthru.js');
 +
-+const ENV_KEYS = [
-+  'USENET_PROVIDERS',
-+  'USENET_VERIFY_CONTENT',
-+  'RELEASE_HEALTH_REPORT_URL',
-+  'RETENTION_RELAY_URL',
-+  'RETENTION_RELAY_HOSTS',
-+];
 +async function setEnv(values: Record<string, string>) {
-+  for (const key of ENV_KEYS) delete process.env[key];
++  delete process.env.RELEASE_HEALTH_REPORT_URL;
 +  Object.assign(process.env, values);
 +  await settingsStore.reload();
 +}
@@ -303,29 +119,27 @@ index 0000000..7a25245
 +
 +const WD1 = `wd1:${'1'.repeat(32)}`;
 +const NH1 = `nh1:${'a'.repeat(40)}`;
-+const DAY = 86400;
-+const now = () => Math.floor(Date.now() / 1000);
 +const files = (...ids: string[]) => [
 +  { segments: ids.map((messageId) => ({ messageId })) },
 +];
 +const CANON = files('part1@example', 'part2@example');
-+/** Add the post dates the parser records, from each file's own date. */
-+const withPostDates = <T extends { files: Array<{ date?: number }> }>(post: T) => {
-+  const dates = post.files.map((f) => f.date);
-+  const known = dates.filter((d): d is number => !!d && d > 0);
-+  return {
-+    ...post,
-+    postDates: {
-+      newest: known.length ? Math.max(...known) : undefined,
-+      undated: known.length !== dates.length,
-+    },
-+  };
-+};
-+/** One post of several files, each posted on its own date (undefined: none). */
-+const dated = (...dates: Array<number | undefined>) =>
-+  withPostDates({
-+    files: dates.map((date, i) => ({ date, segments: [{ messageId: `d${i}@example` }] })),
-+  });
++
++const nzbXml = (...ids: string[]) =>
++  Buffer.from(
++    `<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">` +
++      `<file poster="p" date="1700000000" subject="x [1/1] &quot;a.mkv&quot; yEnc (1/${ids.length})">` +
++      `<groups><group>a.b</group></groups><segments>` +
++      ids
++        .map((id, i) => `<segment bytes="10" number="${i + 1}">${id}</segment>`)
++        .join('') +
++      `</segments></file></nzb>`
++  );
++const XML = nzbXml('one@example', 'two@example');
++/** Worked out here, not by the reader under test. */
++const XML_HASH = createHash('sha1')
++  .update('one@example\ntwo@example\n')
++  .digest('hex');
++const XML_NH1 = `nh1:${XML_HASH}`;
 +
 +/** Let fire-and-forget posts land. */
 +const settle = () => new Promise((r) => setTimeout(r, 150));
@@ -333,28 +147,45 @@ index 0000000..7a25245
 +  received
 +    .filter((r) => r.path === '/obs')
 +    .flatMap((r) => r.body.observations);
++const withoutAt = (list: any[]) => list.map(({ at: _at, ...rest }) => rest);
 +
 +before(async () => {
 +  mock.method(SettingsRepository, 'getAll', async () => []);
 +  mock.method(SettingsRepository, 'getVersion', async () => 0);
 +  await settingsStore.initialise();
-+  await initDb(`sqlite://${join(scratch, 'db.sqlite')}`);
 +});
 +
 +beforeEach(async () => {
 +  received = [];
 +  status = 200;
-+  signalStatus = undefined;
-+  relayWants = true;
 +  reports.resetHealthReportsForTests();
-+  relayMod.resetRetentionRelayForTests();
 +  await setEnv(ON);
 +});
 +
-+after(async () => {
-+  await closeDb();
-+  rmSync(scratch, { recursive: true, force: true });
++after(() => {
 +  hub.close();
++});
++
++describe('reading a post from its NZB', () => {
++  it('hashes the sorted, de-duplicated message-ids, one per line', () => {
++    assert.equal(readNzbPost(XML).hash, XML_HASH);
++    // Listed in another order, and with a repeat: the same post.
++    assert.equal(
++      readNzbPost(nzbXml('two@example', 'one@example', 'two@example')).hash,
++      XML_HASH
++    );
++    assert.notEqual(readNzbPost(nzbXml('one@example')).hash, XML_HASH);
++    assert.equal(nzbPostHash(files('two@example', 'one@example')), XML_HASH);
++  });
++
++  it('keeps every message-id for the canonical check', () => {
++    assert.deepEqual(readNzbPost(XML).files, files('one@example', 'two@example'));
++  });
++
++  it('refuses what is not an NZB', () => {
++    assert.throws(() => readNzbPost(Buffer.from('<html>nope</html>')));
++    assert.throws(() => readNzbPost(Buffer.alloc(0)));
++  });
 +});
 +
 +describe('release health reports', () => {
@@ -363,12 +194,10 @@ index 0000000..7a25245
 +    assert.equal(reports.healthReportsEnabled(), false);
 +    markReleaseDead(WD1, NH1);
 +    retractRelease(WD1, NH1);
-+    reports.reportMissing({
-+      keys: [WD1, NH1],
-+      missingOn: ['news.example.com'],
-+      post: dated(now() - 10 * DAY),
-+    });
++    reports.reportPairingForPost([WD1, NH1], CANON);
 +    reports.reportEncrypted({ keys: [NH1], passwordSupplied: false, files: CANON });
++    reports.reportNzbPairing(XML, WD1);
++    reports.reportEncryptedNzb({ xml: XML, releaseKey: WD1, passwordSupplied: false });
 +    await settle();
 +    assert.deepEqual(received, []);
 +  });
@@ -389,158 +218,36 @@ index 0000000..7a25245
 +    assert.deepEqual(observations(), [{ keys: [NH1, WD1] }]);
 +  });
 +
-+  it('missing, with the hosts that answered 430, on an old post', async () => {
-+    reports.reportMissing({
-+      keys: [WD1, NH1],
-+      missingOn: ['News.Example.com', 'backup.example.net'],
-+      post: dated(now() - 3 * DAY),
-+    });
++  it('sends nothing for a post with a message-id that is not canonical', async () => {
++    for (const bad of ['<a@b>', 'a b@c', 'café@x', 'a&amp;b@c', '']) {
++      reports.reportPairingForPost([WD1, NH1], files('ok@example', bad));
++      reports.reportEncrypted({
++        keys: [NH1],
++        passwordSupplied: false,
++        files: files(bad),
++      });
++    }
 +    await settle();
-+    const [obs] = observations();
-+    assert.deepEqual(obs.keys, [NH1, WD1]);
-+    assert.equal(obs.outcome, 'missing');
-+    assert.deepEqual(obs.hosts, ['backup.example.net', 'news.example.com']);
-+    assert.ok(Math.abs(obs.at - now()) < 5);
++    assert.deepEqual(observations(), []);
 +  });
 +
-+  it('a verdict already carries the pairing', async () => {
-+    reports.reportMissing({
-+      keys: [WD1, NH1],
-+      missingOn: ['news.example.com'],
-+      post: dated(now() - 3 * DAY),
-+    });
++  it('never names a provider or judges availability', async () => {
 +    reports.reportPairingForPost([WD1, NH1], CANON);
++    reports.reportEncrypted({ keys: [NH1], passwordSupplied: false, files: CANON });
 +    await settle();
-+    assert.equal(observations().length, 1);
-+  });
-+
-+  for (const [name, postedAt] of [
-+    ['young post', () => now() - DAY],
-+    ['unknown age', () => undefined],
-+  ] as const) {
-+    it(`no missing verdict for a ${name}: pairing only`, async () => {
-+      reports.reportMissing({
-+        keys: [WD1, NH1],
-+        missingOn: ['news.example.com'],
-+        post: dated(postedAt()),
-+      });
-+      await settle();
-+      assert.deepEqual(observations(), [{ keys: [NH1, WD1] }]);
-+    });
-+  }
-+
-+  it('no missing verdict when any file of the post is young or undated', async () => {
-+    for (const post of [
-+      dated(now() - 3 * DAY, now() - 3600),
-+      dated(now() - 3 * DAY, undefined),
-+      { files: CANON },
-+    ]) {
-+      reports.reportMissing({ keys: [WD1, NH1], missingOn: ['news.example.com'], post });
++    for (const obs of observations()) {
++      assert.ok(!('hosts' in obs));
++      assert.notEqual(obs.outcome, 'missing');
 +    }
-+    await settle();
-+    assert.deepEqual(observations(), [{ keys: [NH1, WD1] }]);
-+    received = [];
-+    reports.resetHealthReportsForTests();
-+    reports.reportMissing({
-+      keys: [WD1, NH1],
-+      missingOn: ['news.example.com'],
-+      post: dated(now() - 5 * DAY, now() - 3 * DAY),
-+    });
-+    await settle();
-+    assert.equal(observations()[0]?.outcome, 'missing');
-+  });
-+
-+  // Each article listed as its own <file>: the parser merges them into one
-+  // file, which keeps only the first part's date.
-+  const perArticleNzb = (dates: Array<number | undefined>) =>
-+    Buffer.from(
-+      `<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">` +
-+        dates
-+          .map(
-+            (date, i) =>
-+              `<file poster="p"${date === undefined ? '' : ` date="${date}"`} ` +
-+              `subject="x &quot;movie.mkv&quot; yEnc (${i + 1}/${dates.length})">` +
-+              `<groups><group>a.b</group></groups><segments>` +
-+              `<segment bytes="100" number="${i + 1}">pa-${i}-${dates.length}-${date ?? 'u'}@x</segment>` +
-+              `</segments></file>`
-+          )
-+          .join('') +
-+        `</nzb>`
-+    );
-+
-+  for (const [name, dates, verdict] of [
-+    ['an old first part and a young later part', [now() - 3 * DAY, now() - 3600], false],
-+    ['an old first part and an undated later part', [now() - 3 * DAY, undefined], false],
-+    ['every part old', [now() - 4 * DAY, now() - 3 * DAY], true],
-+  ] as const) {
-+    it(`merged per-article files, ${name}: ${verdict ? 'missing' : 'pairing only'}`, async () => {
-+      const nzb = await parseNzb(perArticleNzb([...dates]));
-+      assert.equal(nzb.files.length, 1, 'the parser merged the parts');
-+      reports.reportMissing({
-+        keys: [WD1, `nh1:${nzb.hash}`],
-+        missingOn: ['news.example.com'],
-+        post: nzb,
-+      });
-+      await settle();
-+      assert.equal(observations().length, 1);
-+      assert.equal(observations()[0].outcome, verdict ? 'missing' : undefined);
-+    });
-+  }
-+
-+  it('no missing verdict without per-host evidence: pairing only', async () => {
-+    for (const missingOn of [undefined, []]) {
-+      reports.reportMissing({
-+        keys: [WD1, NH1],
-+        missingOn,
-+        post: dated(now() - 3 * DAY),
-+      });
-+    }
-+    await settle();
-+    assert.deepEqual(observations(), [{ keys: [NH1, WD1] }]);
-+  });
-+
-+  for (const bad of ['<bracketed@x>', 'sp ace@x', 'amp&amp;@x', 'tab\t@x', 'ü@x']) {
-+    it(`nothing at all when a message-id is not canonical (${JSON.stringify(bad)})`, async () => {
-+      const nzb = files('ok@x', bad);
-+      reports.reportMissing({
-+        keys: [WD1, NH1],
-+        missingOn: ['news.example.com'],
-+        post: withPostDates({ files: nzb.map((f) => ({ ...f, date: now() - 3 * DAY })) }),
-+      });
-+      reports.reportEncrypted({ keys: [WD1, NH1], passwordSupplied: false, files: nzb });
-+      reports.reportPairingForPost([WD1, NH1], nzb);
-+      await settle();
-+      assert.deepEqual(observations(), []);
-+    });
-+  }
-+
-+  it('keeps live 430 evidence per post and per time window', async () => {
-+    const before = Date.now();
-+    reports.recordMissingEvidence('post-a', ['News.A.example']);
-+    reports.recordMissingEvidence('post-b', ['news.b.example']);
-+    reports.recordMissingEvidence(undefined, ['news.c.example']);
-+    assert.deepEqual(reports.missingEvidenceSince('post-a', before), ['news.a.example']);
-+    assert.deepEqual(reports.missingEvidenceSince('post-a', Date.now() + 1000), []);
-+    assert.deepEqual(reports.missingEvidenceSince('post-c', before), []);
-+  });
-+
-+  it('keeps the latest 430 per host, so fresh evidence lands after many old ones', async () => {
-+    const hosts = Array.from({ length: 64 }, (_, i) => `h${i}.example`);
-+    for (let round = 0; round < 3; round++) reports.recordMissingEvidence('post-full', hosts);
-+    await new Promise((r) => setTimeout(r, 20));
-+    const fresh = Date.now();
-+    await new Promise((r) => setTimeout(r, 5));
-+    reports.recordMissingEvidence('post-full', ['h5.example']);
-+    assert.deepEqual(reports.missingEvidenceSince('post-full', fresh), ['h5.example']);
++    assert.equal(observations().length, 2);
 +  });
 +
 +  it('encrypted with no password is a defect; with one it is not', async () => {
 +    reports.reportEncrypted({ keys: [NH1], passwordSupplied: false, files: CANON });
 +    await settle();
-+    assert.deepEqual(
-+      observations().map(({ at: _at, ...rest }: any) => rest),
-+      [{ keys: [NH1], outcome: 'defect', reason: 'encrypted' }]
-+    );
++    assert.deepEqual(withoutAt(observations()), [
++      { keys: [NH1], outcome: 'defect', reason: 'encrypted' },
++    ]);
 +    received = [];
 +    reports.reportEncrypted({ keys: [WD1, NH1], passwordSupplied: true, files: CANON });
 +    await settle();
@@ -558,1256 +265,133 @@ index 0000000..7a25245
 +    assert.equal(received.length, 2);
 +  });
 +
-+  it('pairs a search key with the NZB the gateway was handed', async () => {
-+    const xml = Buffer.from(
-+      `<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">` +
-+        `<file poster="p" date="1700000000" subject="x [1/1] &quot;a.mkv&quot; yEnc (1/2)">` +
-+        `<groups><group>a.b</group></groups><segments>` +
-+        `<segment bytes="10" number="1">one@example</segment>` +
-+        `<segment bytes="10" number="2">two@example</segment>` +
-+        `</segments></file></nzb>`
-+    );
-+    reportNzbPairing(xml, WD1);
-+    reportNzbPairing(xml, 'btih:' + 'a'.repeat(40));
-+    await settle();
-+    const nh1 = `nh1:${(await parseNzb(xml)).hash}`;
-+    assert.deepEqual(observations(), [{ keys: [nh1, WD1].sort() }]);
-+  });
-+});
-+
-+describe('the engine\'s evidence for a missing article', () => {
-+  const servers: TcpServer[] = [];
-+  const pools: any[] = [];
-+  async function provider(have: string[]) {
-+    const server = nntpServer(new Set(have));
-+    servers.push(server);
-+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-+    return (server.address() as AddressInfo).port;
-+  }
-+  function pool(providers: Array<{ host: string; port: number }>) {
-+    const p = new MultiProviderPool(
-+      providers.map((pr, i) => ({
-+        id: `p${i}`,
-+        host: pr.host,
-+        port: pr.port,
-+        tls: false,
-+        maxConnections: 2,
-+        priority: i,
-+      })),
-+      { ...DEFAULT_ENGINE_OPTIONS, verifyArticleCrc: false, dialTimeoutMs: 2000 },
-+      new SegmentCache({ arenaBytes: 0, diskBytes: 0 }),
-+      new StatsAccumulator()
-+    );
-+    pools.push(p);
-+    return p;
-+  }
-+  after(() => {
-+    for (const p of pools) p.close();
-+    for (const s of servers) s.close();
-+  });
-+
-+  it('names every provider that answered 430', async () => {
-+    const a = await provider([]);
-+    const b = await provider([]);
-+    const p = pool([
-+      { host: '127.0.0.1', port: a },
-+      { host: 'localhost', port: b },
-+    ]);
-+    const err = await p
-+      .fetchSegment({ messageId: 'gone@x', number: 1 }, 'h1', undefined)
-+      .catch((e: unknown) => e);
-+    assert.ok(err instanceof ArticleNotFoundError);
-+    assert.equal(err.allProviders, true);
-+    assert.deepEqual([...(err.missingOn ?? [])].sort(), ['127.0.0.1', 'localhost']);
-+
-+    // The same article again is answered from the miss cache: no live evidence.
-+    const again = await p
-+      .fetchSegment({ messageId: 'gone@x', number: 1 }, 'h1', undefined)
-+      .catch((e: unknown) => e);
-+    assert.ok(again instanceof ArticleNotFoundError);
-+    assert.equal(again.missingOn, undefined);
-+  });
-+
-+  it('STAT: shared evidence only when every provider asked answered 430', async () => {
-+    const { LocalSegmentFetcher } = await import('../usenet/nntp/segment-fetcher.js');
-+    const absentA = nntpServer(new Set(), new Map(), true);
-+    const absentB = nntpServer(new Set(), new Map(), true);
-+    servers.push(absentA, absentB);
-+    for (const srv of [absentA, absentB]) {
-+      await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
-+    }
-+    const closed = createTcpServer();
-+    await new Promise<void>((r) => closed.listen(0, '127.0.0.1', r));
-+    const deadPort = (closed.address() as AddressInfo).port;
-+    await new Promise<void>((r) => closed.close(() => r()));
-+    const fetcher = (ports: Array<[string, number]>) =>
-+      new LocalSegmentFetcher(
-+        ports.map(([host, port], i) => ({
-+          id: `s${i}`,
-+          host,
-+          port,
-+          tls: false,
-+          maxConnections: 2,
-+          priority: i,
-+        })),
-+        { ...DEFAULT_ENGINE_OPTIONS, dialTimeoutMs: 2000 },
-+        new StatsAccumulator()
-+      );
-+    const portOf = (srv: TcpServer) => (srv.address() as AddressInfo).port;
-+
-+    const both = fetcher([
-+      ['127.0.0.1', portOf(absentA)],
-+      ['localhost', portOf(absentB)],
-+    ]);
-+    const since = Date.now();
-+    const detail = await both.statSegmentDetailed('st-1@x', 'stat-post-1', 1, undefined);
-+    assert.equal(detail.present, false);
-+    assert.deepEqual(
-+      reports.missingEvidenceSince('stat-post-1', since).sort(),
-+      ['127.0.0.1', 'localhost']
-+    );
-+    both.close();
-+
-+    const partly = fetcher([
-+      ['127.0.0.1', portOf(absentA)],
-+      ['localhost', deadPort],
-+    ]);
-+    await partly.statSegmentDetailed('st-2@x', 'stat-post-2', 1, undefined).catch(() => {});
-+    assert.deepEqual(reports.missingEvidenceSince('stat-post-2', since), []);
-+    partly.close();
-+  });
-+
-+  it('names no host when a provider was unreachable', async () => {
-+    const a = await provider([]);
-+    const closed = createTcpServer();
-+    await new Promise<void>((r) => closed.listen(0, '127.0.0.1', r));
-+    const deadPort = (closed.address() as AddressInfo).port;
-+    await new Promise<void>((r) => closed.close(() => r()));
-+    const p = pool([
-+      { host: '127.0.0.1', port: a },
-+      { host: 'localhost', port: deadPort },
-+    ]);
-+    const err: any = await p
-+      .fetchSegment({ messageId: 'gone2@x', number: 1 }, 'h2', undefined)
-+      .catch((e: unknown) => e);
-+    assert.ok(!(err instanceof ArticleNotFoundError && err.missingOn?.length));
-+  });
-+
-+  it('relays a post read in full from a listed provider, once', async () => {
-+    await setEnv({
-+      ...ON,
-+      RETENTION_RELAY_URL: `${HUB}/relay/`,
-+      RETENTION_RELAY_HOSTS: 'localhost',
-+    });
-+    const ids = ['r1@x', 'r2@x'];
-+    const port = await provider(ids);
-+    const p = pool([{ host: 'localhost', port }]);
-+    const nzb = { hash: 'b'.repeat(40), files: files(...ids) };
-+    relayMod.trackPostForRelay(nzb);
-+    await p.fetchSegment({ messageId: 'r1@x', number: 1 }, nzb.hash, undefined);
-+    await settle();
-+    assert.deepEqual(received, [], 'half a post is not offered');
-+    await p.fetchSegment({ messageId: 'r2@x', number: 1 }, nzb.hash, undefined);
-+    await settle();
-+    assert.deepEqual(received, [
-+      {
-+        path: '/relay/check',
-+        body: { host: 'localhost', keys: [`nh1:${nzb.hash}`] },
-+      },
-+      {
-+        path: '/relay/signal',
-+        body: { host: 'localhost', key: `nh1:${nzb.hash}`, msgids: ids },
-+      },
-+    ]);
-+    received = [];
-+    await p.fetchSegment({ messageId: 'r1@x', number: 1 }, nzb.hash, undefined);
-+    await p.fetchSegment({ messageId: 'r2@x', number: 1 }, nzb.hash, undefined);
-+    await settle();
-+    assert.deepEqual(received, [], 'offered once');
-+  });
-+
-+  it('lets a post\'s ids go once every listed host has its keep signal', async () => {
-+    await setEnv({
-+      ...ON,
-+      RETENTION_RELAY_URL: `${HUB}/relay`,
-+      RETENTION_RELAY_HOSTS: 'localhost',
-+    });
-+    const ids = ['rel-1@x', 'rel-2@x'];
-+    const port = await provider(ids);
-+    const p = pool([{ host: 'localhost', port }]);
-+    const nzb = { hash: '2'.repeat(39) + 'a', files: files(...ids) };
-+    relayMod.trackPostForRelay(nzb);
-+    assert.deepEqual(relayMod.retentionRelayHoldingForTests(), { posts: [nzb.hash], ids: 2 });
-+    for (const id of ids) {
-+      await p.fetchSegment({ messageId: id, number: 1 }, nzb.hash, undefined);
-+    }
-+    await settle();
-+    assert.equal(received.filter((r) => r.path === '/relay/signal').length, 1);
-+    assert.deepEqual(relayMod.retentionRelayHoldingForTests(), { posts: [], ids: 0 });
-+    // Played again soon after: tracked (a miss could still need a repair),
-+    // but it was just kept, so reading it all again sends no keep signal.
-+    relayMod.trackPostForRelay(nzb);
-+    received = [];
-+    for (const id of ids) {
-+      await p.fetchSegment({ messageId: id, number: 1 }, nzb.hash, undefined);
-+    }
-+    await settle();
-+    assert.deepEqual(received, []);
-+  });
-+
-+  it('a post kept everywhere still gets a repair after a later live miss', async () => {
-+    await setEnv({
-+      ...ON,
-+      RETENTION_RELAY_URL: `${HUB}/relay`,
-+      RETENTION_RELAY_HOSTS: 'localhost',
-+    });
-+    const ids = ['kr-1@x', 'kr-2@x'];
-+    const nzb = withPostDates({
-+      hash: '2'.repeat(39) + 'b',
-+      files: [{ date: now() - 3 * DAY, segments: ids.map((messageId) => ({ messageId })) }],
-+    });
-+    // Kept: every id read from the listed host.
-+    const p1 = pool([{ host: 'localhost', port: await provider(ids) }]);
-+    relayMod.trackPostForRelay(nzb);
-+    for (const id of ids) {
-+      await p1.fetchSegment({ messageId: id, number: 1 }, nzb.hash, undefined);
-+    }
-+    await settle();
-+    assert.deepEqual(received.map((r) => [r.path, r.body.repair]), [
-+      ['/relay/check', undefined],
-+      ['/relay/signal', undefined],
-+    ]);
-+    // Later the listed host has lost the articles; a backup serves them.
-+    received = [];
-+    const p2 = pool([
-+      { host: 'localhost', port: await provider([]) },
-+      { host: '127.0.0.1', port: await provider(ids) },
-+    ]);
-+    relayMod.trackPostForRelay(nzb);
-+    for (const id of ids) {
-+      await p2.fetchSegment({ messageId: id, number: 1 }, nzb.hash, undefined);
-+    }
-+    await settle();
-+    assert.deepEqual(received.map((r) => [r.path, r.body.host, r.body.repair]), [
-+      ['/relay/check', 'localhost', true],
-+      ['/relay/signal', 'localhost', true],
-+    ]);
-+  });
-+
-+  it('keeps a budget of held ids across posts, dropping the oldest', async () => {
-+    await setEnv({
-+      ...ON,
-+      RETENTION_RELAY_URL: `${HUB}/relay`,
-+      RETENTION_RELAY_HOSTS: 'localhost',
-+    });
-+    relayMod.setRetentionRelayLimitsForTests({ maxTotalIds: 5 });
-+    const post = (n: number, count: number) => ({
-+      hash: String(n).repeat(40).slice(0, 40),
-+      files: files(...Array.from({ length: count }, (_, i) => `b${n}-${i}@x`)),
-+    });
-+    relayMod.trackPostForRelay(post(3, 2));
-+    relayMod.trackPostForRelay(post(4, 2));
-+    assert.equal(relayMod.retentionRelayHoldingForTests().ids, 4);
-+    relayMod.trackPostForRelay(post(5, 3));
-+    const held = relayMod.retentionRelayHoldingForTests();
-+    assert.deepEqual(held.posts, [post(4, 2).hash, post(5, 3).hash]);
-+    assert.equal(held.ids, 5);
-+    // A post larger than the whole budget is not tracked at all.
-+    relayMod.trackPostForRelay(post(6, 6));
-+    assert.deepEqual(relayMod.retentionRelayHoldingForTests(), held);
-+  });
-+
-+  it('drops a post nothing has touched for a while', async () => {
-+    await setEnv({
-+      ...ON,
-+      RETENTION_RELAY_URL: `${HUB}/relay`,
-+      RETENTION_RELAY_HOSTS: 'localhost',
-+    });
-+    relayMod.setRetentionRelayLimitsForTests({ idleMs: 50 });
-+    relayMod.trackPostForRelay({ hash: '7'.repeat(40), files: files('idle-1@x') });
-+    await new Promise((r) => setTimeout(r, 80));
-+    relayMod.trackPostForRelay({ hash: '8'.repeat(40), files: files('idle-2@x') });
-+    assert.deepEqual(relayMod.retentionRelayHoldingForTests().posts, ['8'.repeat(40)]);
-+  });
-+
-+  it('does not relay reads from a provider that is not listed', async () => {
-+    await setEnv({
-+      ...ON,
-+      RETENTION_RELAY_URL: `${HUB}/relay`,
-+      RETENTION_RELAY_HOSTS: 'news.listed.example',
-+    });
-+    const ids = ['u1@x'];
-+    const port = await provider(ids);
-+    const p = pool([{ host: 'localhost', port }]);
-+    const nzb = { hash: 'c'.repeat(40), files: files(...ids) };
-+    relayMod.trackPostForRelay(nzb);
-+    await p.fetchSegment({ messageId: 'u1@x', number: 1 }, nzb.hash, undefined);
-+    await settle();
-+    assert.deepEqual(received, []);
-+  });
-+
-+  it('sends ids only for a key the relay wants', async () => {
-+    await setEnv({
-+      ...ON,
-+      RETENTION_RELAY_URL: `${HUB}/relay`,
-+      RETENTION_RELAY_HOSTS: 'localhost',
-+    });
-+    relayWants = false;
-+    const ids = ['w1@x'];
-+    const port = await provider(ids);
-+    const p = pool([{ host: 'localhost', port }]);
-+    const nzb = { hash: 'd'.repeat(40), files: files(...ids) };
-+    relayMod.trackPostForRelay(nzb);
-+    await p.fetchSegment({ messageId: 'w1@x', number: 1 }, nzb.hash, undefined);
-+    await settle();
++  it('a new endpoint gets what the old one already accepted', async () => {
++    const send = () =>
++      reports.sendObservation({ keys: [NH1], outcome: 'defect', reason: 'encrypted' });
++    assert.equal(await send(), true);
++    await setEnv({ RELEASE_HEALTH_REPORT_URL: `${HUB}/obs-b` });
++    assert.equal(await send(), true);
++    assert.equal(await send(), false);
 +    assert.deepEqual(
 +      received.map((r) => r.path),
-+      ['/relay/check']
++      ['/obs', '/obs-b']
 +    );
 +  });
-+
-+  it('asks a listed provider to repair a post it missed, even when a backup served it', async () => {
-+    // Relay only: no release health endpoint configured.
-+    await setEnv({
-+      RETENTION_RELAY_URL: `${HUB}/relay`,
-+      RETENTION_RELAY_HOSTS: 'localhost',
-+    });
-+    const ids = ['f1@x', 'f2@x'];
-+    const listed = await provider([]);
-+    const backup = await provider(ids);
-+    const p = pool([
-+      { host: 'localhost', port: listed },
-+      { host: '127.0.0.1', port: backup },
-+    ]);
-+    const nzb = withPostDates({
-+      hash: 'f'.repeat(40),
-+      files: [{ date: now() - 3 * DAY, segments: ids.map((messageId) => ({ messageId })) }],
-+    });
-+    relayMod.trackPostForRelay(nzb);
-+    const got = await p.fetchSegment({ messageId: 'f1@x', number: 1 }, nzb.hash, undefined);
-+    assert.equal(got.body.length, BODY.length, 'the backup served it');
-+    await p.fetchSegment({ messageId: 'f2@x', number: 1 }, nzb.hash, undefined);
-+    await settle();
-+    assert.deepEqual(received, [
-+      {
-+        path: '/relay/check',
-+        body: { host: 'localhost', keys: [`nh1:${nzb.hash}`], repair: true },
-+      },
-+      {
-+        path: '/relay/signal',
-+        body: { host: 'localhost', key: `nh1:${nzb.hash}`, msgids: ids, repair: true },
-+      },
-+    ]);
-+  });
-+
-+  it('no repair when any file of the post is under two days old', async () => {
-+    await setEnv({ RETENTION_RELAY_URL: `${HUB}/relay`, RETENTION_RELAY_HOSTS: 'localhost' });
-+    const ids = ['x1@x', 'x2@x'];
-+    const listed = await provider([]);
-+    const backup = await provider(ids);
-+    const p = pool([
-+      { host: 'localhost', port: listed },
-+      { host: '127.0.0.1', port: backup },
-+    ]);
-+    const nzb = withPostDates({
-+      hash: '6'.repeat(40),
-+      files: [
-+        { date: now() - 3 * DAY, segments: [{ messageId: 'x1@x' }] },
-+        { date: now() - 3600, segments: [{ messageId: 'x2@x' }] },
-+      ],
-+    });
-+    relayMod.trackPostForRelay(nzb);
-+    await p.fetchSegment({ messageId: 'x1@x', number: 1 }, nzb.hash, undefined);
-+    await settle();
-+    assert.deepEqual(received, []);
-+  });
-+
-+  it('no repair for merged per-article files with a young later part', async () => {
-+    await setEnv({ RETENTION_RELAY_URL: `${HUB}/relay`, RETENTION_RELAY_HOSTS: 'localhost' });
-+    const ids = ['mp1@x', 'mp2@x'];
-+    const xml = Buffer.from(
-+      `<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">` +
-+        ids
-+          .map(
-+            (id, i) =>
-+              `<file poster="p" date="${i === 0 ? now() - 3 * DAY : now() - 3600}" ` +
-+              `subject="x &quot;movie.mkv&quot; yEnc (${i + 1}/2)"><groups><group>a.b</group></groups>` +
-+              `<segments><segment bytes="100" number="${i + 1}">${id}</segment></segments></file>`
-+          )
-+          .join('') +
-+        `</nzb>`
-+    );
-+    const nzb = await parseNzb(xml);
-+    assert.equal(nzb.files.length, 1);
-+    const listed = await provider([]);
-+    const backup = await provider(ids);
-+    const p = pool([
-+      { host: 'localhost', port: listed },
-+      { host: '127.0.0.1', port: backup },
-+    ]);
-+    relayMod.trackPostForRelay(nzb);
-+    await p.fetchSegment({ messageId: 'mp1@x', number: 1 }, nzb.hash, undefined);
-+    await settle();
-+    assert.deepEqual(received, []);
-+  });
-+
-+  it('a relay outage leaves a repair to be asked again, until answered', async () => {
-+    await setEnv({ RETENTION_RELAY_URL: `${HUB}/relay`, RETENTION_RELAY_HOSTS: 'localhost' });
-+    const ids = ['o1@x', 'o2@x', 'o3@x'];
-+    const listed = await provider([]);
-+    const backup = await provider(ids);
-+    const p = pool([
-+      { host: 'localhost', port: listed },
-+      { host: '127.0.0.1', port: backup },
-+    ]);
-+    const nzb = withPostDates({
-+      hash: '5'.repeat(40),
-+      files: [{ date: now() - 3 * DAY, segments: ids.map((messageId) => ({ messageId })) }],
-+    });
-+    relayMod.trackPostForRelay(nzb);
-+    status = 503;
-+    await p.fetchSegment({ messageId: 'o1@x', number: 1 }, nzb.hash, undefined);
-+    await settle();
-+    assert.deepEqual(received.map((r) => r.path), ['/relay/check']);
-+    status = 200;
-+    received = [];
-+    await p.fetchSegment({ messageId: 'o2@x', number: 1 }, nzb.hash, undefined);
-+    await settle();
-+    assert.deepEqual(received.map((r) => r.path), ['/relay/check', '/relay/signal']);
-+    received = [];
-+    await p.fetchSegment({ messageId: 'o3@x', number: 1 }, nzb.hash, undefined);
-+    await settle();
-+    assert.deepEqual(received, [], 'answered once: not asked again');
-+  });
-+
-+  it('a failed signal leaves the repair to be asked again', async () => {
-+    await setEnv({ RETENTION_RELAY_URL: `${HUB}/relay`, RETENTION_RELAY_HOSTS: 'localhost' });
-+    const ids = ['s1@x', 's2@x', 's3@x'];
-+    const listed = await provider([]);
-+    const backup = await provider(ids);
-+    const p = pool([
-+      { host: 'localhost', port: listed },
-+      { host: '127.0.0.1', port: backup },
-+    ]);
-+    const nzb = withPostDates({
-+      hash: '3'.repeat(40),
-+      files: [{ date: now() - 3 * DAY, segments: ids.map((messageId) => ({ messageId })) }],
-+    });
-+    relayMod.trackPostForRelay(nzb);
-+    signalStatus = 503;
-+    await p.fetchSegment({ messageId: 's1@x', number: 1 }, nzb.hash, undefined);
-+    await settle();
-+    assert.deepEqual(received.map((r) => r.path), ['/relay/check', '/relay/signal']);
-+    signalStatus = undefined;
-+    received = [];
-+    await p.fetchSegment({ messageId: 's2@x', number: 1 }, nzb.hash, undefined);
-+    await settle();
-+    assert.deepEqual(received.map((r) => r.path), ['/relay/check', '/relay/signal']);
-+    received = [];
-+    await p.fetchSegment({ messageId: 's3@x', number: 1 }, nzb.hash, undefined);
-+    await settle();
-+    assert.deepEqual(received, []);
-+  });
-+
-+  it('a relay outage leaves a keep signal to be offered again, until answered', async () => {
-+    await setEnv({ RETENTION_RELAY_URL: `${HUB}/relay`, RETENTION_RELAY_HOSTS: 'localhost' });
-+    const ids = ['k1@x', 'k2@x'];
-+    const port = await provider(ids);
-+    const p = pool([{ host: 'localhost', port }]);
-+    const nzb = { hash: '4'.repeat(40), files: files(...ids) };
-+    relayMod.trackPostForRelay(nzb);
-+    status = 503;
-+    for (const id of ids) {
-+      await p.fetchSegment({ messageId: id, number: 1 }, nzb.hash, undefined);
-+    }
-+    await settle();
-+    assert.deepEqual(received.map((r) => r.path), ['/relay/check']);
-+    status = 200;
-+    received = [];
-+    await p.fetchSegment({ messageId: 'k1@x', number: 1 }, nzb.hash, undefined);
-+    await settle();
-+    assert.deepEqual(received.map((r) => r.path), ['/relay/check', '/relay/signal']);
-+    received = [];
-+    await p.fetchSegment({ messageId: 'k2@x', number: 1 }, nzb.hash, undefined);
-+    await settle();
-+    assert.deepEqual(received, [], 'answered once: not offered again');
-+  });
-+
-+  for (const [name, date, hosts] of [
-+    ['a young post', () => now() - DAY, 'localhost'],
-+    ['a post of unknown age', () => undefined, 'localhost'],
-+    ['a provider that is not listed', () => now() - 3 * DAY, 'news.listed.example'],
-+  ] as const) {
-+    it(`no repair for ${name}`, async () => {
-+      await setEnv({ RETENTION_RELAY_URL: `${HUB}/relay`, RETENTION_RELAY_HOSTS: hosts });
-+      const ids = ['g1@x'];
-+      const listed = await provider([]);
-+      const backup = await provider(ids);
-+      const p = pool([
-+        { host: 'localhost', port: listed },
-+        { host: '127.0.0.1', port: backup },
-+      ]);
-+      const nzb = withPostDates({
-+        hash: '9'.repeat(39) + String(name.length % 10),
-+        files: [{ date: date(), segments: ids.map((messageId) => ({ messageId })) }],
-+      });
-+      relayMod.trackPostForRelay(nzb);
-+      await p.fetchSegment({ messageId: 'g1@x', number: 1 }, nzb.hash, undefined);
-+      await settle();
-+      assert.deepEqual(received, []);
-+    });
-+  }
 +});
 +
-+describe('through the built-in engine\'s import', () => {
-+  const servers: TcpServer[] = [];
-+  after(() => {
-+    for (const s of servers) s.close();
-+  });
-+
-+  const nzbXml = (date: number, ids: string[]) =>
-+    Buffer.from(
-+      `<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">` +
-+        `<file poster="p" date="${date}" subject="x [1/1] &quot;movie.mkv&quot; yEnc (1/${ids.length})">` +
-+        `<groups><group>a.b</group></groups><segments>` +
-+        ids
-+          .map((id, i) => `<segment bytes="100" number="${i + 1}">${id}</segment>`)
-+          .join('') +
-+        `</segments></file></nzb>`
-+    );
-+
-+  async function waitFor(pred: () => boolean, ms = 15000) {
-+    const until = Date.now() + ms;
-+    while (!pred() && Date.now() < until) await new Promise((r) => setTimeout(r, 100));
-+  }
-+
-+  it('reports missing with the provider that answered 430', async () => {
-+    const server = nntpServer(new Set());
-+    servers.push(server);
-+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-+    const port = (server.address() as AddressInfo).port;
-+    await setEnv({
-+      ...ON,
-+      USENET_PROVIDERS: JSON.stringify([
-+        { id: 'only', host: 'localhost', port, tls: false, maxConnections: 2, priority: 0 },
-+      ]),
-+    });
-+    const { addUsenetNzb } = await import('../usenet/integration/library.js');
-+    const xml = nzbXml(now() - 10 * DAY, ['e2e-1@x', 'e2e-2@x']);
-+    const entry = await addUsenetNzb({ xml, name: 'movie' });
-+    const nh1 = `nh1:${entry.nzbHash}`;
-+    await waitFor(() => observations().length > 0);
++describe('reports from the NZB in hand', () => {
++  it('pairs a search key with the content key of its NZB', async () => {
++    reports.reportNzbPairing(XML, WD1);
++    reports.reportNzbPairing(XML, 'btih:' + 'a'.repeat(40));
++    reports.reportNzbPairing(XML, undefined);
 +    await settle();
-+    const obs = observations();
-+    assert.equal(obs.length, 1);
-+    assert.deepEqual(obs[0].keys, [nh1]);
-+    assert.equal(obs[0].outcome, 'missing');
-+    assert.deepEqual(obs[0].hosts, ['localhost']);
-+    delete process.env.USENET_PROVIDERS;
++    assert.deepEqual(observations(), [{ keys: [XML_NH1, WD1].sort() }]);
 +  });
 +
-+  // A one-second 16x16 Matroska file, small enough for one article.
-+  const TINY_MKV = Buffer.from(
-+    'GkXfo6NChoEBQveBAULygQRC84EIQoKIbWF0cm9za2FCh4EEQoWBAhhTgGcBAAAAAAAEnhFNm3TAv4TQTtFXTbuLU6uEFUmpZlOsgaFNu4tTq4QWVK5rU6yB8U27jFOrhBJUw2dTrIIBfk27jFOrhBxTu2tTrIIEguwBAAAAAAAAUwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFUmpZsu/hNFaglIq17GDD0JATYCNTGF2ZjYwLjE2LjEwMFdBjUxhdmY2MC4xNi4xMDBzpJBjL4YfBBRLsCyFN/V+QC6uRImIQI9AAAAAAAAWVK5rQIe/hACIVh2uAQAAAAAAAHjXgQFzxYjvR3HQxFmMe5yBACK1nIN1bmSIgQCGj1ZfTVBFRzQvSVNPL0FWQ4OBASPjg4Q7msoA4ImwgRC6gRCagQJV7oEA7AEAAAAAAAACAABjoqQBQsAK/+EAFWdCwAraewEQAAADABAAAAMAIPEiagEABGjOD8gSVMNnQIO/hMPNvnVzc6BjwIBnyJpFo4dFTkNPREVSRIeNTGF2ZjYwLjE2LjEwMHNz12PAi2PFiO9HcdDEWYx7Z8iiRaOHRU5DT0RFUkSHlUxhdmM2MC4zMS4xMDIgbGlieDI2NGfIoUWjiERVUkFUSU9ORIeTMDA6MDA6MDEuMDAwMDAwMDAwAB9DtnVCdb+EpiL5seeBAKNCaYEAAIAAAAJTBgX//0/cRem95tlIt5Ys2CDZI+7veDI2NCAtIGNvcmUgMTY0IHIzMTA4IDMxZTE5ZjkgLSBILjI2NC9NUEVHLTQgQVZDIGNvZGVjIC0gQ29weWxlZnQgMjAwMy0yMDIzIC0gaHR0cDovL3d3dy52aWRlb2xhbi5vcmcveDI2NC5odG1sIC0gb3B0aW9uczogY2FiYWM9MCByZWY9MSBkZWJsb2NrPTA6MDowIGFuYWx5c2U9MDowIG1lPWRpYSBzdWJtZT0wIHBzeT0xIHBzeV9yZD0xLjAwOjAuMDAgbWl4ZWRfcmVmPTAgbWVfcmFuZ2U9MTYgY2hyb21hX21lPTEgdHJlbGxpcz0wIDh4OGRjdD0wIGNxbT0wIGRlYWR6b25lPTIxLDExIGZhc3RfcHNraXA9MSBjaHJvbWFfcXBfb2Zmc2V0PTAgdGhyZWFkcz0xIGxvb2thaGVhZF90aHJlYWRzPTEgc2xpY2VkX3RocmVhZHM9MCBucj0wIGRlY2ltYXRlPTEgaW50ZXJsYWNlZD0wIGJsdXJheV9jb21wYXQ9MCBjb25zdHJhaW5lZF9pbnRyYT0wIGJmcmFtZXM9MCB3ZWlnaHRwPTAga2V5aW50PTI1MCBrZXlpbnRfbWluPTEgc2NlbmVjdXQ9MCBpbnRyYV9yZWZyZXNoPTAgcmM9Y3JmIG1idHJlZT0wIGNyZj0yMy4wIHFjb21wPTAuNjAgcXBtaW49MCBxcG1heD02OSBxcHN0ZXA9NCBpcF9yYXRpbz0xLjQwIGFxPTAAgAAAAApliIQ6JigACQLgHFO7a5e/hJrp5+K7j7OBALeK94EB8YICB/CBCQ==',
-+    'base64'
-+  );
-+
-+  async function importOutcome(fileName: string, body: Buffer, id: string) {
-+    const server = nntpServer(new Set([id]), new Map([[id, body]]));
-+    servers.push(server);
-+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-+    const port = (server.address() as AddressInfo).port;
-+    await setEnv({
-+      ...ON,
-+      USENET_PROVIDERS: JSON.stringify([
-+        { id: 'only', host: 'localhost', port, tls: false, maxConnections: 2, priority: 0 },
-+      ]),
-+    });
-+    const { resolveFileList } = await import('../usenet/integration/library.js');
-+    const xml = Buffer.from(
-+      `<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">` +
-+        `<file poster="p" date="${now() - 10 * DAY}" subject="x [1/1] &quot;${fileName}&quot; yEnc (1/1)">` +
-+        `<groups><group>a.b</group></groups><segments>` +
-+        `<segment bytes="${body.length}" number="1">${id}</segment>` +
-+        `</segments></file></nzb>`
-+    );
-+    const nh1 = `nh1:${(await parseNzb(xml)).hash}`;
-+    nzbs.set(`${id}.nzb`, xml);
-+    const providers = JSON.parse(process.env.USENET_PROVIDERS!);
-+    // A play: the search result's key travels with the NZB URL.
-+    const outcome = await resolveFileList(
-+      { type: 'usenet', nzb: `${HUB}/nzb/${id}.nzb`, hash: nh1.slice(4), releaseKey: WD1 } as any,
-+      nh1.slice(4),
-+      providers,
-+      {},
-+      undefined
-+    ).then(
-+      (r: { status?: string }) => r.status ?? 'available',
-+      () => 'failed'
-+    );
++  it('pairs only under the hash the engine gave the post, when it gave one', async () => {
++    reports.reportNzbPairing(XML, WD1, 'f'.repeat(40));
 +    await settle();
-+    delete process.env.USENET_PROVIDERS;
-+    return { outcome, nh1 };
-+  }
-+
-+  it('a successful import pairs only, for the post it imported', async () => {
-+    received = [];
-+    const { outcome, nh1 } = await importOutcome('movie.mkv', TINY_MKV, 'ok-1@x');
-+    assert.ok(['available', 'degraded'].includes(outcome), outcome);
-+    assert.deepEqual(observations(), [{ keys: [nh1, WD1].sort() }]);
-+  });
-+
-+  it('an import with nothing playable pairs only', async () => {
-+    received = [];
-+    const { outcome, nh1 } = await importOutcome(
-+      'readme.txt',
-+      Buffer.from('nothing to play here\n'.repeat(20)),
-+      'txt-1@x'
-+    );
-+    assert.equal(outcome, 'failed');
-+    assert.deepEqual(observations(), [{ keys: [nh1, WD1].sort() }]);
-+  });
-+
-+  it('a failure after playback opened is reported once, from live evidence', async () => {
-+    const PART = 200;
-+    const PARTS = 7;
-+    const file = Buffer.concat([TINY_MKV, Buffer.alloc(PART * PARTS - TINY_MKV.length)]);
-+    const ids = Array.from({ length: PARTS }, (_, i) => `po-${i + 1}@x`);
-+    articles.set(ids[0], yencPart(file.subarray(0, PART), 1, PARTS, 0, file.length));
-+    const server = nntpServer(new Set([ids[0]]));
-+    servers.push(server);
-+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-+    const port = (server.address() as AddressInfo).port;
-+    await setEnv({
-+      ...ON,
-+      USENET_PROVIDERS: JSON.stringify([
-+        { id: 'only', host: 'localhost', port, tls: false, maxConnections: 2, priority: 0 },
-+      ]),
-+    });
-+    const xml = Buffer.from(
-+      `<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">` +
-+        `<file poster="p" date="${now() - 10 * DAY}" subject="x [1/1] &quot;movie.mkv&quot; yEnc (1/${PARTS})">` +
-+        `<groups><group>a.b</group></groups><segments>` +
-+        ids.map((id, i) => `<segment bytes="${PART}" number="${i + 1}">${id}</segment>`).join('') +
-+        `</segments></file></nzb>`
-+    );
-+    const nzb = await parseNzb(xml);
-+    nzbs.set('po.nzb', xml);
-+    received = [];
-+    reports.resetHealthReportsForTests();
-+    const { openUsenetStream } = await import('../usenet/integration/stream-session.js');
-+    const read = async () => {
-+      const opened = await openUsenetStream({
-+        nzb: `${HUB}/nzb/po.nzb`,
-+        hash: nzb.hash,
-+        fileIndex: 0,
-+        filename: 'movie.mkv',
-+        releaseKey: WD1,
-+      } as any);
-+      await new Promise<void>((resolve) => {
-+        opened.stream.on('data', () => {});
-+        opened.stream.once('error', () => resolve());
-+        opened.stream.once('end', () => resolve());
-+        opened.stream.once('close', () => resolve());
-+      });
-+    };
-+    await read();
++    assert.deepEqual(observations(), []);
++    reports.reportNzbPairing(XML, WD1, XML_HASH);
 +    await settle();
-+    await read().catch(() => {});
-+    await settle();
-+    delete process.env.USENET_PROVIDERS;
-+    // The stream open also pairs the keys; the verdict is the rest.
-+    const obs = observations().filter((o: any) => o.outcome);
-+    assert.equal(obs.length, 1, JSON.stringify(obs));
-+    assert.deepEqual(obs[0].keys, [`nh1:${nzb.hash}`, WD1].sort());
-+    assert.equal(obs[0].outcome, 'missing');
-+    assert.deepEqual(obs[0].hosts, ['localhost']);
++    assert.deepEqual(observations(), [{ keys: [XML_NH1, WD1].sort() }]);
 +  });
 +
-+  it('a failure after a file reader opened the post is reported too', async () => {
-+    const PART = 200;
-+    const PARTS = 7;
-+    const file = Buffer.concat([TINY_MKV, Buffer.alloc(PART * PARTS - TINY_MKV.length)]);
-+    const ids = Array.from({ length: PARTS }, (_, i) => `fr-${i + 1}@x`);
-+    articles.set(ids[0], yencPart(file.subarray(0, PART), 1, PARTS, 0, file.length));
-+    const server = nntpServer(new Set([ids[0]]));
-+    servers.push(server);
-+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-+    const port = (server.address() as AddressInfo).port;
-+    await setEnv({
-+      ...ON,
-+      USENET_PROVIDERS: JSON.stringify([
-+        { id: 'only', host: 'localhost', port, tls: false, maxConnections: 2, priority: 0 },
-+      ]),
-+    });
-+    const xml = Buffer.from(
-+      `<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">` +
-+        `<file poster="p" date="${now() - 10 * DAY}" subject="x [1/1] &quot;movie.mkv&quot; yEnc (1/${PARTS})">` +
-+        `<groups><group>a.b</group></groups><segments>` +
-+        ids.map((id, i) => `<segment bytes="${PART}" number="${i + 1}">${id}</segment>`).join('') +
-+        `</segments></file></nzb>`
-+    );
-+    const nzb = await parseNzb(xml);
-+    nzbs.set('fr.nzb', xml);
-+    received = [];
-+    reports.resetHealthReportsForTests();
-+    const { openUsenetFile } = await import('../usenet/integration/stream-session.js');
-+    const reader = await openUsenetFile({
-+      nzb: `${HUB}/nzb/fr.nzb`,
-+      hash: nzb.hash,
-+      fileIndex: 0,
-+      filename: 'movie.mkv',
++  it('sends nothing for bytes that are not an NZB, or ids that are not canonical', async () => {
++    reports.reportNzbPairing(Buffer.from('not xml'), WD1);
++    reports.reportNzbPairing(nzbXml('one@example', 'tw o@example'), WD1);
++    reports.reportEncryptedNzb({
++      xml: Buffer.from('not xml'),
 +      releaseKey: WD1,
-+    } as any);
-+    const stream = await reader.open(0, reader.size, new AbortController().signal);
-+    await new Promise<void>((resolve) => {
-+      stream.on('data', () => {});
-+      stream.once('error', () => resolve());
-+      stream.once('end', () => resolve());
-+      stream.once('close', () => resolve());
++      passwordSupplied: false,
 +    });
 +    await settle();
-+    delete process.env.USENET_PROVIDERS;
-+    // The stream open also pairs the keys; the verdict is the rest.
-+    const obs = observations().filter((o: any) => o.outcome);
-+    assert.equal(obs.length, 1, JSON.stringify(obs));
-+    assert.equal(obs[0].outcome, 'missing');
++    assert.deepEqual(observations(), []);
 +  });
 +
-+  it('reports a post-open failure once per post, even as evidence grows', async () => {
-+    const { reportPostOpenFailure } = await import('../usenet/integration/stream-session.js');
-+    const post = withPostDates({
-+      hash: 'b'.repeat(39) + 'c',
-+      meta: {},
-+      files: [{ date: now() - 3 * DAY, segments: [{ messageId: 'once-1@x' }] }],
++  it('an encrypted archive with no password is a defect of the post, key or no key', async () => {
++    reports.reportEncryptedNzb({
++      xml: XML,
++      releaseKey: undefined,
++      contentHash: XML_HASH,
++      passwordSupplied: false,
 +    });
-+    const since = Date.now() - 1000;
-+    reports.recordMissingEvidence(post.hash, ['news.a.example']);
-+    reportPostOpenFailure(post as any, WD1, since);
 +    await settle();
-+    reports.recordMissingEvidence(post.hash, ['news.b.example']);
-+    reportPostOpenFailure(post as any, WD1, since);
-+    await settle();
-+    assert.deepEqual(
-+      observations().map((o: any) => o.hosts),
-+      [['news.a.example']]
-+    );
-+  });
-+
-+  it('a post-open report that fails or only pairs leaves the post open', async () => {
-+    const { reportPostOpenFailure } = await import('../usenet/integration/stream-session.js');
-+    const post = withPostDates({
-+      hash: 'b'.repeat(39) + 'd',
-+      meta: {},
-+      files: [{ date: now() - 3 * DAY, segments: [{ messageId: 'open-1@x' }] }],
-+    });
-+    const since = Date.now() - 1000;
-+    // No evidence yet: pairing only.
-+    await reportPostOpenFailure(post as any, WD1, since);
-+    reports.recordMissingEvidence(post.hash, ['news.a.example']);
-+    // The endpoint is down.
-+    status = 503;
-+    await reportPostOpenFailure(post as any, WD1, since);
-+    status = 200;
-+    await reportPostOpenFailure(post as any, WD1, since);
-+    reports.recordMissingEvidence(post.hash, ['news.b.example']);
-+    await reportPostOpenFailure(post as any, WD1, since);
-+    await settle();
-+    assert.deepEqual(
-+      received.map((r) => [r.body.observations[0].outcome ?? 'pair', r.body.observations[0].hosts]),
-+      [
-+        ['pair', undefined],
-+        ['missing', ['news.a.example']],
-+        ['missing', ['news.a.example']],
-+      ]
-+    );
-+  });
-+
-+  /** A 7-part Matroska post; `body` overrides what the articles carry. */
-+  function sevenPartPost(prefix: string, body?: Buffer, PARTS = 7, PART = 200) {
-+    const file =
-+      body ?? Buffer.concat([TINY_MKV, Buffer.alloc(PART * PARTS - TINY_MKV.length)]);
-+    const ids = Array.from({ length: PARTS }, (_, i) => `${prefix}-${i + 1}-${RUN}@x`);
-+    ids.forEach((id, i) =>
-+      articles.set(id, yencPart(file.subarray(i * PART, (i + 1) * PART), i + 1, PARTS, i * PART, file.length))
-+    );
-+    const xml = Buffer.from(
-+      `<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">` +
-+        `<file poster="p" date="${now() - 10 * DAY}" subject="x [1/1] &quot;movie.mkv&quot; yEnc (1/${PARTS})">` +
-+        `<groups><group>a.b</group></groups><segments>` +
-+        ids.map((id, i) => `<segment bytes="${PART}" number="${i + 1}">${id}</segment>`).join('') +
-+        `</segments></file></nzb>`
-+    );
-+    nzbs.set(`${prefix}.nzb`, xml);
-+    return { xml, url: `${HUB}/nzb/${prefix}.nzb` };
-+  }
-+
-+  async function serve(...flags: Array<'statAbsent' | 'liar' | 'ok'>) {
-+    const providers = [];
-+    for (const [i, flag] of flags.entries()) {
-+      const server = nntpServer(new Set(), new Map(), flag === 'statAbsent', flag === 'liar');
-+      servers.push(server);
-+      await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-+      providers.push({
-+        id: `p${i}`,
-+        host: i === 0 ? '127.0.0.1' : 'localhost',
-+        port: (server.address() as AddressInfo).port,
-+        tls: false,
-+        maxConnections: 2,
-+        priority: i,
-+      });
-+    }
-+    return providers;
-+  }
-+
-+  async function play(url: string, nzb: { hash: string }, incoming: string, providers: object[]) {
-+    const { resolveFileList } = await import('../usenet/integration/library.js');
-+    return resolveFileList(
-+      { type: 'usenet', nzb: url, hash: incoming, releaseKey: WD1 } as any,
-+      incoming,
-+      providers as any,
-+      {},
-+      undefined
-+    ).then(
-+      (r: { status?: string }) => r.status ?? 'available',
-+      (e: Error) => `failed: ${e.message}`
-+    );
-+  }
-+
-+  const pairing = (nzb: { hash: string }) => [{ keys: [`nh1:${nzb.hash}`, WD1].sort() }];
-+
-+  it('pairs on the cached-entry exit', async () => {
-+    const providers = await serve('ok');
-+    await setEnv({ ...ON, USENET_PROVIDERS: JSON.stringify(providers) });
-+    const { xml, url } = sevenPartPost('ce');
-+    const nzb = await parseNzb(xml);
-+    assert.equal(await play(url, nzb, nzb.hash, providers), 'available');
-+    await settle();
++    assert.deepEqual(withoutAt(observations()), [
++      { keys: [XML_NH1], outcome: 'defect', reason: 'encrypted' },
++    ]);
 +    received = [];
 +    reports.resetHealthReportsForTests();
-+    // Another search result for the same post: answered from the library.
-+    assert.equal(await play(url, nzb, '1'.repeat(40), providers), 'available');
-+    await settle();
-+    delete process.env.USENET_PROVIDERS;
-+    assert.deepEqual(observations(), pairing(nzb));
-+  });
-+
-+  it('pairs on the blocklisted-post exit', async () => {
-+    const providers = await serve('ok');
-+    await setEnv({ ...ON, USENET_PROVIDERS: JSON.stringify(providers) });
-+    const { xml, url } = sevenPartPost('bl');
-+    const nzb = await parseNzb(xml);
-+    const { ReleaseBlocklistRepository } = await import('../db/repositories/release-blocklist.js');
-+    await ReleaseBlocklistRepository.markVerdict(`nh1:${nzb.hash}`, 'dead', []);
-+    received = [];
-+    reports.resetHealthReportsForTests();
-+    const outcome = await play(url, nzb, '2'.repeat(40), providers);
-+    await settle();
-+    delete process.env.USENET_PROVIDERS;
-+    assert.match(outcome, /blocklisted/);
-+    assert.deepEqual(observations(), pairing(nzb));
-+  });
-+
-+  it('pairs on the content-mismatch exit', async () => {
-+    const providers = await serve('ok');
-+    await setEnv({
-+      ...ON,
-+      USENET_VERIFY_CONTENT: 'true',
-+      USENET_PROVIDERS: JSON.stringify(providers),
-+    });
-+    // Not Matroska at all, though the post calls itself movie.mkv.
-+    const { xml, url } = sevenPartPost('cm', Buffer.alloc(1400, 0x41));
-+    const nzb = await parseNzb(xml);
-+    received = [];
-+    reports.resetHealthReportsForTests();
-+    const outcome = await play(url, nzb, nzb.hash, providers);
-+    await settle();
-+    const { UsenetLibraryRepository } = await import('../db/repositories/usenet-library.js');
-+    const row = await UsenetLibraryRepository.get(nzb.hash);
-+    assert.match(outcome, /^failed/);
-+    assert.equal(row?.errorCode, 'content_mismatch');
-+    assert.deepEqual(observations(), pairing(nzb));
-+
-+    delete process.env.USENET_PROVIDERS;
-+    delete process.env.USENET_VERIFY_CONTENT;
-+  });
-+
-+  it('a cached library play pairs, through the Usenet service and at stream open', async () => {
-+    const providers = await serve('ok');
-+    await setEnv({ ...ON, USENET_PROVIDERS: JSON.stringify(providers) });
-+    const { xml, url } = sevenPartPost('cp');
-+    const nzb = await parseNzb(xml);
-+    // First play imports the post; it is now an available library entry.
-+    assert.equal(await play(url, nzb, nzb.hash, providers), 'available');
-+    await settle();
-+
-+    received = [];
-+    reports.resetHealthReportsForTests();
-+    const { NativeUsenetService } = await import('../debrid/aiostreams.js');
-+    const service = new NativeUsenetService({
-+      token: Buffer.from(JSON.stringify({ aiostreamsAuth: 'tester:test-pass' })).toString('base64url'),
-+    } as any);
-+    const minted = await service.resolve(
-+      { type: 'usenet', nzb: url, hash: nzb.hash, releaseKey: WD1, filename: 'movie.mkv' } as any,
-+      'movie.mkv'
-+    );
-+    assert.match(String(minted), /\/api\/v1\/usenet\/stream\//);
-+    await settle();
-+    assert.deepEqual(observations(), pairing(nzb), 'resolve pairs a cached entry');
-+
-+    received = [];
-+    reports.resetHealthReportsForTests();
-+    const { openUsenetStream } = await import('../usenet/integration/stream-session.js');
-+    const opened = await openUsenetStream({
-+      nzb: url,
-+      hash: nzb.hash,
-+      fileIndex: 0,
-+      filename: 'movie.mkv',
++    reports.reportEncryptedNzb({
++      xml: XML,
 +      releaseKey: WD1,
++      contentHash: 'f'.repeat(40),
++      passwordSupplied: false,
++    });
++    reports.reportEncryptedNzb({ xml: XML, releaseKey: WD1, passwordSupplied: true });
++    await settle();
++    assert.deepEqual(observations(), [{ keys: [XML_NH1, WD1].sort() }]);
++  });
++});
++
++describe('through the StremThru store hand-off', () => {
++  it('pairs the search key with the NZB the store is handed', async () => {
++    nzbs.set('a.nzb', XML);
++    const service = new StremThruService({
++      serviceName: 'stremthru' as any,
++      // The upload itself fails: nothing listens on port 1.
++      stremthru: { baseUrl: 'http://localhost:1', store: 'x', token: 'x' },
++      capabilities: { torrents: false, usenet: true },
 +    } as any);
-+    opened.stream.destroy();
++    await assert.rejects(service.addNzb(`${HUB}/nzb/a.nzb`, 'name', WD1));
 +    await settle();
-+    delete process.env.USENET_PROVIDERS;
-+    assert.deepEqual(observations(), pairing(nzb), 'a stream open pairs too');
-+  });
-+
-+  it('a cached library play after a restart counts its warm read for the relay', async () => {
-+    const providers = await serve('ok');
-+    await setEnv({ ...ON, USENET_PROVIDERS: JSON.stringify(providers) });
-+    const id = `wr-movie-${RUN}@x`;
-+    articles.set(id, yencPart(TINY_MKV, 1, 1, 0, TINY_MKV.length));
-+    const xml = Buffer.from(
-+      `<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">` +
-+        `<file poster="p" date="${now() - 10 * DAY}" subject="x [1/1] &quot;movie.mkv&quot; yEnc (1/1)">` +
-+        `<groups><group>a.b</group></groups><segments>` +
-+        `<segment bytes="${TINY_MKV.length}" number="1">${id}</segment></segments></file></nzb>`
-+    );
-+    const nzb = await parseNzb(xml);
-+    nzbs.set('wr.nzb', xml);
-+    const url = `${HUB}/nzb/wr.nzb`;
-+    // Imported earlier, with the relay off.
-+    assert.equal(await play(url, nzb, nzb.hash, providers), 'available');
-+    await settle();
-+
-+    // A restart: no warm engine, no tracked posts. The relay is on now.
-+    const { usenetEngineRegistry } = await import('../usenet/integration/engine.js');
-+    usenetEngineRegistry.invalidate();
-+    relayMod.resetRetentionRelayForTests();
-+    await setEnv({
-+      ...ON,
-+      RETENTION_RELAY_URL: `${HUB}/relay`,
-+      RETENTION_RELAY_HOSTS: '127.0.0.1',
-+      USENET_PROVIDERS: JSON.stringify(providers),
-+    });
++    assert.deepEqual(observations(), [{ keys: [XML_NH1, WD1].sort() }]);
++    // Without a search-time key there is nothing to pair.
 +    received = [];
 +    reports.resetHealthReportsForTests();
-+    const { NativeUsenetService } = await import('../debrid/aiostreams.js');
-+    const service = new NativeUsenetService({
-+      token: Buffer.from(JSON.stringify({ aiostreamsAuth: 'tester:test-pass' })).toString('base64url'),
-+    } as any);
-+    await service.resolve(
-+      { type: 'usenet', nzb: url, hash: nzb.hash, releaseKey: WD1, filename: 'movie.mkv' } as any,
-+      'movie.mkv'
-+    );
-+    const until = Date.now() + 15000;
-+    const keeps = () =>
-+      received.filter((r) => r.path === '/relay/signal' && !r.body.repair);
-+    while (keeps().length === 0 && Date.now() < until) {
-+      await new Promise((r) => setTimeout(r, 100));
-+    }
++    await assert.rejects(service.addNzb(`${HUB}/nzb/a.nzb`, 'name'));
 +    await settle();
-+    delete process.env.USENET_PROVIDERS;
-+    assert.deepEqual(
-+      keeps().map((r) => [r.body.host, r.body.msgids]),
-+      [['127.0.0.1', [id]]]
-+    );
++    assert.deepEqual(observations(), []);
 +  });
-+
-+  it('articles read only while inspecting count toward a keep signal', async () => {
-+    const providers = await serve('ok');
-+    await setEnv({
-+      ...ON,
-+      RETENTION_RELAY_URL: `${HUB}/relay`,
-+      RETENTION_RELAY_HOSTS: '127.0.0.1',
-+      USENET_PROVIDERS: JSON.stringify(providers),
-+    });
-+    const movie = `ks-movie-${RUN}@x`;
-+    const sidecar = `ks-nfo-${RUN}@x`;
-+    articles.set(movie, yencPart(TINY_MKV, 1, 1, 0, TINY_MKV.length));
-+    const nfo = Buffer.from('a small text sidecar\n'.repeat(10));
-+    articles.set(sidecar, yencPart(nfo, 1, 1, 0, nfo.length));
-+    const xml = Buffer.from(
-+      `<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">` +
-+        `<file poster="p" date="${now() - 10 * DAY}" subject="x [1/2] &quot;movie.mkv&quot; yEnc (1/1)">` +
-+        `<groups><group>a.b</group></groups><segments>` +
-+        `<segment bytes="${TINY_MKV.length}" number="1">${movie}</segment></segments></file>` +
-+        `<file poster="p" date="${now() - 10 * DAY}" subject="x [2/2] &quot;movie.nfo&quot; yEnc (1/1)">` +
-+        `<groups><group>a.b</group></groups><segments>` +
-+        `<segment bytes="${nfo.length}" number="1">${sidecar}</segment></segments></file>` +
-+        `</nzb>`
-+    );
-+    const nzb = await parseNzb(xml);
-+    nzbs.set('ks.nzb', xml);
-+    received = [];
-+    reports.resetHealthReportsForTests();
-+    await play(`${HUB}/nzb/ks.nzb`, nzb, nzb.hash, providers);
-+    const until = Date.now() + 15000;
-+    const keeps = () =>
-+      received.filter((r) => r.path === '/relay/signal' && !r.body.repair);
-+    while (keeps().length === 0 && Date.now() < until) {
-+      await new Promise((r) => setTimeout(r, 100));
-+    }
-+    await settle();
-+    delete process.env.USENET_PROVIDERS;
-+    assert.deepEqual(
-+      keeps().map((r) => [r.body.host, r.body.key, r.body.msgids]),
-+      [['127.0.0.1', `nh1:${nzb.hash}`, [movie, sidecar].sort()]]
-+    );
-+  });
-+
-+  it('articles read by the census\'s calibration probe count toward a keep signal', async () => {
-+    // p0 answers STAT 430 but serves BODY, so imports read from it; p1 (listed)
-+    // is honest, so the census leans on its STATs alone and calibrates it with
-+    // a BODY probe of each of the post's three articles.
-+    const providers = await serve('statAbsent', 'ok');
-+    await setEnv({
-+      ...ON,
-+      RETENTION_RELAY_URL: `${HUB}/relay`,
-+      RETENTION_RELAY_HOSTS: 'localhost',
-+      USENET_PROVIDERS: JSON.stringify(providers),
-+    });
-+    const { xml, url } = sevenPartPost('kp', undefined, 3, 420);
-+    const nzb = await parseNzb(xml);
-+    received = [];
-+    reports.resetHealthReportsForTests();
-+    await play(url, nzb, nzb.hash, providers);
-+    const until = Date.now() + 20000;
-+    const keeps = () =>
-+      received.filter((r) => r.path === '/relay/signal' && !r.body.repair);
-+    while (keeps().length === 0 && Date.now() < until) {
-+      await new Promise((r) => setTimeout(r, 100));
-+    }
-+    await settle();
-+    delete process.env.USENET_PROVIDERS;
-+    assert.deepEqual(
-+      keeps().map((r) => [r.body.host, r.body.key]),
-+      [['localhost', `nh1:${nzb.hash}`]]
-+    );
-+  });
-+
-+  it('a lying provider found out by census calibration is asked to repair', async () => {
-+    // p0 answers STAT 430 but serves BODY; p1 (listed) answers STAT 223 but
-+    // BODY 430, which only the census's calibration probe discovers.
-+    const providers = await serve('statAbsent', 'liar');
-+    await setEnv({
-+      ...ON,
-+      RETENTION_RELAY_URL: `${HUB}/relay`,
-+      RETENTION_RELAY_HOSTS: 'localhost',
-+      USENET_PROVIDERS: JSON.stringify(providers),
-+    });
-+    const { xml, url } = sevenPartPost('lc');
-+    const nzb = await parseNzb(xml);
-+    received = [];
-+    reports.resetHealthReportsForTests();
-+    await play(url, nzb, nzb.hash, providers);
-+    const until = Date.now() + 20000;
-+    const repairs = () =>
-+      received.filter((r) => r.path === '/relay/signal' && r.body.repair);
-+    while (repairs().length === 0 && Date.now() < until) {
-+      await new Promise((r) => setTimeout(r, 100));
-+    }
-+    await settle();
-+    delete process.env.USENET_PROVIDERS;
-+    assert.deepEqual(
-+      repairs().map((r) => [r.body.host, r.body.key]),
-+      [['localhost', `nh1:${nzb.hash}`]]
-+    );
-+  });
-+
-+  async function censusImport(prefix: string, extraEnv: Record<string, string> = {}) {
-+    const PART = 200;
-+    const PARTS = 7;
-+    const file = Buffer.concat([TINY_MKV, Buffer.alloc(PART * PARTS - TINY_MKV.length)]);
-+    const ids = Array.from({ length: PARTS }, (_, i) => `${prefix}-${i + 1}@x`);
-+    ids.forEach((id, i) =>
-+      articles.set(id, yencPart(file.subarray(i * PART, (i + 1) * PART), i + 1, PARTS, i * PART, file.length))
-+    );
-+    // BODY serves every article; STAT answers 430 for all of them.
-+    const server = nntpServer(new Set(), new Map(), true);
-+    servers.push(server);
-+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-+    const port = (server.address() as AddressInfo).port;
-+    await setEnv({
-+      ...ON,
-+      ...extraEnv,
-+      USENET_PROVIDERS: JSON.stringify([
-+        { id: 'only', host: 'localhost', port, tls: false, maxConnections: 2, priority: 0 },
-+      ]),
-+    });
-+    const xml = Buffer.from(
-+      `<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">` +
-+        `<file poster="p" date="${now() - 10 * DAY}" subject="x [1/1] &quot;movie.mkv&quot; yEnc (1/${PARTS})">` +
-+        `<groups><group>a.b</group></groups><segments>` +
-+        ids.map((id, i) => `<segment bytes="${PART}" number="${i + 1}">${id}</segment>`).join('') +
-+        `</segments></file></nzb>`
-+    );
-+    const nzb = await parseNzb(xml);
-+    nzbs.set(`${prefix}.nzb`, xml);
-+    received = [];
-+    reports.resetHealthReportsForTests();
-+    const { resolveFileList } = await import('../usenet/integration/library.js');
-+    const outcome = await resolveFileList(
-+      { type: 'usenet', nzb: `${HUB}/nzb/${prefix}.nzb`, hash: nzb.hash, releaseKey: WD1 } as any,
-+      nzb.hash,
-+      JSON.parse(process.env.USENET_PROVIDERS!),
-+      {},
-+      undefined
-+    ).then(
-+      () => 'available',
-+      (e: Error) => `failed: ${e.message}`
-+    );
-+    // The import serves the post (BODY works); the census audits it after.
-+    const { UsenetLibraryRepository } = await import(
-+      '../db/repositories/usenet-library.js'
-+    );
-+    const until = Date.now() + 20000;
-+    let status = (await UsenetLibraryRepository.get(nzb.hash))?.status;
-+    while (status !== 'failed' && Date.now() < until) {
-+      await new Promise((r) => setTimeout(r, 100));
-+      status = (await UsenetLibraryRepository.get(nzb.hash))?.status;
-+    }
-+    await settle();
-+    delete process.env.USENET_PROVIDERS;
-+    return { outcome, nzb, status };
-+  }
-+
-+  it('the census\'s live STAT 430s from every provider make a missing verdict', async () => {
-+    const { outcome, nzb, status } = await censusImport('cs');
-+    assert.equal(outcome, 'available', 'every BODY probe succeeded');
-+    assert.equal(status, 'failed', 'the census failed it');
-+    const keys = [`nh1:${nzb.hash}`, WD1].sort();
-+    const obs = observations();
-+    // The import's pairing, then the census's verdict.
-+    assert.equal(obs.length, 2, JSON.stringify(obs));
-+    assert.deepEqual(obs[0], { keys });
-+    assert.deepEqual(obs[1].keys, keys);
-+    assert.equal(obs[1].outcome, 'missing');
-+    assert.deepEqual(obs[1].hosts, ['localhost']);
-+  });
-+
-+  it('and a listed provider\'s STAT 430 asks the relay for a repair', async () => {
-+    const { nzb } = await censusImport('cr', {
-+      RETENTION_RELAY_URL: `${HUB}/relay`,
-+      RETENTION_RELAY_HOSTS: 'localhost',
-+    });
-+    const relay = received.filter((r) => r.path.startsWith('/relay/'));
-+    assert.deepEqual(
-+      relay.map((r) => [r.path, r.body.host, r.body.repair]),
-+      [
-+        ['/relay/check', 'localhost', true],
-+        ['/relay/signal', 'localhost', true],
-+      ]
-+    );
-+    assert.equal(relay[1].body.key, `nh1:${nzb.hash}`);
-+  });
-+
-+  for (const [name, ids, expectPairing] of [
-+    ['canonical ids: pairing only', ['sc-1@x', 'sc-2@x'], true],
-+    ['a non-canonical id: nothing', ['sn-1@x', 'snü@x'], false],
-+  ] as const) {
-+    it(`a play that hits an earlier failed import: ${name}`, async () => {
-+      const server = nntpServer(new Set());
-+      servers.push(server);
-+      await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-+      const port = (server.address() as AddressInfo).port;
-+      const providers = [
-+        { id: 'only', host: 'localhost', port, tls: false, maxConnections: 2, priority: 0 },
-+      ];
-+      await setEnv({ ...ON, USENET_PROVIDERS: JSON.stringify(providers) });
-+      const { addUsenetNzb, resolveFileList } = await import(
-+        '../usenet/integration/library.js'
-+      );
-+      const { UsenetLibraryRepository } = await import(
-+        '../db/repositories/usenet-library.js'
-+      );
-+      const xml = nzbXml(now() - 10 * DAY, [...ids]);
-+      const entry = await addUsenetNzb({ xml, name: `m-${ids[0]}` });
-+      const until = Date.now() + 15000;
-+      while (
-+        (await UsenetLibraryRepository.get(entry.nzbHash))?.status !== 'failed' &&
-+        Date.now() < until
-+      ) {
-+        await new Promise((r) => setTimeout(r, 100));
-+      }
-+      await settle();
-+      received = [];
-+      reports.resetHealthReportsForTests();
-+
-+      nzbs.set(`${ids[0]}.nzb`, xml);
-+      // A search-time hash, different per case (parsed NZBs are cached by it).
-+      const incoming = (expectPairing ? '7' : '8').repeat(40);
-+      const err = await resolveFileList(
-+        {
-+          type: 'usenet',
-+          nzb: `${HUB}/nzb/${ids[0]}.nzb`,
-+          hash: incoming,
-+          releaseKey: WD1,
-+        } as any,
-+        incoming,
-+        providers as any,
-+        {},
-+        undefined
-+      ).catch((e: unknown) => e);
-+      assert.match(String((err as Error)?.message), /previously failed/);
-+      await settle();
-+      assert.deepEqual(
-+        observations(),
-+        expectPairing ? [{ keys: [`nh1:${entry.nzbHash}`, WD1] }] : []
-+      );
-+      delete process.env.USENET_PROVIDERS;
-+    });
-+  }
 +});
 diff --git a/packages/core/src/release-blocklist/health-reports.ts b/packages/core/src/release-blocklist/health-reports.ts
 new file mode 100644
-index 0000000..2e4b181
+index 000000000..4cf508b87
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/health-reports.ts
-@@ -0,0 +1,328 @@
+@@ -0,0 +1,283 @@
 +import { config } from '../config/index.js';
-+import { exactUrlDispatcher } from '../utils/private-addresses.js';
++import { exactUrlDispatcher } from '../utils/http/private-addresses.js';
 +import { createLogger } from '../logging/logger.js';
 +import { nzbContentKey, releaseKeyKind } from './keys.js';
++import { readNzbPost, type NzbPost } from './nzb-post.js';
 +
 +const logger = createLogger('release-health');
 +
 +/**
-+ * Reports what the built-in Usenet engine proved about a release to the
-+ * endpoint in `releaseBlocklist.healthReportUrl`. Release keys and provider
-+ * hostnames only: never a title, URL or NZB.
++ * Reports what this process learned first-hand about a Usenet release to the
++ * endpoint in `releaseBlocklist.healthReportUrl`. Release keys only: never a
++ * title, URL, NZB or provider.
 + *
 + * A false verdict hides a release from everyone who reads the shared list, so
-+ * a verdict is sent only with first-hand evidence from this job:
-+ * - `missing`: the providers that answered 430 for an article, live, with no
-+ *   provider merely unreachable, on a post at least two days old;
-+ * - `defect` (`encrypted`): an encrypted archive and no password supplied.
-+ * Everything else, including a release that played (the engine never fetches
-+ * every article, so it cannot prove a whole post), is sent as a pairing of
-+ * the keys it knows, with no outcome.
++ * the only verdict sent is `defect` (`encrypted`): an encrypted archive with
++ * no password supplied. Everything else is sent as a pairing of the keys that
++ * name one post, with no outcome: a search-time key and the content key of
++ * the NZB it resolved to.
++ *
++ * Nothing here judges availability. The Usenet engine program reports a
++ * release's damage as a whole, not which provider answered what for which
++ * article, so there is no first-hand evidence to name providers with.
 + */
 +
 +const POST_TIMEOUT_MS = 10_000;
 +const MAX_IN_FLIGHT = 32;
 +const SENT_MEMORY = 10_000;
-+/** A post with missing articles younger than this may still be propagating. */
-+export const MIN_POST_AGE_SECONDS = 48 * 3600;
-+
-+type Outcome = 'missing' | 'defect';
++type Outcome = 'defect';
 +
 +export interface HealthObservation {
 +  keys: string[];
 +  outcome?: Outcome;
-+  hosts?: string[];
 +  reason?: string;
 +  at?: number;
 +}
@@ -1913,21 +497,16 @@ index 0000000..2e4b181
 +  if (!url) return false;
 +  const keys = usenetKeys(obs.keys);
 +  if (obs.outcome ? keys.length === 0 : keys.length < 2) return false;
-+  const hosts = [
-+    ...new Set((obs.hosts ?? []).map((h) => h.trim().toLowerCase())),
-+  ]
-+    .filter(Boolean)
-+    .sort();
-+  if (obs.outcome === 'missing' && hosts.length === 0) return false;
-+  const id = `${obs.outcome ?? 'pair'}|${keys.join(',')}|${hosts.join(',')}`;
++  // Per endpoint: one that the setting now points to has received none of
++  // what an earlier one accepted.
++  const id = `${url}|${obs.outcome ?? 'pair'}|${keys.join(',')}|`;
 +  // A verdict carries the pairing too: it also marks the bare pairing of the
 +  // same keys (`pairId`) as sent, so that pairing is not sent again.
-+  const pairId = `pair|${keys.join(',')}|`;
++  const pairId = `${url}|pair|${keys.join(',')}|`;
 +  if (sent.has(id) || pending.has(id)) return false;
 +  if (inFlight >= MAX_IN_FLIGHT) return false;
 +  const observation: Record<string, unknown> = { keys };
 +  if (obs.outcome) observation.outcome = obs.outcome;
-+  if (obs.outcome === 'missing') observation.hosts = hosts;
 +  if (obs.reason) observation.reason = obs.reason;
 +  if (obs.at) observation.at = obs.at;
 +  const ids = obs.outcome && keys.length > 1 ? [id, pairId] : [id];
@@ -1941,68 +520,6 @@ index 0000000..2e4b181
 +    inFlight--;
 +    for (const each of ids) pending.delete(each);
 +  }
-+}
-+
-+const EVIDENCE_POSTS = 256;
-+const EVIDENCE_HOSTS_PER_POST = 64;
-+/** Per post: each provider host that answered 430 live, and when it last did. */
-+const missingEvidence = new Map<string, Map<string, number>>();
-+
-+/**
-+ * The engine's live evidence: every provider tried for an article of post
-+ * `nzbHash` answered 430 (none was merely unreachable). Recorded by the
-+ * segment fetcher only; a replayed cached miss never gets here.
-+ */
-+export function recordMissingEvidence(
-+  nzbHash: string | undefined,
-+  hosts: readonly string[]
-+): void {
-+  if (!nzbHash || hosts.length === 0 || !healthReportsEnabled()) return;
-+  // Only the verdicts read this: the retention relay keeps its own per-host
-+  // record of misses (see retention-relay.ts).
-+  let byHost = missingEvidence.get(nzbHash);
-+  if (!byHost) {
-+    if (missingEvidence.size >= EVIDENCE_POSTS) {
-+      const oldest = missingEvidence.keys().next().value;
-+      if (oldest !== undefined) missingEvidence.delete(oldest);
-+    }
-+    byHost = new Map();
-+    missingEvidence.set(nzbHash, byHost);
-+  }
-+  const at = Date.now();
-+  for (const raw of hosts) {
-+    const host = raw.toLowerCase();
-+    // Latest observation per host; bounded by the number of hosts, so a
-+    // fresh 430 always lands even after many earlier ones.
-+    if (!byHost.has(host) && byHost.size >= EVIDENCE_HOSTS_PER_POST) continue;
-+    byHost.delete(host);
-+    byHost.set(host, at);
-+  }
-+}
-+
-+/** Hosts with live 430 evidence for this post since `sinceMs` (epoch ms). */
-+export function missingEvidenceSince(
-+  nzbHash: string,
-+  sinceMs: number
-+): string[] {
-+  const byHost = missingEvidence.get(nzbHash);
-+  if (!byHost) return [];
-+  return [...byHost].filter(([, at]) => at >= sinceMs).map(([host]) => host);
-+}
-+
-+/**
-+ * When the post's newest `<file>` was posted (epoch seconds), so "at least
-+ * two days old" holds for the whole post. Undefined when any file had no date
-+ * or the dates were not recorded: the age is then unknown.
-+ */
-+export function postAgeFloor(post: {
-+  postDates?: { newest?: number; undated: boolean };
-+}): number | undefined {
-+  const d = post.postDates;
-+  if (!d || d.undated || d.newest === undefined || d.newest <= 0) {
-+    return undefined;
-+  }
-+  return d.newest;
 +}
 +
 +function nowSeconds(): number {
@@ -2038,40 +555,6 @@ index 0000000..2e4b181
 +}
 +
 +/**
-+ * Articles of this post were answered missing (430) by `missingOn`, live, in
-+ * this job. Sent only when every file of the post is dated and the newest is
-+ * at least two days old, and its message-ids are canonical; otherwise only
-+ * the keys are paired. Resolves true only when this call sent a `missing`
-+ * verdict and it was accepted (2xx). Never rejects.
-+ */
-+export function reportMissing(input: {
-+  keys: Array<string | null | undefined>;
-+  missingOn: readonly string[] | undefined;
-+  post: {
-+    files: ReadonlyArray<{ segments: ReadonlyArray<{ messageId: string }> }>;
-+    postDates?: { newest?: number; undated: boolean };
-+  };
-+}): Promise<boolean> {
-+  if (!healthReportsEnabled()) return Promise.resolve(false);
-+  const keys = input.keys.filter((k): k is string => !!k);
-+  const files = input.post.files;
-+  const newest = postAgeFloor(input.post);
-+  const old =
-+    newest !== undefined && nowSeconds() - newest >= MIN_POST_AGE_SECONDS;
-+  if (canonicalMessageIds(files) === null) return Promise.resolve(false);
-+  if (!input.missingOn?.length || !old) {
-+    void sendObservation({ keys });
-+    return Promise.resolve(false);
-+  }
-+  return sendObservation({
-+    keys,
-+    outcome: 'missing',
-+    hosts: [...input.missingOn],
-+    at: nowSeconds(),
-+  });
-+}
-+
-+/**
 + * The post's archive is encrypted and no password was supplied with it: a
 + * defect of the release, wherever it is fetched.
 + */
@@ -2095,327 +578,699 @@ index 0000000..2e4b181
 +  });
 +}
 +
++/**
++ * The post in `xml`, when it can be named: it parses here and, where the
++ * engine identified it (`contentHash`), under the same hash. Otherwise
++ * undefined, and nothing is reported about it.
++ */
++function namedPost(
++  xml: string | Buffer,
++  contentHash: string | undefined
++): NzbPost | undefined {
++  let post: NzbPost;
++  try {
++    post = readNzbPost(xml);
++  } catch {
++    return undefined;
++  }
++  if (contentHash !== undefined && post.hash !== contentHash) {
++    logger.debug('release health: post hash differs from the engine’s; skipped');
++    return undefined;
++  }
++  return post;
++}
++
++/**
++ * Pair a search-time release key with the content key of the NZB it resolved
++ * to. Sends nothing when reports are off, the key is not a usenet one, the
++ * NZB does not parse (or not to `contentHash`, when given), or any of its
++ * message-ids is not canonical.
++ */
++export function reportNzbPairing(
++  xml: string | Buffer,
++  releaseKey: string | null | undefined,
++  contentHash?: string
++): void {
++  if (!releaseKey || !healthReportsEnabled()) return;
++  if (releaseKeyKind(releaseKey) !== 'usenet') return;
++  const post = namedPost(xml, contentHash);
++  if (post) reportPostPairing(releaseKey, post);
++}
++
++/**
++ * {@link reportEncrypted} for the NZB in hand. Unlike a pairing it needs no
++ * search-time key: the content key alone names the defect.
++ */
++export function reportEncryptedNzb(input: {
++  xml: string | Buffer;
++  releaseKey: string | null | undefined;
++  contentHash?: string;
++  passwordSupplied: boolean;
++}): void {
++  if (!healthReportsEnabled()) return;
++  const post = namedPost(input.xml, input.contentHash);
++  if (!post) return;
++  reportEncrypted({
++    keys: [input.releaseKey, nzbContentKey(post.hash)],
++    passwordSupplied: input.passwordSupplied,
++    files: post.files,
++  });
++}
++
 +/** Test hook: forget what was sent. */
 +export function resetHealthReportsForTests(): void {
 +  sent.clear();
 +  pending.clear();
-+  missingEvidence.clear();
 +  inFlight = 0;
 +}
-diff --git a/packages/core/src/release-blocklist/retention-relay.ts b/packages/core/src/release-blocklist/retention-relay.ts
+diff --git a/packages/core/src/release-blocklist/nzb-post.ts b/packages/core/src/release-blocklist/nzb-post.ts
 new file mode 100644
-index 0000000..4d05f3d
+index 000000000..1f4434a1e
 --- /dev/null
-+++ b/packages/core/src/release-blocklist/retention-relay.ts
-@@ -0,0 +1,303 @@
-+import { config } from '../config/index.js';
-+import { createLogger } from '../logging/logger.js';
-+import {
-+  canonicalMessageIds,
-+  postAgeFloor,
-+  postJson,
-+} from './health-reports.js';
-+import { nzbContentKey } from './keys.js';
-+
-+const logger = createLogger('retention-relay');
++++ b/packages/core/src/release-blocklist/nzb-post.ts
+@@ -0,0 +1,54 @@
++import { createHash } from 'node:crypto';
++import { scanNzb } from './nzb-scan.js';
 +
 +/**
-+ * Offers a post's message-ids to the retention relay in
-+ * `releaseBlocklist.retentionRelayUrl`, for providers listed in
-+ * `retentionRelayHosts` only:
-+ * - a keep signal once the built-in engine has read EVERY article of the
-+ *   post from that provider (the relay needs all of a post's ids, and only
-+ *   ids actually read from the provider are offered for it);
-+ * - a repair request when that provider itself answered one of its articles
-+ *   as missing (430), live, on a post at least two days old. This is per
-+ *   provider: it holds even when another provider then supplied the article,
-+ *   unlike the all-provider rule a shared `missing` verdict needs.
-+ * The relay is asked first (`/check`); ids go out (`/signal`) only for a key
-+ * it says it wants. Ids only: never a title, URL or NZB.
++ * What a release health report needs of an NZB: its content hash and its
++ * message-ids. Read here, in this process, so a post can be named without
++ * the Usenet engine program (a StremThru store hand-off never starts it).
 + */
-+
-+const MAX_TRACKED_POSTS = 32;
-+const MAX_IDS_PER_POST = 250_000;
-+/** Message-ids held across every tracked post; the oldest posts go first. */
-+let maxTotalIds = 500_000;
-+/** A post nothing has read or missed for this long is dropped. */
-+let idleMs = 6 * 3600_000;
-+/** Finished posts (kept on every listed host) get no keep signal again for this long. */
-+const FINISHED_TTL_MS = 6 * 3600_000;
-+const FINISHED_MAX = 4096;
-+const MIN_POST_AGE_SECONDS = 48 * 3600;
-+
-+interface TrackedPost {
-+  key: string;
-+  ids: string[];
-+  idSet: Set<string>;
-+  /** Per relayed host, the ids read from it so far. */
-+  readBy: Map<string, Set<string>>;
-+  /** Hosts whose keep signal the relay answered (2xx). */
-+  done: Set<string>;
-+  /** Newest `<file>` date, epoch seconds; undefined when any had none. */
-+  postedAt: number | undefined;
-+  /** Hosts whose repair request the relay answered (2xx). */
-+  repaired: Set<string>;
-+  /** `keep:<host>` / `repair:<host>` requests on the wire right now. */
-+  inFlight: Set<string>;
-+  /** Last time the post was tracked, read or missed (epoch ms). */
-+  lastActivity: number;
-+}
-+
-+type PostFiles = ReadonlyArray<{
-+  date?: number;
-+  segments: ReadonlyArray<{ messageId: string }>;
-+}>;
-+
-+/** Keyed by the engine's NZB hash (the post's content hash). */
-+const tracked = new Map<string, TrackedPost>();
-+/** Total message-ids held by `tracked`. */
-+let trackedIds = 0;
-+/** Posts already offered to every listed host, and when. */
-+const finished = new Map<string, number>();
-+
-+function drop(nzbHash: string): void {
-+  const post = tracked.get(nzbHash);
-+  if (!post) return;
-+  tracked.delete(nzbHash);
-+  trackedIds -= post.ids.length;
-+}
-+
-+/** Drop posts idle past `idleMs`, and stale finished marks. */
-+function sweep(now: number): void {
-+  for (const [hash, post] of tracked) {
-+    if (now - post.lastActivity > idleMs) drop(hash);
-+  }
-+  for (const [hash, at] of finished) {
-+    if (now - at > FINISHED_TTL_MS) finished.delete(hash);
-+  }
-+}
-+
-+/** Once every listed host has answered its keep signal, the ids go. */
-+function releaseIfFinished(nzbHash: string, post: TrackedPost): void {
-+  for (const host of relayHosts()) if (!post.done.has(host)) return;
-+  drop(nzbHash);
-+  if (finished.size >= FINISHED_MAX) {
-+    const oldest = finished.keys().next().value;
-+    if (oldest !== undefined) finished.delete(oldest);
-+  }
-+  finished.set(nzbHash, Date.now());
-+}
-+
-+function relayBase(): string | null {
-+  const raw = config.releaseBlocklist.retentionRelayUrl;
-+  if (!raw) return null;
-+  try {
-+    const { protocol } = new URL(raw);
-+    if (protocol !== 'http:' && protocol !== 'https:') return null;
-+  } catch {
-+    return null;
-+  }
-+  return raw.replace(/\/+$/, '');
-+}
-+
-+let hostsFor: unknown;
-+let hostsSet = new Set<string>();
-+
-+/** Read on every article fetch, so rebuilt only when the setting changes. */
-+function relayHosts(): Set<string> {
-+  const current = config.releaseBlocklist.retentionRelayHosts;
-+  if (current !== hostsFor) {
-+    hostsSet = new Set(
-+      (current ?? []).map((h: string) => h.trim().toLowerCase()).filter(Boolean)
-+    );
-+    hostsFor = current;
-+  }
-+  return hostsSet;
-+}
-+
-+function relayActive(): boolean {
-+  return relayBase() !== null && relayHosts().size > 0;
-+}
-+
-+/**
-+ * Start counting reads for a post the engine is about to fetch. A no-op when
-+ * the relay is off, the ids are not canonical, or the post is too large.
-+ */
-+export function trackPostForRelay(nzb: {
++export interface NzbPost {
++  /** The content hash the engine knows the post by. */
 +  hash: string;
-+  files: PostFiles;
-+  postDates?: { newest?: number; undated: boolean };
-+}): void {
-+  if (!relayActive()) return;
-+  const now = Date.now();
-+  sweep(now);
-+  const existing = tracked.get(nzb.hash);
-+  if (existing) {
-+    existing.lastActivity = now;
-+    return;
-+  }
-+  const key = nzbContentKey(nzb.hash);
-+  if (!key) return;
-+  const ids = canonicalMessageIds(nzb.files);
-+  if (!ids || ids.length > MAX_IDS_PER_POST || ids.length > maxTotalIds) return;
-+  // Oldest posts make room: by count, and by the total ids held.
-+  while (
-+    tracked.size > 0 &&
-+    (tracked.size >= MAX_TRACKED_POSTS || trackedIds + ids.length > maxTotalIds)
-+  ) {
-+    const oldest = tracked.keys().next().value;
-+    if (oldest === undefined) break;
-+    drop(oldest);
-+  }
-+  trackedIds += ids.length;
-+  tracked.set(nzb.hash, {
-+    key,
-+    ids,
-+    idSet: new Set(ids),
-+    readBy: new Map(),
-+    postedAt: postAgeFloor(nzb),
-+    // Kept everywhere already: no keep signal again, but a later live miss
-+    // can still ask for a repair.
-+    done: finished.has(nzb.hash) ? new Set(relayHosts()) : new Set(),
-+    repaired: new Set(),
-+    inFlight: new Set(),
-+    lastActivity: now,
-+  });
++  files: Array<{ segments: Array<{ messageId: string }> }>;
 +}
 +
-+/** The engine read `messageId` of post `nzbHash` from provider `host`. */
-+export function recordArticleRead(
-+  nzbHash: string | undefined,
-+  host: string,
-+  messageId: string
-+): void {
-+  if (tracked.size === 0 || !nzbHash) return;
-+  const post = tracked.get(nzbHash);
-+  if (!post || !post.idSet.has(messageId)) return;
-+  const h = host.trim().toLowerCase();
-+  if (post.done.has(h) || !relayHosts().has(h)) return;
-+  post.lastActivity = Date.now();
-+  let read = post.readBy.get(h);
-+  if (!read) {
-+    read = new Set();
-+    post.readBy.set(h, read);
-+  }
-+  read.add(messageId);
-+  if (read.size < post.ids.length) return;
-+  // Every id has been read from this host. Offer it; a failed offer leaves
-+  // the host eligible, so the next read of the post offers it again.
-+  const flight = `keep:${h}`;
-+  if (post.inFlight.has(flight)) return;
-+  post.inFlight.add(flight);
-+  void relay(h, post.key, post.ids, false).then((answered) => {
-+    post.inFlight.delete(flight);
-+    if (answered) {
-+      post.done.add(h);
-+      post.readBy.delete(h);
-+      if (tracked.get(nzbHash) === post) releaseIfFinished(nzbHash, post);
++/**
++ * SHA-1 over the sorted, de-duplicated message-ids, one per line: the hash a
++ * post is known by, whatever order its files and segments are listed in.
++ */
++export function nzbPostHash(files: NzbPost['files']): string {
++  const ids: string[] = [];
++  for (const file of files) {
++    for (const seg of file.segments) {
++      if (seg.messageId) ids.push(seg.messageId);
 +    }
++  }
++  ids.sort();
++  const hash = createHash('sha1');
++  const chunk: string[] = [];
++  let prev: string | undefined;
++  for (const id of ids) {
++    if (id === prev) continue;
++    prev = id;
++    chunk.push(id);
++    if (chunk.length === 4096) {
++      hash.update(chunk.join('\n') + '\n');
++      chunk.length = 0;
++    }
++  }
++  if (chunk.length) hash.update(chunk.join('\n') + '\n');
++  return hash.digest('hex');
++}
++
++/** Throws for anything that is not a well-formed NZB with segments. */
++export function readNzbPost(xml: string | Buffer): NzbPost {
++  const files = scanNzb(xml)
++    .files.filter((f) => f.segments.length > 0)
++    .map((f) => ({
++      segments: f.segments.map((s) => ({ messageId: s.messageId })),
++    }));
++  if (files.length === 0) {
++    throw new Error('Invalid NZB: no files with segments found');
++  }
++  return { hash: nzbPostHash(files), files };
++}
+diff --git a/packages/core/src/release-blocklist/nzb-scan.ts b/packages/core/src/release-blocklist/nzb-scan.ts
+new file mode 100644
+index 000000000..539c3ebaa
+--- /dev/null
++++ b/packages/core/src/release-blocklist/nzb-scan.ts
+@@ -0,0 +1,557 @@
++/**
++ * Fast, zero-dependency NZB document scanner.
++ *
++ * NZB is a tiny, frozen vocabulary (DTD 1.1, unchanged since ~2007):
++ * `<nzb><head><meta>...</head><file ...><groups><group>...<segments><segment ...>...`.
++ * Rather than build a DOM, this scanner hops between known byte patterns with
++ * `Buffer.indexOf`, parses attributes only inside tag slices, and materialises
++ * exactly the strings the model needs.
++ *
++ * It is the ONLY parser, and deliberately STRICT: anything it does not
++ * recognise (unknown elements, CDATA, exotic encodings, malformed quoting,
++ * unknown entities, segments without a message-id) throws
++ * {@link NzbScanError}, so a malformed NZB fails loudly at parse time instead
++ * of half-working and surfacing as missing articles mid-stream.
++ */
++
++/** Raised for any input this scanner is not certain it handles correctly. */
++export class NzbScanError extends Error {
++  constructor(message: string) {
++    super(message);
++    this.name = 'NzbScanError';
++  }
++}
++
++/** Raw scanned segment. */
++export interface ScannedSegment {
++  messageId: string;
++  /** 0 when the attribute is absent (backfilled by the model builder). */
++  number: number;
++  bytes: number;
++}
++
++export interface ScannedFile {
++  subject: string;
++  poster?: string;
++  date?: number;
++  groups: string[];
++  segments: ScannedSegment[];
++}
++
++/** Parsed NZB document, before model building (filenames/sizes/hash). */
++export interface ScannedNzbDocument {
++  meta: Record<string, string>;
++  files: ScannedFile[];
++}
++
++const LT = 0x3c; // <
++const GT = 0x3e; // >
++const AMP = 0x26; // &
++const SLASH = 0x2f; // /
++const EQ = 0x3d; // =
++const QUOT = 0x22; // "
++const APOS = 0x27; // '
++const BANG = 0x21; // !
++const QUESTION = 0x3f; // ?
++
++function isWs(c: number): boolean {
++  return c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d;
++}
++
++/** The ASCII part of String.prototype.trim's whitespace set (adds \v, \f). */
++function isJsTrimWs(c: number): boolean {
++  return c === 0x20 || (c >= 0x09 && c <= 0x0d);
++}
++
++function isNameChar(c: number): boolean {
++  return (
++    (c >= 0x61 && c <= 0x7a) || // a-z
++    (c >= 0x41 && c <= 0x5a) || // A-Z
++    (c >= 0x30 && c <= 0x39) || // 0-9
++    c === 0x2d || // -
++    c === 0x5f || // _
++    c === 0x3a || // : (namespace prefixes, e.g. xmlns declarations)
++    c === 0x2e // .
++  );
++}
++
++/** Decode the five XML entities + numeric character references. */
++function decodeEntities(value: string): string {
++  if (!value.includes('&')) return value;
++  return value.replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z]+);/g, (whole, body) => {
++    switch (body) {
++      case 'amp':
++        return '&';
++      case 'lt':
++        return '<';
++      case 'gt':
++        return '>';
++      case 'quot':
++        return '"';
++      case 'apos':
++        return "'";
++    }
++    if (body[0] === '#') {
++      const code =
++        body[1] === 'x' || body[1] === 'X'
++          ? Number.parseInt(body.slice(2), 16)
++          : Number.parseInt(body.slice(1), 10);
++      if (Number.isFinite(code) && code >= 0 && code <= 0x10ffff) {
++        try {
++          return String.fromCodePoint(code);
++        } catch {
++          throw new NzbScanError(`invalid character reference: ${whole}`);
++        }
++      }
++    }
++    throw new NzbScanError(`unknown entity: ${whole}`);
 +  });
 +}
 +
-+/**
-+ * Provider `host` answered `messageId` of post `nzbHash` with a live 430 in
-+ * this fetch (never a cached miss). For a listed host, on a post at least two
-+ * days old, ask the relay to have that provider re-acquire the post, until
-+ * the relay has answered once.
-+ */
-+export function recordArticleMiss(
-+  nzbHash: string | undefined,
-+  host: string,
-+  messageId: string
-+): void {
-+  if (tracked.size === 0 || !nzbHash) return;
-+  const post = tracked.get(nzbHash);
-+  if (!post || !post.idSet.has(messageId)) return;
-+  const h = host.trim().toLowerCase();
-+  if (post.repaired.has(h) || !relayHosts().has(h)) return;
-+  post.lastActivity = Date.now();
-+  const age =
-+    post.postedAt !== undefined
-+      ? Math.floor(Date.now() / 1000) - post.postedAt
-+      : -1;
-+  if (age < MIN_POST_AGE_SECONDS) return;
-+  const flight = `repair:${h}`;
-+  if (post.inFlight.has(flight)) return;
-+  post.inFlight.add(flight);
-+  void relay(h, post.key, post.ids, true).then((answered) => {
-+    post.inFlight.delete(flight);
-+    if (answered) post.repaired.add(h);
-+  });
++/** Lenient integer attribute for non-critical fields (NaN becomes undefined). */
++function parseIntAttr(value: string | undefined): number | undefined {
++  if (value === undefined) return undefined;
++  const n = Number.parseInt(value, 10);
++  return Number.isFinite(n) ? n : undefined;
 +}
 +
-+/**
-+ * Check, then signal when wanted. Resolves true once the relay has answered
-+ * conclusively with a 2xx: the key is not wanted (relay off, host not relayed,
-+ * pending or fresh), or the ids were accepted. Any failure resolves false.
-+ */
-+async function relay(
-+  host: string,
-+  key: string,
-+  ids: string[],
-+  repair: boolean
-+): Promise<boolean> {
-+  const base = relayBase();
-+  if (!base) return false;
-+  const extra = repair ? { repair: true } : {};
-+  const check = await postJson(`${base}/check`, {
-+    host,
-+    keys: [key],
-+    ...extra,
-+  });
-+  const answer = check.json as
-+    | { enabled?: unknown; wanted?: unknown }
-+    | undefined;
-+  if (!check.ok) return false;
-+  if (
-+    answer?.enabled !== true ||
-+    !Array.isArray(answer.wanted) ||
-+    !answer.wanted.includes(key)
-+  ) {
++class Scanner {
++  private pos = 0;
++  private readonly len: number;
++
++  constructor(private buf: Buffer) {
++    this.len = buf.length;
++  }
++
++  // ---- low-level helpers ----------------------------------------------------
++
++  private fail(why: string): never {
++    throw new NzbScanError(`${why} (at byte ${this.pos})`);
++  }
++
++  /** Decode a byte range to string. Always UTF-8, regardless of the document's
++   *  declared prolog encoding. */
++  private text(start: number, end: number): string {
++    return this.buf.toString('utf8', start, end);
++  }
++
++  /** Advance to the next '<', ensuring anything skipped is whitespace-only. */
++  private nextTag(allowText: false): number;
++  private nextTag(allowText: true): number;
++  private nextTag(allowText: boolean): number {
++    const lt = this.buf.indexOf(LT, this.pos);
++    if (lt === -1) {
++      if (allowText) return -1;
++      // Trailing whitespace after the root close is fine.
++      for (let i = this.pos; i < this.len; i++) {
++        if (!isWs(this.buf[i])) this.fail('unexpected trailing content');
++      }
++      return -1;
++    }
++    if (!allowText) {
++      for (let i = this.pos; i < lt; i++) {
++        if (!isWs(this.buf[i])) this.fail('unexpected text content');
++      }
++    }
++    this.pos = lt;
++    return lt;
++  }
++
++  /** Read the element name after '<' (pos at '<'). Leaves pos after the name. */
++  private readName(): string {
++    let i = this.pos + 1;
++    const start = i;
++    while (i < this.len && isNameChar(this.buf[i])) i++;
++    if (i === start) this.fail('expected element name');
++    const name = this.text(start, i).toLowerCase();
++    this.pos = i;
++    return name;
++  }
++
++  /**
++   * Case-insensitive byte match of `expected` (lowercase ASCII letters only)
++   * as the element name after '<' at pos. On match advances pos past
++   * the name and returns true; otherwise leaves pos unchanged.
++   */
++  private matchName(expected: string): boolean {
++    let i = this.pos + 1;
++    for (let k = 0; k < expected.length; k++, i++) {
++      // `| 0x20` lower-cases ASCII letters; `expected` is all a-z.
++      if ((this.buf[i] | 0x20) !== expected.charCodeAt(k)) return false;
++    }
++    if (i < this.len && isNameChar(this.buf[i])) return false;
++    this.pos = i;
 +    return true;
 +  }
-+  const signal = await postJson(`${base}/signal`, {
-+    host,
-+    key,
-+    msgids: ids,
-+    ...extra,
-+  });
-+  logger.debug(
-+    { host, repair, ok: signal.ok },
-+    'offered a post to the retention relay'
-+  );
-+  return signal.ok;
++
++  /**
++   * Parse attributes up to the closing '>' of the current tag. Returns the
++   * attribute map (lower-cased names, entity-decoded values) and whether the
++   * tag was self-closing. pos ends just after '>'.
++   */
++  private readAttributes(): {
++    attrs: Map<string, string>;
++    selfClosed: boolean;
++  } {
++    const attrs = new Map<string, string>();
++    for (;;) {
++      while (this.pos < this.len && isWs(this.buf[this.pos])) this.pos++;
++      if (this.pos >= this.len) this.fail('unterminated tag');
++      const c = this.buf[this.pos];
++      if (c === GT) {
++        this.pos++;
++        return { attrs, selfClosed: false };
++      }
++      if (c === SLASH) {
++        if (this.buf[this.pos + 1] !== GT) this.fail('malformed self-close');
++        this.pos += 2;
++        return { attrs, selfClosed: true };
++      }
++      // Attribute name.
++      const nameStart = this.pos;
++      while (this.pos < this.len && isNameChar(this.buf[this.pos])) this.pos++;
++      if (this.pos === nameStart) this.fail('expected attribute name');
++      const name = this.text(nameStart, this.pos).toLowerCase();
++      while (this.pos < this.len && isWs(this.buf[this.pos])) this.pos++;
++      if (this.buf[this.pos] !== EQ) this.fail('expected = after attribute');
++      this.pos++;
++      while (this.pos < this.len && isWs(this.buf[this.pos])) this.pos++;
++      const quote = this.buf[this.pos];
++      if (quote !== QUOT && quote !== APOS) this.fail('unquoted attribute');
++      this.pos++;
++      const valueStart = this.pos;
++      const close = this.buf.indexOf(quote, valueStart);
++      if (close === -1) this.fail('unterminated attribute value');
++      attrs.set(name, decodeEntities(this.text(valueStart, close)));
++      this.pos = close + 1;
++    }
++  }
++
++  /**
++   * Read leaf-element text content up to `</name>`; entity-decoded + trimmed.
++   * pos starts after the opening tag's '>' and ends after the close tag.
++   */
++  private readLeafText(name: string): string {
++    const start = this.pos;
++    const lt = this.buf.indexOf(LT, start);
++    if (lt === -1) this.fail(`unterminated <${name}>`);
++    const value = decodeEntities(this.text(start, lt)).trim();
++    this.pos = lt;
++    this.expectClose(name);
++    return value;
++  }
++
++  /** Consume `</name>` at pos (pos at '<'). */
++  private expectClose(name: string): void {
++    if (this.buf[this.pos + 1] !== SLASH) this.fail(`expected </${name}>`);
++    let i = this.pos + 2;
++    let k = 0;
++    while (k < name.length && (this.buf[i] | 0x20) === name.charCodeAt(k)) {
++      i++;
++      k++;
++    }
++    if (k < name.length || (i < this.len && isNameChar(this.buf[i]))) {
++      // Mismatch: materialise the actual name only for the error message.
++      const start = this.pos + 2;
++      let j = start;
++      while (j < this.len && isNameChar(this.buf[j])) j++;
++      const got = this.text(start, j).toLowerCase();
++      this.pos = j;
++      this.fail(`expected </${name}>, got </${got}>`);
++    }
++    this.pos = i;
++    while (this.pos < this.len && isWs(this.buf[this.pos])) this.pos++;
++    if (this.buf[this.pos] !== GT) this.fail(`malformed </${name}>`);
++    this.pos++;
++  }
++
++  /** Skip `<?...?>`, `<!--...-->`, `<!DOCTYPE ...>`; throws on CDATA. pos at '<'. */
++  private skipProlog(): boolean {
++    const c1 = this.buf[this.pos + 1];
++    if (c1 === QUESTION) {
++      const end = this.buf.indexOf('?>', this.pos + 2);
++      if (end === -1) this.fail('unterminated processing instruction');
++      this.pos = end + 2;
++      return true;
++    }
++    if (c1 === BANG) {
++      if (
++        this.buf[this.pos + 2] === 0x2d && // -
++        this.buf[this.pos + 3] === 0x2d
++      ) {
++        const end = this.buf.indexOf('-->', this.pos + 4);
++        if (end === -1) this.fail('unterminated comment');
++        this.pos = end + 3;
++        return true;
++      }
++      if (this.text(this.pos + 2, this.pos + 9).toUpperCase() === '[CDATA[') {
++        this.fail('CDATA not supported');
++      }
++      // DOCTYPE: may contain an internal subset in [ ... ].
++      const bracket = this.buf.indexOf('[', this.pos);
++      const gt = this.buf.indexOf(GT, this.pos);
++      if (gt === -1) this.fail('unterminated DOCTYPE');
++      if (bracket !== -1 && bracket < gt) {
++        const endSubset = this.buf.indexOf(']', bracket);
++        if (endSubset === -1) this.fail('unterminated DOCTYPE subset');
++        const close = this.buf.indexOf(GT, endSubset);
++        if (close === -1) this.fail('unterminated DOCTYPE');
++        this.pos = close + 1;
++      } else {
++        this.pos = gt + 1;
++      }
++      return true;
++    }
++    return false;
++  }
++
++  // ---- grammar ---------------------------------------------------------------
++
++  scan(): ScannedNzbDocument {
++    // BOM. UTF-16 documents are not supported (everything is decoded as UTF-8).
++    if (this.buf[0] === 0xef && this.buf[1] === 0xbb && this.buf[2] === 0xbf) {
++      this.pos = 3;
++    } else if (
++      (this.buf[0] === 0xff && this.buf[1] === 0xfe) ||
++      (this.buf[0] === 0xfe && this.buf[1] === 0xff)
++    ) {
++      this.fail('UTF-16 document');
++    }
++
++    // Prolog / comments / doctype until the root element.
++    for (;;) {
++      if (this.nextTag(false) === -1) this.fail('missing <nzb> root');
++      if (this.skipProlog()) continue;
++      break;
++    }
++    const root = this.readName();
++    if (root !== 'nzb') this.fail(`unexpected root <${root}>`);
++    const rootTag = this.readAttributes();
++    const doc: ScannedNzbDocument = { meta: {}, files: [] };
++    if (rootTag.selfClosed) return doc;
++
++    // Children of <nzb>: <head> | <file>, until </nzb>.
++    for (;;) {
++      if (this.nextTag(false) === -1) this.fail('unterminated <nzb>');
++      if (this.skipProlog()) continue; // comments between elements
++      if (this.buf[this.pos + 1] === SLASH) {
++        this.expectClose('nzb');
++        return doc;
++      }
++      const name = this.readName();
++      if (name === 'head') this.readHead(doc);
++      else if (name === 'file') this.readFile(doc);
++      else this.fail(`unexpected <${name}> in <nzb>`);
++    }
++  }
++
++  private readHead(doc: ScannedNzbDocument): void {
++    const tag = this.readAttributes();
++    if (tag.selfClosed) return;
++    for (;;) {
++      if (this.nextTag(false) === -1) this.fail('unterminated <head>');
++      if (this.skipProlog()) continue;
++      if (this.buf[this.pos + 1] === SLASH) {
++        this.expectClose('head');
++        return;
++      }
++      const name = this.readName();
++      if (name !== 'meta') this.fail(`unexpected <${name}> in <head>`);
++      const meta = this.readAttributes();
++      const type = meta.attrs.get('type');
++      const value = meta.selfClosed ? '' : this.readLeafText('meta');
++      if (type) doc.meta[type] = value.trim();
++    }
++  }
++
++  private readFile(doc: ScannedNzbDocument): void {
++    const tag = this.readAttributes();
++    const file: ScannedFile = {
++      subject: tag.attrs.get('subject') ?? '',
++      // Empty poster attribute maps to undefined.
++      poster: tag.attrs.get('poster') || undefined,
++      date: parseIntAttr(tag.attrs.get('date')),
++      groups: [],
++      segments: [],
++    };
++    if (!tag.selfClosed) {
++      for (;;) {
++        if (this.nextTag(false) === -1) this.fail('unterminated <file>');
++        if (this.skipProlog()) continue;
++        if (this.buf[this.pos + 1] === SLASH) {
++          this.expectClose('file');
++          break;
++        }
++        // Some NZBs nest <segment> directly under <file>, so this loop can be
++        // as hot as the <segments> one; match names without materialising.
++        if (this.matchName('segment')) this.readSegment(file);
++        else if (this.matchName('segments')) this.readSegments(file);
++        else if (this.matchName('groups')) this.readGroups(file);
++        else {
++          const name = this.readName();
++          this.fail(`unexpected <${name}> in <file>`);
++        }
++      }
++    }
++    doc.files.push(file);
++  }
++
++  private readGroups(file: ScannedFile): void {
++    const tag = this.readAttributes();
++    if (tag.selfClosed) return;
++    for (;;) {
++      if (this.nextTag(false) === -1) this.fail('unterminated <groups>');
++      if (this.skipProlog()) continue;
++      if (this.buf[this.pos + 1] === SLASH) {
++        this.expectClose('groups');
++        return;
++      }
++      const name = this.readName();
++      if (name !== 'group') this.fail(`unexpected <${name}> in <groups>`);
++      const g = this.readAttributes();
++      const value = g.selfClosed ? '' : this.readLeafText('group');
++      if (value) file.groups.push(value);
++    }
++  }
++
++  private readSegments(file: ScannedFile): void {
++    const tag = this.readAttributes();
++    if (tag.selfClosed) return;
++    for (;;) {
++      if (this.nextTag(false) === -1) this.fail('unterminated <segments>');
++      if (this.skipProlog()) continue;
++      if (this.buf[this.pos + 1] === SLASH) {
++        this.expectClose('segments');
++        return;
++      }
++      if (!this.matchName('segment')) {
++        const name = this.readName();
++        this.fail(`unexpected <${name}> in <segments>`);
++      }
++      this.readSegment(file);
++    }
++  }
++
++  /**
++   * Integer attribute value on <segment> in [start, end). Digit runs up to 15
++   * chars accumulate directly (exact within Number's integer range); anything
++   * else falls back to decodeEntities + parseInt for identical semantics.
++   */
++  private segmentIntValue(start: number, end: number, name: string): number {
++    if (end > start && end - start <= 15) {
++      let n = 0;
++      let i = start;
++      for (; i < end; i++) {
++        const c = this.buf[i];
++        if (c < 0x30 || c > 0x39) break;
++        n = n * 10 + (c - 0x30);
++      }
++      if (i === end) return n;
++    }
++    const raw = decodeEntities(this.text(start, end));
++    const n = Number.parseInt(raw, 10);
++    if (!Number.isFinite(n)) {
++      this.fail(`invalid ${name} attribute "${raw}" on <segment>`);
++    }
++    return n;
++  }
++
++  /** Case-insensitive compare of attr name bytes against lowercase `expected`. */
++  private attrNameIs(start: number, end: number, expected: string): boolean {
++    if (end - start !== expected.length) return false;
++    for (let k = 0; k < expected.length; k++) {
++      if ((this.buf[start + k] | 0x20) !== expected.charCodeAt(k)) return false;
++    }
++    return true;
++  }
++
++  /** Parse one <segment ...>msgid</segment> (element name already consumed). */
++  private readSegment(file: ScannedFile): void {
++    let number = 0;
++    let bytes = 0;
++    let selfClosed = false;
++    for (;;) {
++      while (this.pos < this.len && isWs(this.buf[this.pos])) this.pos++;
++      if (this.pos >= this.len) this.fail('unterminated tag');
++      const c = this.buf[this.pos];
++      if (c === GT) {
++        this.pos++;
++        break;
++      }
++      if (c === SLASH) {
++        if (this.buf[this.pos + 1] !== GT) this.fail('malformed self-close');
++        this.pos += 2;
++        selfClosed = true;
++        break;
++      }
++      const nameStart = this.pos;
++      while (this.pos < this.len && isNameChar(this.buf[this.pos])) this.pos++;
++      if (this.pos === nameStart) this.fail('expected attribute name');
++      const nameEnd = this.pos;
++      while (this.pos < this.len && isWs(this.buf[this.pos])) this.pos++;
++      if (this.buf[this.pos] !== EQ) this.fail('expected = after attribute');
++      this.pos++;
++      while (this.pos < this.len && isWs(this.buf[this.pos])) this.pos++;
++      const quote = this.buf[this.pos];
++      if (quote !== QUOT && quote !== APOS) this.fail('unquoted attribute');
++      this.pos++;
++      const valueStart = this.pos;
++      const close = this.buf.indexOf(quote, valueStart);
++      if (close === -1) this.fail('unterminated attribute value');
++      this.pos = close + 1;
++      // Last occurrence wins, matching readAttributes' Map.set.
++      if (this.attrNameIs(nameStart, nameEnd, 'bytes')) {
++        bytes = this.segmentIntValue(valueStart, close, 'bytes');
++      } else if (this.attrNameIs(nameStart, nameEnd, 'number')) {
++        number = this.segmentIntValue(valueStart, close, 'number');
++      }
++    }
++    const messageId = selfClosed ? '' : this.readMessageId();
++    if (!messageId) this.fail('segment missing message-id');
++    file.segments.push({ messageId, number, bytes });
++  }
++
++  /**
++   * Byte-level leaf text of <segment> with the surrounding angle brackets
++   * stripped. Entities or non-ASCII bytes (including possible Unicode
++   * whitespace that String.trim strips) fall back to the decoding path.
++   */
++  private readMessageId(): string {
++    const start = this.pos;
++    const lt = this.buf.indexOf(LT, start);
++    if (lt === -1) this.fail('unterminated <segment>');
++    let ascii = true;
++    for (let i = start; i < lt; i++) {
++      const c = this.buf[i];
++      if (c === AMP || c >= 0x80) {
++        ascii = false;
++        break;
++      }
++    }
++    let value: string;
++    if (!ascii) {
++      value = decodeEntities(this.text(start, lt)).trim().replace(/^<|>$/g, '');
++    } else {
++      let s = start;
++      let e = lt;
++      while (s < e && isJsTrimWs(this.buf[s])) s++;
++      while (e > s && isJsTrimWs(this.buf[e - 1])) e--;
++      if (s < e && this.buf[s] === LT) s++;
++      if (e > s && this.buf[e - 1] === GT) e--;
++      value = this.buf.toString('latin1', s, e);
++    }
++    this.pos = lt;
++    this.expectClose('segment');
++    return value;
++  }
 +}
 +
-+/** Test hooks. */
-+export function resetRetentionRelayForTests(): void {
-+  tracked.clear();
-+  trackedIds = 0;
-+  finished.clear();
-+  maxTotalIds = 500_000;
-+  idleMs = 6 * 3600_000;
-+}
-+
-+export function setRetentionRelayLimitsForTests(limits: {
-+  maxTotalIds?: number;
-+  idleMs?: number;
-+}): void {
-+  if (limits.maxTotalIds !== undefined) maxTotalIds = limits.maxTotalIds;
-+  if (limits.idleMs !== undefined) idleMs = limits.idleMs;
-+}
-+
-+export function retentionRelayHoldingForTests(): {
-+  posts: string[];
-+  ids: number;
-+} {
-+  return { posts: [...tracked.keys()], ids: trackedIds };
++/**
++ * Scan an NZB document into its raw structure. Throws {@link NzbScanError}
++ * for anything outside the known NZB grammar.
++ */
++export function scanNzb(xml: string | Buffer): ScannedNzbDocument {
++  const buf = Buffer.isBuffer(xml) ? xml : Buffer.from(xml, 'utf8');
++  if (buf.length === 0) throw new NzbScanError('empty document');
++  return new Scanner(buf).scan();
 +}
 diff --git a/packages/core/src/release-blocklist/subscription-guard.test.ts b/packages/core/src/release-blocklist/subscription-guard.test.ts
-index 1fc5b5f..bd260b9 100644
+index 1da09292a..49ff105e4 100644
 --- a/packages/core/src/release-blocklist/subscription-guard.test.ts
 +++ b/packages/core/src/release-blocklist/subscription-guard.test.ts
-@@ -62,10 +62,13 @@ const { ReleaseBlocklistRemoteService } = await import('./remote.js');
+@@ -62,10 +62,12 @@ const { ReleaseBlocklistRemoteService } = await import('./remote.js');
  const { syncSubscriptionSource, SUBSCRIPTION_SOURCE_ID } = await import(
    './subscription.js'
  );
@@ -2425,11 +1280,10 @@ index 1fc5b5f..bd260b9 100644
    for (const key of [
      'RELEASE_BLOCKLIST_SUBSCRIPTION_URL',
 +    'RELEASE_HEALTH_REPORT_URL',
-+    'RETENTION_RELAY_URL',
    ]) {
      delete process.env[key];
    }
-@@ -139,4 +142,20 @@ describe('a subscription on a private address, through the connection guard', ()
+@@ -139,4 +141,12 @@ describe('a subscription on a private address, through the connection guard', ()
      assert.match(res, /^refused/);
      assert.deepEqual(seen, ['GET /redirect']);
    });
@@ -2441,673 +1295,59 @@ index 1fc5b5f..bd260b9 100644
 +    assert.match(await get(at('/list')), /^refused/);
 +    assert.deepEqual(seen, ['POST /obs']);
 +  });
-+
-+  it('a configured retention relay is reachable; the rest of its host is not', async () => {
-+    await setEnv({ RETENTION_RELAY_URL: at('/relay') });
-+    seen.length = 0;
-+    assert.equal((await postJson(at('/relay/check'), { keys: [] })).ok, true);
-+    assert.match(await get(at('/list')), /^refused/);
-+    assert.deepEqual(seen, ['POST /relay/check']);
-+  });
  });
-diff --git a/packages/core/src/usenet/integration/census-shadow.ts b/packages/core/src/usenet/integration/census-shadow.ts
-index aa91cdd..5fac028 100644
---- a/packages/core/src/usenet/integration/census-shadow.ts
-+++ b/packages/core/src/usenet/integration/census-shadow.ts
-@@ -6,6 +6,10 @@ import {
+diff --git a/packages/core/src/usenet/integration/library.ts b/packages/core/src/usenet/integration/library.ts
+index 65f1a7c9c..cbc028a45 100644
+--- a/packages/core/src/usenet/integration/library.ts
++++ b/packages/core/src/usenet/integration/library.ts
+@@ -37,6 +37,10 @@ import {
    retractRelease,
  } from '../../release-blocklist/feedback.js';
  import { nzbContentKey } from '../../release-blocklist/keys.js';
 +import {
-+  missingEvidenceSince,
-+  reportMissing,
++  reportEncryptedNzb,
++  reportNzbPairing,
 +} from '../../release-blocklist/health-reports.js';
- import {
-   classifyHoles,
-   serializeHoles,
-@@ -224,6 +228,12 @@ export async function applyCensusVerdictToLibrary(args: {
-   targets: VerdictTarget[];
-   releaseKey?: string;
-   mode: 'full' | 'sample';
-+  /**
-+   * The audited post and when its audit began: a failed verdict is shared
-+   * from the live 430s (STAT or BODY) recorded since then. Without it,
-+   * nothing is reported.
-+   */
-+  report?: { nzb: Nzb; since: number };
- }): Promise<CensusOutcome> {
-   const { nzbHash, name, snap, targets, releaseKey, mode } = args;
-   if (mode === 'full' && !snap.complete) {
-@@ -274,6 +284,14 @@ export async function applyCensusVerdictToLibrary(args: {
-       name,
-       'missing_on_providers'
-     );
-+    if (args.report) {
-+      const { nzb, since } = args.report;
-+      void reportMissing({
-+        keys: [releaseKey, nzbContentKey(nzb.hash)],
-+        missingOn: missingEvidenceSince(nzb.hash, since),
-+        post: nzb,
-+      });
-+    }
-     markReleaseDead(releaseKey, nzbContentKey(nzbHash));
-     return 'failed';
-   }
-@@ -342,6 +360,8 @@ export function spawnCensusShadow(args: {
-   content: NzbContent;
-   engine: UsenetEngine;
-   releaseKey?: string;
-+  /** When the census began (epoch ms): live evidence counts from here. */
-+  since?: number;
-   /**
-    * Runs once the verdict has been applied. Supplied by the caller: reaching
-    * for the follow-up work here would import the library layer that imports
-@@ -366,6 +386,7 @@ export function spawnCensusShadow(args: {
-       targets: targetsFromContent(engine, nzb, content),
-       releaseKey,
-       mode: 'full',
-+      report: { nzb, since: args.since ?? Date.now() },
-     });
-     await onSettled?.(outcome);
-   })()
-diff --git a/packages/core/src/usenet/integration/library.ts b/packages/core/src/usenet/integration/library.ts
-index 2c5ce36..c032c43 100644
---- a/packages/core/src/usenet/integration/library.ts
-+++ b/packages/core/src/usenet/integration/library.ts
-@@ -41,6 +41,13 @@ import {
- } from '../../release-blocklist/feedback.js';
- import { nzbContentKey } from '../../release-blocklist/keys.js';
  import { blocklistEvalOptions } from '../../release-blocklist/filter.js';
-+import {
-+  missingEvidenceSince,
-+  reportEncrypted,
-+  reportMissing,
-+  reportPostPairing,
-+} from '../../release-blocklist/health-reports.js';
-+import { trackPostForRelay } from '../../release-blocklist/retention-relay.js';
  import { ReleaseBlocklistRepository } from '../../db/repositories/release-blocklist.js';
  import {
-   UsenetLibraryRepository,
-@@ -403,6 +410,24 @@ async function failImport(
-   });
- }
- 
-+/**
-+ * Report a failed import as missing on the providers that answered 430 for
-+ * its articles, live, since `sinceMs`; with no such evidence only the keys
-+ * are paired.
-+ */
-+function reportMissingFromEvidence(
-+  nzb: Nzb,
-+  releaseKey: string | undefined,
-+  sinceMs: number
-+): void {
-+  const missingOn = missingEvidenceSince(nzb.hash, sinceMs);
-+  void reportMissing({
-+    keys: [releaseKey, nzbContentKey(nzb.hash)],
-+    missingOn,
-+    post: nzb,
-+  });
-+}
-+
- /**
-  * Import an NZB into the library
-  */
-@@ -483,6 +508,7 @@ async function importNzb(
-       () => {}
-     );
- 
-+    trackPostForRelay(nzb);
-     let content;
-     try {
-       content = await engine.inspect(nzb, { mode: 'quick', signal: jobSignal });
-@@ -497,6 +523,12 @@ async function importNzb(
-       ).catch(() => {});
-       recordOnce('failed', { errorCode: friendly.code });
-       if (err instanceof ArticleNotFoundError && err.allProviders) {
-+        const missingOn = missingEvidenceSince(nzb.hash, inspectStart);
-+        void reportMissing({
-+          keys: [spec.releaseKey, nzbContentKey(nzb.hash)],
-+          missingOn,
-+          post: nzb,
-+        });
-         markReleaseDead(spec.releaseKey, nzbContentKey(nzbHash));
-       } else if (err instanceof NotStreamableError) {
-         // A compressed/solid/unsupported archive is dead for everyone; other
-@@ -535,6 +567,7 @@ async function importNzb(
-         { nzbHash, ...content.availability },
-         'nzb failed availability verification'
-       );
-+      reportMissingFromEvidence(nzb, spec.releaseKey, inspectStart);
-       markReleaseDead(spec.releaseKey, nzbContentKey(nzbHash));
-       recordOnce('failed', { errorCode: availFail.code });
-       throw await failImport(nzbHash, name, availFail.reason, availFail.code, {
-@@ -573,6 +606,16 @@ async function importNzb(
+@@ -540,6 +544,14 @@ async function importNzb(
          'no streamable files in nzb'
        );
-       const { reason, code } = classifyNoStreamable(content);
-+      if (code === 'missing_on_providers' || code === 'article_not_found') {
-+        reportMissingFromEvidence(nzb, spec.releaseKey, inspectStart);
-+      }
+       const { reason, code } = classifyNoStreamable(release);
 +      if (code === 'archive_encrypted') {
-+        reportEncrypted({
-+          keys: [spec.releaseKey, nzbContentKey(nzb.hash)],
++        reportEncryptedNzb({
++          xml: spec.xml,
++          releaseKey: spec.releaseKey,
++          contentHash: nzb.hash,
 +          passwordSupplied: !!extractNzbPassword(nzb.meta, name),
-+          files: nzb.files,
 +        });
 +      }
        // A provider-verified article miss is backbone-scoped; a compressed/
        // solid/unsupported archive is dead for everyone (global). Other codes
        // never feed the blocklist.
-@@ -629,6 +672,7 @@ async function importNzb(
-     // The release demonstrably exists (degraded still plays), so any dead
-     // verdict for it is wrong.
-     retractRelease(spec.releaseKey, nzbContentKey(nzbHash));
-+
-     if (origin === 'sabnzbd') {
-       const row = await UsenetLibraryRepository.get(nzbHash);
-       if (row) onArrDownloadReady(row);
-@@ -642,6 +686,7 @@ async function importNzb(
-       content,
-       engine,
-       releaseKey: spec.releaseKey,
-+      since: inspectStart,
-       onSettled: async (outcome) => {
-         if (origin === 'sabnzbd') {
-           await handleArrCensusSettled(nzbHash, outcome);
-@@ -788,6 +833,13 @@ export async function resolveFileList(
-   const parsedAt = Date.now();
- 
-   const contentHash = await canonicaliseNzbHash(nzbHash, nzb, playbackInfo.nzb);
+@@ -737,6 +749,12 @@ export async function resolveFileList(
+     nzb.hash,
+     playbackInfo.nzb
+   );
 +  // The search result resolved to this post: pair the keys once here, which
 +  // covers every exit below (an earlier verdict, a cached entry, a
 +  // blocklisted post, and every import outcome). This is the only path that
 +  // holds a search-time key with its post; imports started elsewhere (a
-+  // requeue, an upload) carry none. An import samples the post, so a play is
-+  // no proof the whole post is there: pairing only.
-+  reportPostPairing(playbackInfo.releaseKey, nzb);
++  // requeue, an upload) carry none.
++  reportNzbPairing(xml, playbackInfo.releaseKey, nzb.hash);
  
    // The canonical row may already exist: reuse its verdict before paying
    // for an inspect. The alias recorded above makes the next attempt for this
-diff --git a/packages/core/src/usenet/integration/recheck.ts b/packages/core/src/usenet/integration/recheck.ts
-index bc359b7..a91e3e5 100644
---- a/packages/core/src/usenet/integration/recheck.ts
-+++ b/packages/core/src/usenet/integration/recheck.ts
-@@ -18,6 +18,7 @@ import {
-   shouldSkipDegraded,
- } from './damage-policy.js';
- import { nextCheckAt, withinRecheckWindow } from './recheck-schedule.js';
-+import { trackPostForRelay } from '../../release-blocklist/retention-relay.js';
- import { verifyEntryContentAndMark } from './verify-content.js';
- import { enqueueArrRepair, processArrRepairs } from './arr-bridge.js';
- 
-@@ -59,6 +60,8 @@ export async function recheckEntry(
-   if (targets.length === 0) return 'inconclusive';
- 
-   const sampleSize = appConfig.usenet.recheck.sampleSegments;
-+  const auditStart = Date.now();
-+  trackPostForRelay(nzb);
-   const run = opts.engine.census(nzb, {
-     signal: opts.signal,
-     maxSamples: opts.depth === 'sample' ? sampleSize : undefined,
-@@ -88,6 +91,7 @@ export async function recheckEntry(
-     targets,
-     releaseKey: entry.releaseKey,
-     mode,
-+    report: { nzb, since: auditStart },
-   });
- }
- 
-diff --git a/packages/core/src/usenet/integration/stream-session.ts b/packages/core/src/usenet/integration/stream-session.ts
-index 2d1bdb2..15fd53c 100644
---- a/packages/core/src/usenet/integration/stream-session.ts
-+++ b/packages/core/src/usenet/integration/stream-session.ts
-@@ -48,7 +48,18 @@ import {
-   usenetTargetKey,
- } from '../../stream-sessions/index.js';
- import { usenetEngineRegistry, getUsenetEngineConfig } from './engine.js';
--import { fetchNzb, parseNzbCached, canonicaliseNzbHash } from './library.js';
-+import {
-+  fetchNzb,
-+  parseNzbCached,
-+  canonicaliseNzbHash,
-+} from './library.js';
-+import {
-+  missingEvidenceSince,
-+  reportMissing,
-+  reportPostPairing,
-+} from '../../release-blocklist/health-reports.js';
-+import type { Nzb } from '../nzb/model.js';
-+import { trackPostForRelay } from '../../release-blocklist/retention-relay.js';
- import {
-   indexerLabelFor,
-   recordGrabOutcome,
-@@ -117,6 +128,47 @@ interface UsenetStreamSession {
-   matroska: boolean;
- }
- 
-+const POST_OPEN_REPORTED_MAX = 1024;
-+/** Posts whose post-open failure was already reported (once per post). */
-+const postOpenReported = new Set<string>();
-+/** Posts with a post-open report on the wire right now. */
-+const postOpenInFlight = new Set<string>();
-+
-+/**
-+ * Playback failed for good after the stream opened: a pad cap tripped on
-+ * damage confirmed against every provider (every read path, player or file
-+ * reader, takes an all-provider miss through the hole hooks). Report it once
-+ * per post, from the
-+ * engine's live 430 evidence since the session opened; the usual age and
-+ * message-id rules apply, and with no live evidence only the keys pair.
-+ */
-+export function reportPostOpenFailure(
-+  nzb: Nzb,
-+  releaseKey: string | undefined,
-+  sinceMs: number
-+): Promise<void> {
-+  if (postOpenReported.has(nzb.hash) || postOpenInFlight.has(nzb.hash)) {
-+    return Promise.resolve();
-+  }
-+  postOpenInFlight.add(nzb.hash);
-+  return reportMissing({
-+    keys: [releaseKey, nzbContentKey(nzb.hash)],
-+    missingOn: missingEvidenceSince(nzb.hash, sinceMs),
-+    post: nzb,
-+  })
-+    .then((accepted) => {
-+      // Only an accepted `missing` verdict closes the post: a pairing, a
-+      // failed send or reports being off leave it open for a later failure.
-+      if (!accepted) return;
-+      if (postOpenReported.size >= POST_OPEN_REPORTED_MAX) {
-+        const oldest = postOpenReported.values().next().value;
-+        if (oldest !== undefined) postOpenReported.delete(oldest);
-+      }
-+      postOpenReported.add(nzb.hash);
-+    })
-+    .finally(() => postOpenInFlight.delete(nzb.hash));
-+}
-+
- /** Identity of a resolved (token → file) stream, independent of byte range. */
- function streamSessionKey(token: UsenetStreamToken): string {
-   return `${token.hash}:${token.fileIndex ?? 'auto'}:${token.innerPath ?? ''}`;
-@@ -190,6 +242,8 @@ async function loadArchiveLayout(
- export function warmUsenetStreamTarget(target: {
-   nzb: string;
-   hash: string;
-+  /** The search-time key the play came from, paired with the parsed post. */
-+  releaseKey?: string;
-   fileIndex?: number;
-   innerPath?: string;
-   providers: ProviderConfig[];
-@@ -197,6 +251,10 @@ export function warmUsenetStreamTarget(target: {
- }): void {
-   void (async () => {
-     const nzb = await parseNzbCached(target.hash, await fetchNzb(target.nzb));
-+    reportPostPairing(target.releaseKey, nzb);
-+    // The warm read is a real read: count it for the relay, which a cached
-+    // entry (no import this process) has not been told about yet.
-+    trackPostForRelay(nzb);
-     let layout: unknown;
-     if (target.innerPath) {
-       const entry = await UsenetLibraryRepository.get(target.hash);
-@@ -295,7 +353,8 @@ function holeHooksFor(
-   hash: string,
-   decoded: UsenetStreamToken,
-   entry: UsenetLibraryEntry | undefined,
--  sessionKey: string
-+  sessionKey: string,
-+  post: { nzb: Nzb; since: number }
- ): { hooks: HoleHooks; holeBytes: HoleByteMap } {
-   // onHole is synchronous in the pad path, so every hole registers here
-   // before its zeros reach the serving transform.
-@@ -379,6 +438,9 @@ function holeHooksFor(
-       code
-     ).catch(() => {});
-     // Pad caps only trip on damage confirmed against every provider.
-+    if (!sawUndecodable) {
-+      void reportPostOpenFailure(post.nzb, decoded.releaseKey, post.since);
-+    }
-     markReleaseDead(decoded.releaseKey, nzbContentKey(hash));
-     condemnArrDownload(hash, 'failed');
-     // Drop the warm session so a player retry re-opens fresh and sees the
-@@ -528,9 +590,12 @@ async function getStreamSession(
-     // hash. Every library read/write below
-     // must use the canonical hash or it would patch/poison a stray row.
-     const hash = await canonicaliseNzbHash(decoded.hash, nzb, decoded.nzb);
-+    // A play of a cached entry never imports: pair its keys here.
-+    reportPostPairing(decoded.releaseKey, nzb);
-     // Legacy tokens carry a pre-rekey hash; stickiness is keyed canonically.
-     noteStreamActivity(hash);
-     const engine = usenetEngineRegistry.get(providers, options);
-+    trackPostForRelay(nzb);
-     // Fetched up-front: seeds the hole hooks (persisted hole map → replay
-     // pre-pad) and provides addedAt for Last-Modified below.
-     const entry = await UsenetLibraryRepository.get(hash).catch(
-@@ -540,7 +605,8 @@ async function getStreamSession(
-       hash,
-       decoded,
-       entry,
--      key
-+      key,
-+      { nzb, since: startedAt }
-     );
- 
-     let stream: SeekableStream | undefined;
-@@ -625,6 +691,11 @@ async function getStreamSession(
-         // archive is un-streamable for everyone (global); an all-provider
-         // article miss is backbone-scoped evidence.
-         if (err instanceof ArticleNotFoundError && err.allProviders) {
-+          void reportMissing({
-+            keys: [decoded.releaseKey, nzbContentKey(nzb.hash)],
-+            missingOn: err.missingOn,
-+            post: nzb,
-+          });
-           markReleaseDead(decoded.releaseKey, nzbContentKey(hash));
-         } else if (err instanceof NotStreamableError) {
-           markReleaseDeadForCode(
-diff --git a/packages/core/src/usenet/nntp/errors.ts b/packages/core/src/usenet/nntp/errors.ts
-index 8ff234c..b6cfdd3 100644
---- a/packages/core/src/usenet/nntp/errors.ts
-+++ b/packages/core/src/usenet/nntp/errors.ts
-@@ -62,15 +62,25 @@ export class ArticleNotFoundError extends Error {
-   readonly messageId?: string;
-   /** True when ALL providers (including backups) reported 430. */
-   readonly allProviders: boolean;
-+  /**
-+   * Hosts of the providers that answered 430 for this article in this fetch.
-+   * Set only on a live, exhausted failover; never on a replayed verdict.
-+   */
-+  readonly missingOn?: readonly string[];
- 
-   constructor(
-     message: string,
--    opts: { messageId?: string; allProviders?: boolean } = {}
-+    opts: {
-+      messageId?: string;
-+      allProviders?: boolean;
-+      missingOn?: readonly string[];
-+    } = {}
-   ) {
-     super(message);
-     this.name = 'ArticleNotFoundError';
-     this.messageId = opts.messageId;
-     this.allProviders = opts.allProviders ?? false;
-+    this.missingOn = opts.missingOn;
-     if (Error.captureStackTrace)
-       Error.captureStackTrace(this, ArticleNotFoundError);
-   }
-diff --git a/packages/core/src/usenet/nntp/segment-fetcher.ts b/packages/core/src/usenet/nntp/segment-fetcher.ts
-index 683ffe7..435a6ab 100644
---- a/packages/core/src/usenet/nntp/segment-fetcher.ts
-+++ b/packages/core/src/usenet/nntp/segment-fetcher.ts
-@@ -24,6 +24,11 @@ import {
-   SegmentData,
- } from '../types.js';
- import { StatsEvent } from '../stats/types.js';
-+import {
-+  recordArticleMiss,
-+  recordArticleRead,
-+} from '../../release-blocklist/retention-relay.js';
-+import { recordMissingEvidence } from '../../release-blocklist/health-reports.js';
- 
- const logger = createLogger('usenet/segment-fetcher');
- 
-@@ -104,7 +109,8 @@ export interface SegmentFetcher {
-     providerId: string,
-     signal?: AbortSignal,
-     onWireStart?: () => void,
--    priority?: CommandPriority
-+    priority?: CommandPriority,
-+    nzbHash?: string
-   ): Promise<'ok' | 'not_found' | 'unreachable'>;
-   /** Configured provider ids, in priority order. */
-   providerIds(): string[];
-@@ -365,7 +371,8 @@ export class LocalSegmentFetcher implements SegmentFetcher {
-         };
-         return { value: data, bytes: data.size };
-       },
--      signal
-+      signal,
-+      (host) => recordArticleRead(nzbHash, host, segment.messageId)
-     );
-   }
- 
-@@ -391,7 +398,10 @@ export class LocalSegmentFetcher implements SegmentFetcher {
-           this.opts.segmentTimeoutMs
-         );
-         return { value: capture.finish(), bytes: rawBytes };
--      }
-+      },
-+      undefined,
-+      // The whole article came off the wire (the reply ran to its end).
-+      (host) => recordArticleRead(nzbHash, host, segment.messageId)
-     );
-   }
- 
-@@ -435,6 +445,8 @@ export class LocalSegmentFetcher implements SegmentFetcher {
-     // priority (behind playback) and do NOT consume the global download budget.
-     let answered = false;
-     let lastErr: unknown;
-+    /** Hosts that answered "absent" (430) for this article, live. */
-+    const absentOn: string[] = [];
-     for (const pool of this.orderedCandidates(nzbHash)) {
-       if (providerIds && !providerIds.includes(pool.id)) continue;
-       try {
-@@ -461,6 +473,9 @@ export class LocalSegmentFetcher implements SegmentFetcher {
-           this.affinity.record(nzbHash, pool.id, !exists, 'stat');
-         }
-         if (exists) return { present: true, answeredBy: pool.id, answered };
-+        absentOn.push(pool.config.host);
-+        // A listed provider's own live 430 is enough to ask for a repair.
-+        recordArticleMiss(nzbHash, pool.config.host, messageId);
-       } catch (err) {
-         lastErr = err;
-         logger.debug(
-@@ -470,6 +485,9 @@ export class LocalSegmentFetcher implements SegmentFetcher {
-         continue;
-       }
-     }
-+    // Shared `missing` evidence needs every candidate asked to have answered
-+    // absent, none unreachable, as on the BODY path.
-+    if (answered && !lastErr) recordMissingEvidence(nzbHash, absentOn);
-     // A provider answered "absent" on every reachable candidate → missing.
-     if (answered) return { present: false, answered };
-     // Nobody could be reached/queried: unknown, not missing.
-@@ -488,7 +506,8 @@ export class LocalSegmentFetcher implements SegmentFetcher {
-     providerId: string,
-     signal?: AbortSignal,
-     onWireStart?: () => void,
--    priority: CommandPriority = CommandPriority.Low
-+    priority: CommandPriority = CommandPriority.Low,
-+    nzbHash?: string
-   ): Promise<'ok' | 'not_found' | 'unreachable'> {
-     const pool = this.pools.find((p) => p.id === providerId);
-     if (!pool) return 'unreachable';
-@@ -513,9 +532,13 @@ export class LocalSegmentFetcher implements SegmentFetcher {
-         }),
-         signal
-       );
-+      recordArticleRead(nzbHash, pool.config.host, segment.messageId);
-       return 'ok';
-     } catch (err) {
-       if (err instanceof NntpError && err.kind === 'article_not_found') {
-+        // One provider's own live 430: enough for a relay repair on a listed
-+        // host. Not shared `missing` evidence: no other provider was asked.
-+        recordArticleMiss(nzbHash, pool.config.host, segment.messageId);
-         return 'not_found';
-       }
-       return 'unreachable';
-@@ -552,9 +575,11 @@ export class LocalSegmentFetcher implements SegmentFetcher {
-     nzbHash: string | undefined,
-     priority: CommandPriority,
-     run: (conn: NntpConnection) => Promise<{ value: T; bytes: number }>,
--    signal?: AbortSignal
-+    signal?: AbortSignal,
-+    onRead?: (host: string) => void
-   ): Promise<T> {
-     const notFound = new Set<string>();
-+    const notFoundHosts = new Set<string>();
-     const undecodable = new Map<string, YencDecodeError>();
-     let lastTransient: NntpError | null = null;
-     let lastUnreachable: NntpError | null = null;
-@@ -593,6 +618,7 @@ export class LocalSegmentFetcher implements SegmentFetcher {
-           signal,
-         });
-         if (nzbHash) this.affinity.record(nzbHash, pool.id, false, 'body');
-+        onRead?.(pool.config.host);
-         this.stats.record({
-           type: 'segment_fetched',
-           providerId: pool.id,
-@@ -614,6 +640,8 @@ export class LocalSegmentFetcher implements SegmentFetcher {
-         if (signal?.aborted) throw err;
-         if (err instanceof NntpError && err.kind === 'article_not_found') {
-           notFound.add(pool.id);
-+          notFoundHosts.add(pool.config.host);
-+          recordArticleMiss(nzbHash, pool.config.host, segment.messageId);
-           if (nzbHash) this.affinity.record(nzbHash, pool.id, true, 'body');
-           this.stats.record({ type: 'segment_missing', providerId: pool.id });
-           logger.debug(
-@@ -699,9 +727,14 @@ export class LocalSegmentFetcher implements SegmentFetcher {
-       { messageId: segment.messageId, notFoundOn: [...notFound] },
-       'article not found on any provider'
-     );
-+    if (exhausted) recordMissingEvidence(nzbHash, [...notFoundHosts]);
-     throw new ArticleNotFoundError(
-       `article not found on any provider: ${segment.messageId}`,
--      { messageId: segment.messageId, allProviders: exhausted }
-+      {
-+        messageId: segment.messageId,
-+        allProviders: exhausted,
-+        missingOn: exhausted ? [...notFoundHosts] : undefined,
-+      }
-     );
-   }
- 
-diff --git a/packages/core/src/usenet/nzb/model.ts b/packages/core/src/usenet/nzb/model.ts
-index 474b038..fc718b5 100644
---- a/packages/core/src/usenet/nzb/model.ts
-+++ b/packages/core/src/usenet/nzb/model.ts
-@@ -43,6 +43,18 @@ export interface Nzb {
-    * used for caching, stats, and known-dead persistence.
-    */
-   hash: string;
-+  /**
-+   * The dates of the NZB's `<file>` elements as written, before parts listed
-+   * as separate files are merged: the newest one, and whether any had none.
-+   */
-+  postDates?: PostDates;
-+}
-+
-+export interface PostDates {
-+  /** Newest `<file date>`, epoch seconds; undefined when none had one. */
-+  newest?: number;
-+  /** At least one `<file>` had no usable date. */
-+  undated: boolean;
- }
- 
- /** Total declared (encoded) size across all files. */
-diff --git a/packages/core/src/usenet/nzb/parse.ts b/packages/core/src/usenet/nzb/parse.ts
-index f471f0a..528a332 100644
---- a/packages/core/src/usenet/nzb/parse.ts
-+++ b/packages/core/src/usenet/nzb/parse.ts
-@@ -4,6 +4,7 @@ import {
-   Nzb,
-   NzbFile,
-   NzbSegment,
-+  type PostDates,
-   sortSegments,
- } from './model.js';
- import { parseSubjectFilename, parseSubjectPartNumber } from './subject.js';
-@@ -50,12 +51,19 @@ export async function parseNzb(xml: string | Buffer): Promise<Nzb> {
-     }
-     throw err;
-   }
-+  // Taken before merging: a merged file keeps only its first part's date.
-+  const postDates = rawPostDates(doc.files);
-   const scanned = mergeSegmentPerFile(doc.files);
-   const files = scanned.map(buildFile);
-   if (files.length === 0) {
-     throw new Error('Invalid NZB: no files with segments found');
-   }
--  const nzb: Nzb = { files, meta: doc.meta, hash: computeNzbHash(files) };
-+  const nzb: Nzb = {
-+    files,
-+    meta: doc.meta,
-+    hash: computeNzbHash(files),
-+    postDates,
-+  };
-   logger.debug(
-     {
-       nzbHash: nzb.hash,
-@@ -68,6 +76,19 @@ export async function parseNzb(xml: string | Buffer): Promise<Nzb> {
-   return nzb;
- }
- 
-+function rawPostDates(files: ScannedFile[]): PostDates {
-+  let newest: number | undefined;
-+  let undated = false;
-+  for (const f of files) {
-+    if (!f.date || !(f.date > 0)) {
-+      undated = true;
-+      continue;
-+    }
-+    if (newest === undefined || f.date > newest) newest = f.date;
-+  }
-+  return { newest, undated };
-+}
-+
- /**
-  * Repair NZBs that wrap every article in its own `<file>` element instead of
-  * listing a file's articles as `<segment>`s of one `<file>`.
-diff --git a/packages/core/src/usenet/pool/inspect/census.ts b/packages/core/src/usenet/pool/inspect/census.ts
-index c19f4d6..36ac62d 100644
---- a/packages/core/src/usenet/pool/inspect/census.ts
-+++ b/packages/core/src/usenet/pool/inspect/census.ts
-@@ -429,7 +429,8 @@ export function startCensus(
-           seg,
-           providerId,
-           ac.signal,
--          CommandPriority.Idle
-+          CommandPriority.Idle,
-+          nzb.hash
-         )
-       ).catch(() => 'unreachable' as const);
-       if (outcome === 'not_found') lied = true;
-diff --git a/packages/core/src/usenet/pool/multi-provider-pool.ts b/packages/core/src/usenet/pool/multi-provider-pool.ts
-index 85772f8..20f62ad 100644
---- a/packages/core/src/usenet/pool/multi-provider-pool.ts
-+++ b/packages/core/src/usenet/pool/multi-provider-pool.ts
-@@ -538,7 +538,9 @@ export class MultiProviderPool {
-     segment: NzbSegmentRef,
-     providerId: string,
-     signal?: AbortSignal,
--    priority: CommandPriority = CommandPriority.Low
-+    priority: CommandPriority = CommandPriority.Low,
-+    /** The post the segment belongs to, so a live 430 can be recorded. */
-+    nzbHash?: string
-   ): Promise<'ok' | 'not_found' | 'unreachable'> {
-     const releaseGlobal = await this.globalDownloads.acquire(priority, signal);
-     const wire = this.wireTracker();
-@@ -548,7 +550,8 @@ export class MultiProviderPool {
-         providerId,
-         signal,
-         wire.start,
--        priority
-+        priority,
-+        nzbHash
-       );
-     } finally {
-       wire.end();
-diff --git a/packages/core/src/utils/private-addresses.ts b/packages/core/src/utils/private-addresses.ts
-index b449807..37ec292 100644
---- a/packages/core/src/utils/private-addresses.ts
-+++ b/packages/core/src/utils/private-addresses.ts
-@@ -67,6 +67,8 @@ function collect(value: unknown, out: Set<string>, depth = 0): void {
+diff --git a/packages/core/src/utils/http/private-addresses.ts b/packages/core/src/utils/http/private-addresses.ts
+index 8fc4ac328..f3306d78b 100644
+--- a/packages/core/src/utils/http/private-addresses.ts
++++ b/packages/core/src/utils/http/private-addresses.ts
+@@ -67,6 +67,7 @@ function collect(value: unknown, out: Set<string>, depth = 0): void {
   */
  const EXACT_URL_SETTINGS: ReadonlyArray<readonly [string, string]> = [
    ['releaseBlocklist', 'subscriptionUrl'],
 +  ['releaseBlocklist', 'healthReportUrl'],
-+  ['releaseBlocklist', 'retentionRelayUrl'],
  ];
  
  function withoutExactUrlSettings(current: unknown): unknown {

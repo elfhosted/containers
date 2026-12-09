@@ -1,8 +1,120 @@
+diff --git a/packages/core/src/main/implicit-debridge-wrap.test.ts b/packages/core/src/main/implicit-debridge-wrap.test.ts
+new file mode 100644
+index 000000000..05c033514
+--- /dev/null
++++ b/packages/core/src/main/implicit-debridge-wrap.test.ts
+@@ -0,0 +1,106 @@
++import assert from 'node:assert/strict';
++import { before, describe, it, mock } from 'node:test';
++
++const { settingsStore } = await import('../config/index.js');
++const { SettingsRepository } = await import('../db/repositories/settings.js');
++await import('../index.js');
++const { applyPresets } = await import('./setup.js');
++const { constants } = await import('../utils/index.js');
++
++const CAULDRON = 'https://cauldron.example.com';
++
++function context(services: any[], options: Record<string, any> = {}) {
++  return {
++    userData: {
++      services,
++      presets: [
++        {
++          type: 'cauldron',
++          instanceId: 'abc',
++          enabled: true,
++          options: { name: 'Cauldron', url: CAULDRON, ...options },
++        },
++      ],
++    },
++    options: undefined,
++    addons: [],
++    addonInitialisationErrors: [],
++  } as any;
++}
++
++/** The config Cauldron reads from the manifest URL. */
++function cauldronConfig(manifestUrl: string) {
++  const encoded = manifestUrl
++    .slice(CAULDRON.length + 1)
++    .replace(/\/manifest\.json$/, '');
++  return JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
++}
++
++const debridge = (extra: Record<string, any> = {}) => ({
++  id: constants.DEBRIDGE_SERVICE,
++  enabled: true,
++  credentials: { apiKey: 'dg-key' },
++  ...extra,
++});
++const realdebrid = {
++  id: constants.REALDEBRID_SERVICE,
++  enabled: true,
++  credentials: { apiKey: 'rd-key' },
++};
++
++before(async () => {
++  mock.method(SettingsRepository, 'getAll', async () => []);
++  mock.method(SettingsRepository, 'getVersion', async () => 0);
++  await settingsStore.initialise();
++});
++
++describe('a preset that does not know Debridge, for a user who has it', () => {
++  it('Cauldron runs once, in P2P mode, marked for Debridge to resolve', async () => {
++    const ctx = context([debridge()]);
++    await applyPresets(ctx);
++    assert.deepEqual(ctx.addonInitialisationErrors, []);
++    assert.equal(ctx.addons.length, 1);
++    const [addon] = ctx.addons;
++    assert.equal(addon.serviceWrapped, true);
++    assert.equal(addon.implicitlyWrapped, true);
++    assert.equal(addon.identifier, 'DG');
++    assert.equal(addon.preset.id, 'abc');
++    // No provider and no key is handed to the addon.
++    assert.deepEqual(cauldronConfig(addon.manifestUrl).providers, []);
++    assert.ok(!addon.manifestUrl.includes('dg-key'));
++  });
++
++  it('with another builtin service too, that service is left to the wrap as well', async () => {
++    const ctx = context([debridge(), realdebrid]);
++    await applyPresets(ctx);
++    assert.equal(ctx.addons.length, 1);
++    assert.equal(ctx.addons[0].serviceWrapped, true);
++    assert.deepEqual(cauldronConfig(ctx.addons[0].manifestUrl).providers, []);
++  });
++
++  it('without Debridge, the preset uses the services it knows', async () => {
++    const ctx = context([realdebrid]);
++    await applyPresets(ctx);
++    assert.equal(ctx.addons.length, 1);
++    assert.equal(ctx.addons[0].serviceWrapped, undefined);
++    assert.deepEqual(
++      cauldronConfig(ctx.addons[0].manifestUrl).providers.map(
++        (p: any) => p.provider
++      ),
++      ['realdebrid']
++    );
++  });
++
++  it('a Debridge that is off, or not used for torrents, wraps nothing', async () => {
++    for (const service of [
++      debridge({ enabled: false }),
++      debridge({ capabilities: { torrents: false } }),
++    ]) {
++      const ctx = context([service]);
++      await applyPresets(ctx);
++      assert.equal(ctx.addons.length, 1);
++      assert.equal(ctx.addons[0].serviceWrapped, undefined);
++      assert.equal(ctx.addons[0].identifier, 'p2p');
++    }
++  });
++});
 diff --git a/packages/core/src/main/resources.ts b/packages/core/src/main/resources.ts
-index 9943c772..a79a45c4 100644
+index d7cff3030..49a8c2e13 100644
 --- a/packages/core/src/main/resources.ts
 +++ b/packages/core/src/main/resources.ts
-@@ -334,6 +334,20 @@ export async function processStreams(
+@@ -338,6 +338,20 @@ export async function processStreams(
      serviceWrapTimings = resolvedResults.serviceTimings;
    }
  
@@ -24,16 +136,19 @@ index 9943c772..a79a45c4 100644
      await withMediaInfo(
        processedStreams.filter((s) => !preServiceWrapIds.has(s.id))
 diff --git a/packages/core/src/main/serviceWrapper.ts b/packages/core/src/main/serviceWrapper.ts
-index 71bc7865..32600e73 100644
+index 6ebef54dc..5657442c3 100644
 --- a/packages/core/src/main/serviceWrapper.ts
 +++ b/packages/core/src/main/serviceWrapper.ts
-@@ -79,7 +79,18 @@ export async function resolveServiceWrappedStreams(
+@@ -82,7 +82,21 @@ export async function resolveServiceWrappedStreams(
      }
    }
  
 -  if (!userData.serviceWrap?.enabled && serviceWrappedInstanceIds.size === 0) {
 +  const userHasDebridge = (userData.services ?? []).some(
-+    (s) => s.enabled !== false && s.id === constants.DEBRIDGE_SERVICE
++    (s) =>
++      s.enabled !== false &&
++      s.id === constants.DEBRIDGE_SERVICE &&
++      usesCapability(s, 'torrents')
 +  );
 +  const hasWrappableP2P = streams.some(
 +    (s) => s.type === 'p2p' && !!s.torrent?.infoHash
@@ -49,10 +164,10 @@ index 71bc7865..32600e73 100644
  
 diff --git a/packages/core/src/streams/utils.test.ts b/packages/core/src/streams/utils.test.ts
 new file mode 100644
-index 00000000..2320879d
+index 000000000..79ca483b3
 --- /dev/null
 +++ b/packages/core/src/streams/utils.test.ts
-@@ -0,0 +1,154 @@
+@@ -0,0 +1,173 @@
 +import { describe, it } from 'node:test';
 +import assert from 'node:assert/strict';
 +import type { ParsedStream, UserData } from '../db/schemas.js';
@@ -149,6 +264,25 @@ index 00000000..2320879d
 +    );
 +  });
 +
++  it('skips when Debridge is not used for torrents', () => {
++    assert.equal(
++      isServiceWrapEligibleP2PStream(
++        stream({ infoHash: HASH }),
++        {
++          services: [
++            {
++              id: 'debridge',
++              enabled: true,
++              credentials: {},
++              capabilities: { torrents: false },
++            },
++          ],
++        } as unknown as UserData
++      ),
++      false
++    );
++  });
++
 +  it('skips when the user has other services but not Debridge', () => {
 +    assert.equal(
 +      isServiceWrapEligibleP2PStream(
@@ -208,16 +342,17 @@ index 00000000..2320879d
 +  });
 +});
 diff --git a/packages/core/src/streams/utils.ts b/packages/core/src/streams/utils.ts
-index f541bc97..00191535 100644
+index f541bc97a..7cf4382fb 100644
 --- a/packages/core/src/streams/utils.ts
 +++ b/packages/core/src/streams/utils.ts
-@@ -1,4 +1,5 @@
+@@ -1,4 +1,6 @@
  import { ParsedStream, PassthroughStage, UserData } from '../db/schemas.js';
 +import { DEBRIDGE_SERVICE } from '../utils/constants.js';
++import { usesCapability } from '../utils/service-capabilities.js';
  
  /**
   * Check if a stream should passthrough a specific stage.
-@@ -37,7 +38,15 @@ export function isServiceWrapEligibleP2PStream(
+@@ -37,7 +39,18 @@ export function isServiceWrapEligibleP2PStream(
  ): boolean {
    if (stream.type !== 'p2p') return false;
    if (stream.addon.serviceWrapped) return true;
@@ -227,7 +362,10 @@ index f541bc97..00191535 100644
 +    return (
 +      !!stream.torrent?.infoHash &&
 +      (userData.services ?? []).some(
-+        (s) => s.enabled !== false && s.id === DEBRIDGE_SERVICE
++        (s) =>
++          s.enabled !== false &&
++          s.id === DEBRIDGE_SERVICE &&
++          usesCapability(s, 'torrents')
 +      )
 +    );
 +  }
@@ -235,7 +373,7 @@ index f541bc97..00191535 100644
    const serviceWrapPresets = userData.serviceWrap.presets;
    const isPresetInScope =
 diff --git a/packages/core/src/utils/env.ts b/packages/core/src/utils/env.ts
-index 036c6ea8..f1dd494d 100644
+index 19ff27b95..e78984748 100644
 --- a/packages/core/src/utils/env.ts
 +++ b/packages/core/src/utils/env.ts
 @@ -279,6 +279,11 @@ export const Env = cleanEnv(process.env, {

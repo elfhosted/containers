@@ -1,8 +1,8 @@
 diff --git a/packages/core/src/config/schema/builtins.ts b/packages/core/src/config/schema/builtins.ts
-index 6e266a0..915610b 100644
+index 596fd0af5..f36166756 100644
 --- a/packages/core/src/config/schema/builtins.ts
 +++ b/packages/core/src/config/schema/builtins.ts
-@@ -725,6 +725,26 @@ export const builtinsSchema = {
+@@ -720,6 +720,26 @@ export const builtinsSchema = {
        secret: false,
      },
    },
@@ -31,7 +31,7 @@ index 6e266a0..915610b 100644
        schema: urlString,
 diff --git a/packages/core/src/presets/elfcache.ts b/packages/core/src/presets/elfcache.ts
 new file mode 100644
-index 0000000..33edd38
+index 000000000..33edd38bf
 --- /dev/null
 +++ b/packages/core/src/presets/elfcache.ts
 @@ -0,0 +1,98 @@
@@ -134,10 +134,10 @@ index 0000000..33edd38
 +  }
 +}
 diff --git a/packages/core/src/presets/presetManager.ts b/packages/core/src/presets/presetManager.ts
-index b8fb659..d23751b 100644
+index 78ab1b0fc..862e04dd6 100644
 --- a/packages/core/src/presets/presetManager.ts
 +++ b/packages/core/src/presets/presetManager.ts
-@@ -60,6 +60,7 @@ import { TorBoxSearchPreset } from './torboxSearch.js';
+@@ -61,6 +61,7 @@ import { TorBoxSearchPreset } from './torboxSearch.js';
  import { TorznabPreset } from './torznab.js';
  import { AStreamPreset } from './aStream.js';
  import { ZileanPreset } from './zilean.js';
@@ -145,7 +145,7 @@ index b8fb659..d23751b 100644
  import { AnimeToshoPreset } from './animetosho.js';
  import { AnimeToshoNewPreset } from './animeToshoNew.js';
  import { NewznabPreset } from './newznab.js';
-@@ -89,6 +90,7 @@ import { Preset } from './index.js';
+@@ -93,6 +94,7 @@ import { Preset } from './index.js';
  
  let PRESET_LIST: string[] = [
    'custom',
@@ -153,7 +153,7 @@ index b8fb659..d23751b 100644
    'torznab',
    'newznab',
    'aiostreams',
-@@ -319,6 +321,8 @@ export class PresetManager {
+@@ -329,6 +331,8 @@ export class PresetManager {
          return NewznabPreset;
        case 'zilean':
          return ZileanPreset;
@@ -163,10 +163,10 @@ index b8fb659..d23751b 100644
          return AnimeToshoPreset;
        case 'anime-tosho-new':
 diff --git a/packages/core/src/streams/deduplicator.ts b/packages/core/src/streams/deduplicator.ts
-index 12705a5..770b5b2 100644
+index 7ff372d7b..ff0f92f36 100644
 --- a/packages/core/src/streams/deduplicator.ts
 +++ b/packages/core/src/streams/deduplicator.ts
-@@ -440,6 +440,11 @@ class StreamDeduplicator {
+@@ -448,6 +448,11 @@ class StreamDeduplicator {
      const lc = libraryCmp(a, b);
      if (lc !== 0) return lc;
  
@@ -179,12 +179,12 @@ index 12705a5..770b5b2 100644
        this.userData.services
          ?.filter((service) => service.enabled)
 diff --git a/packages/frontend/src/components/menu/save-install.tsx b/packages/frontend/src/components/menu/save-install.tsx
-index 3cf1094..05c08d0 100644
+index e1ef1357e..9815d59dc 100644
 --- a/packages/frontend/src/components/menu/save-install.tsx
 +++ b/packages/frontend/src/components/menu/save-install.tsx
-@@ -1,7 +1,11 @@
- import React from 'react';
+@@ -2,7 +2,11 @@ import React from 'react';
  import { Button } from '@aiostreams/ui/button';
+ import { cn } from '@aiostreams/ui/core/styling';
  import { TextInput } from '@aiostreams/ui/text-input';
 -import { applyMigrations, useUserData } from '@/context/userData';
 +import {
@@ -195,7 +195,7 @@ index 3cf1094..05c08d0 100644
  import {
    createUserConfig,
    deleteUserConfig,
-@@ -1776,9 +1780,18 @@ function Content() {
+@@ -2048,9 +2052,18 @@ export function useSaveInstall({ offerStremio = true } = {}) {
  
    const handleExport = () => {
      try {

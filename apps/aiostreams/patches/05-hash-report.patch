@@ -1,16 +1,16 @@
 diff --git a/packages/core/src/builtins/base/trb.ts b/packages/core/src/builtins/base/trb.ts
-index 5d5e3d96..8f5ee9b4 100644
+index de2dcb586..b103c5134 100644
 --- a/packages/core/src/builtins/base/trb.ts
 +++ b/packages/core/src/builtins/base/trb.ts
 @@ -9,6 +9,7 @@ import {
  import { TrbAPI, TrbCategory, TrbSite, normaliseImdbId } from './trb-api.js';
- import { NZB, UnprocessedTorrent } from '../../debrid/utils.js';
+ import { NZB, Torrent } from '../../debrid/utils.js';
  import { validateInfoHash } from '../utils/debrid.js';
 +import { reportHashes } from '../utils/hashReport.js';
  import { createQueryLimit, getTitleLanguagesForUrl } from '../utils/general.js';
  
  export abstract class TrbBaseAddon<
-@@ -180,6 +181,16 @@ export abstract class TrbBaseAddon<
+@@ -178,6 +179,16 @@ export abstract class TrbBaseAddon<
          type: 'torrent',
        });
      }
@@ -28,7 +28,7 @@ index 5d5e3d96..8f5ee9b4 100644
    }
  }
 diff --git a/packages/core/src/builtins/eztv/addon.ts b/packages/core/src/builtins/eztv/addon.ts
-index c65fcff3..b9a6b56f 100644
+index d9c1e1297..c7bd7c9d7 100644
 --- a/packages/core/src/builtins/eztv/addon.ts
 +++ b/packages/core/src/builtins/eztv/addon.ts
 @@ -18,6 +18,7 @@ import {
@@ -39,7 +39,7 @@ index c65fcff3..b9a6b56f 100644
  
  const logger = createLogger('eztv');
  
-@@ -194,6 +195,15 @@ export class EztvAddon extends BaseDebridAddon<EztvAddonConfig> {
+@@ -192,6 +193,15 @@ export class EztvAddon extends BaseDebridAddon<EztvAddonConfig> {
        });
      }
  
@@ -56,7 +56,7 @@ index c65fcff3..b9a6b56f 100644
    }
  }
 diff --git a/packages/core/src/builtins/knaben/addon.ts b/packages/core/src/builtins/knaben/addon.ts
-index 22bf232b..52e1e9db 100644
+index 2489de7e3..a3a25c3ae 100644
 --- a/packages/core/src/builtins/knaben/addon.ts
 +++ b/packages/core/src/builtins/knaben/addon.ts
 @@ -17,6 +17,7 @@ import {
@@ -67,7 +67,7 @@ index 22bf232b..52e1e9db 100644
  import { createQueryLimit, getTitleLanguagesForUrl } from '../utils/general.js';
  
  const logger = createLogger('knaben');
-@@ -175,6 +176,18 @@ export class KnabenAddon extends BaseDebridAddon<KnabenAddonConfig> {
+@@ -170,6 +171,18 @@ export class KnabenAddon extends BaseDebridAddon<KnabenAddonConfig> {
          type: 'torrent',
        });
      }
@@ -87,7 +87,7 @@ index 22bf232b..52e1e9db 100644
    }
  }
 diff --git a/packages/core/src/builtins/library/matching.ts b/packages/core/src/builtins/library/matching.ts
-index bb9b0fb3..07606b0b 100644
+index 9eb650b6d..96d35a63a 100644
 --- a/packages/core/src/builtins/library/matching.ts
 +++ b/packages/core/src/builtins/library/matching.ts
 @@ -16,6 +16,7 @@ import {
@@ -117,18 +117,18 @@ index bb9b0fb3..07606b0b 100644
          serviceId: service.id,
          totalItems: items.length,
 diff --git a/packages/core/src/builtins/the-pirate-bay/addon.ts b/packages/core/src/builtins/the-pirate-bay/addon.ts
-index 1d08161b..9127dddc 100644
+index d09d04baf..bf26b8e7a 100644
 --- a/packages/core/src/builtins/the-pirate-bay/addon.ts
 +++ b/packages/core/src/builtins/the-pirate-bay/addon.ts
 @@ -4,6 +4,7 @@ import { createLogger, ParsedId } from '../../utils/index.js';
  import ThePirateBayAPI, { getThePirateBayUrl } from './api.js';
- import { NZB, UnprocessedTorrent } from '../../debrid/utils.js';
+ import { NZB, Torrent } from '../../debrid/utils.js';
  import { validateInfoHash } from '../utils/debrid.js';
 +import { reportHashes } from '../utils/hashReport.js';
  import { createQueryLimit, getTitleLanguagesForUrl } from '../utils/general.js';
  
  const logger = createLogger('the-pirate-bay');
-@@ -94,6 +95,15 @@ export class ThePirateBayAddon extends BaseDebridAddon<ThePirateBayAddonConfig>
+@@ -92,6 +93,15 @@ export class ThePirateBayAddon extends BaseDebridAddon<ThePirateBayAddonConfig>
          type: 'torrent',
        });
      }
@@ -146,7 +146,7 @@ index 1d08161b..9127dddc 100644
  }
 diff --git a/packages/core/src/builtins/utils/hashReport.ts b/packages/core/src/builtins/utils/hashReport.ts
 new file mode 100644
-index 00000000..a83f8bcb
+index 000000000..a83f8bcbf
 --- /dev/null
 +++ b/packages/core/src/builtins/utils/hashReport.ts
 @@ -0,0 +1,181 @@
@@ -332,10 +332,10 @@ index 00000000..a83f8bcb
 +  );
 +}
 diff --git a/packages/core/src/config/schema/builtins.ts b/packages/core/src/config/schema/builtins.ts
-index 57d604dc..6fd596a3 100644
+index f36166756..44d5fd759 100644
 --- a/packages/core/src/config/schema/builtins.ts
 +++ b/packages/core/src/config/schema/builtins.ts
-@@ -706,6 +706,56 @@ export const builtinsSchema = {
+@@ -700,6 +700,56 @@ export const builtinsSchema = {
        secret: false,
      },
    },

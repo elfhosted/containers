@@ -1,11 +1,11 @@
 diff --git a/packages/core/src/utils/config.ts b/packages/core/src/utils/config.ts
-index 084d47d..a1a62a6 100644
+index e440570c8..ee1d25beb 100644
 --- a/packages/core/src/utils/config.ts
 +++ b/packages/core/src/utils/config.ts
-@@ -34,6 +34,10 @@ import {
-   validateVariants,
-   withOwnAccountLock,
+@@ -36,6 +36,10 @@ import {
  } from '../variants/runtime.js';
+ import { isOwner, migrateProfiles } from './profiles.js';
+ import { renameLegacyServiceIds } from './service-ids.js';
 +import {
 +  removeDanglingReferences,
 +  removeRetiredPresets,
@@ -13,7 +13,7 @@ index 084d47d..a1a62a6 100644
  import { parseSyncedUrl } from './sync/index.js';
  import { ZodError } from 'zod';
  import {
-@@ -573,6 +577,20 @@ function removeInvalidPresetReferences(config: UserData) {
+@@ -572,6 +576,20 @@ function removeInvalidPresetReferences(config: UserData) {
    return config;
  }
  
@@ -32,9 +32,9 @@ index 084d47d..a1a62a6 100644
 +}
 +
  export function applyMigrations(config: any): UserData {
+   renameLegacyServiceIds(config);
    if (
-     config &&
-@@ -909,7 +927,7 @@ export function applyMigrations(config: any): UserData {
+@@ -921,7 +939,7 @@ export function applyMigrations(config: any): UserData {
      delete config.formatter.definition;
    }
  
@@ -43,16 +43,16 @@ index 084d47d..a1a62a6 100644
  }
  
  async function validateRegexes(config: UserData, skipErrors: boolean = false) {
-@@ -1726,5 +1744,5 @@ export function mergeConfigs(parent: UserData, child: UserData): UserData {
-   } else if (result.jellyfin?.personas) {
-     result.jellyfin = { ...result.jellyfin, personas: undefined };
+@@ -1736,5 +1754,5 @@ export function mergeConfigs(parent: UserData, child: UserData): UserData {
+       }
+     }
    }
--  return withOwnAccountLock(result, child);
-+  return removeDanglingReferences(withOwnAccountLock(result, child));
+-  return result;
++  return removeDanglingReferences(result);
  }
 diff --git a/packages/core/src/utils/retired-presets.test.ts b/packages/core/src/utils/retired-presets.test.ts
 new file mode 100644
-index 0000000..7abc4c5
+index 000000000..7abc4c5c0
 --- /dev/null
 +++ b/packages/core/src/utils/retired-presets.test.ts
 @@ -0,0 +1,196 @@
@@ -254,7 +254,7 @@ index 0000000..7abc4c5
 +});
 diff --git a/packages/core/src/utils/retired-presets.ts b/packages/core/src/utils/retired-presets.ts
 new file mode 100644
-index 0000000..0b72f8d
+index 000000000..0b72f8d74
 --- /dev/null
 +++ b/packages/core/src/utils/retired-presets.ts
 @@ -0,0 +1,94 @@
@@ -353,25 +353,26 @@ index 0000000..0b72f8d
 +  return config;
 +}
 diff --git a/packages/core/src/variants/runtime.ts b/packages/core/src/variants/runtime.ts
-index 2aae45e..44be3a1 100644
+index d4c676714..5b16d033b 100644
 --- a/packages/core/src/variants/runtime.ts
 +++ b/packages/core/src/variants/runtime.ts
-@@ -7,6 +7,7 @@ import type {
-   VariantSelectorLocation,
+@@ -8,6 +8,7 @@ import type {
  } from '../db/schemas.js';
+ import { profileById } from '../utils/profiles.js';
  import { compileRegex } from '../utils/regex.js';
 +import { removeDanglingReferences } from '../utils/retired-presets.js';
  import { RegexAccess } from '../utils/regex-access.js';
  import {
    VariantConditionEvaluator,
-@@ -206,7 +207,9 @@ export function applyVariants(
-   } else if (result.jellyfin?.personas) {
-     result.jellyfin = { ...result.jellyfin, personas: undefined };
+@@ -212,8 +213,9 @@ export function applyVariants(
+     applied.push(variant.id.toLowerCase());
    }
--  const pinned = withOwnAccountLock(result, userData);
-+  const pinned = removeDanglingReferences(
-+    withOwnAccountLock(result, userData)
-+  );
-   pinned.activeVariants = applied;
-   return { userData: pinned, applied, notes };
+ 
+-  result.activeVariants = applied;
+-  return { userData: result, applied, notes };
++  const pruned = removeDanglingReferences(result);
++  pruned.activeVariants = applied;
++  return { userData: pruned, applied, notes };
  }
+ 
+ /**

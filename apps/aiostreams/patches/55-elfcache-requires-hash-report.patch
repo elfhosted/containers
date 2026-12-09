@@ -1,6 +1,6 @@
 diff --git a/packages/core/src/presets/elfcache-hash-report.test.ts b/packages/core/src/presets/elfcache-hash-report.test.ts
 new file mode 100644
-index 0000000..e6cccac
+index 000000000..e6cccaccc
 --- /dev/null
 +++ b/packages/core/src/presets/elfcache-hash-report.test.ts
 @@ -0,0 +1,55 @@
@@ -60,7 +60,7 @@ index 0000000..e6cccac
 +  });
 +});
 diff --git a/packages/core/src/presets/elfcache.ts b/packages/core/src/presets/elfcache.ts
-index 33edd38..dccfeab 100644
+index 33edd38bf..dccfeab68 100644
 --- a/packages/core/src/presets/elfcache.ts
 +++ b/packages/core/src/presets/elfcache.ts
 @@ -73,7 +73,13 @@ export class ElfCachePreset extends TorznabPreset {

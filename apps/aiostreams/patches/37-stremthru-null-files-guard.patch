@@ -1,8 +1,8 @@
 diff --git a/packages/core/src/debrid/stremthru.ts b/packages/core/src/debrid/stremthru.ts
-index 59bd781..d0fbdeb 100644
+index 6f2a5dc97..13adbdd3c 100644
 --- a/packages/core/src/debrid/stremthru.ts
 +++ b/packages/core/src/debrid/stremthru.ts
-@@ -557,26 +557,34 @@ export class StremThruService
+@@ -511,27 +511,35 @@ export class StremThruService
            }
          );
  
@@ -21,6 +21,7 @@ index 59bd781..d0fbdeb 100644
 -              size: file.size,
 -              index: file.index,
 -              mediaInfo: (file as any).media_info,
+-              mediaInfoSource: 'stremthru' as const,
 -              videoHash: (file as any).video_hash,
 -            };
 -          }),
@@ -46,6 +47,7 @@ index 59bd781..d0fbdeb 100644
 +                size: file.size,
 +                index: file.index,
 +                mediaInfo: (file as any).media_info,
++                mediaInfoSource: 'stremthru' as const,
 +                videoHash: (file as any).video_hash,
 +              };
 +            }),

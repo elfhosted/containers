@@ -1,5 +1,5 @@
 diff --git a/packages/core/src/main/resources.ts b/packages/core/src/main/resources.ts
-index 6432a04..ddfdc16 100644
+index 9648d7f6c..a6def64e1 100644
 --- a/packages/core/src/main/resources.ts
 +++ b/packages/core/src/main/resources.ts
 @@ -14,7 +14,12 @@ import { getAddonName } from '../utils/general.js';
@@ -16,7 +16,7 @@ index 6432a04..ddfdc16 100644
  import { buildPlayChain, type FailoverContentType } from './play-chain.js';
  import { resolveServiceWrappedStreams } from './serviceWrapper.js';
  import { resolveRemuxDbMediaInfo } from '../remuxdb/wrap.js';
-@@ -312,6 +317,9 @@ export async function processStreams(
+@@ -316,6 +321,9 @@ export async function processStreams(
      mediaInfoMs += Date.now() - start;
    };
  
@@ -26,7 +26,7 @@ index 6432a04..ddfdc16 100644
    if (isMeta) {
      await ctx.precomputer.precomputeSeaDexOnly(processedStreams, context);
      await withMediaInfo(processedStreams);
-@@ -350,6 +358,7 @@ export async function processStreams(
+@@ -354,6 +362,7 @@ export async function processStreams(
    }
  
    if (resolvedResults.hasNewStreams) {
@@ -36,7 +36,7 @@ index 6432a04..ddfdc16 100644
      );
 diff --git a/packages/core/src/streams/enricher.test.ts b/packages/core/src/streams/enricher.test.ts
 new file mode 100644
-index 0000000..dba0e02
+index 000000000..dba0e02cf
 --- /dev/null
 +++ b/packages/core/src/streams/enricher.test.ts
 @@ -0,0 +1,129 @@
@@ -171,7 +171,7 @@ index 0000000..dba0e02
 +});
 diff --git a/packages/core/src/streams/enricher.ts b/packages/core/src/streams/enricher.ts
 new file mode 100644
-index 0000000..9f8db43
+index 000000000..9f8db432c
 --- /dev/null
 +++ b/packages/core/src/streams/enricher.ts
 @@ -0,0 +1,311 @@
@@ -487,7 +487,7 @@ index 0000000..9f8db43
 +  return enriched;
 +}
 diff --git a/packages/core/src/streams/fetcher.ts b/packages/core/src/streams/fetcher.ts
-index d57f1dd..144d497 100644
+index 0632c16d3..16d8ac764 100644
 --- a/packages/core/src/streams/fetcher.ts
 +++ b/packages/core/src/streams/fetcher.ts
 @@ -14,6 +14,7 @@ import StreamFilter from './filterer.js';
@@ -498,7 +498,7 @@ index d57f1dd..144d497 100644
  import {
    classifyAddonError,
    type AnalyticsDisposition,
-@@ -256,6 +257,8 @@ class StreamFetcher {
+@@ -259,6 +260,8 @@ class StreamFetcher {
        // Now uses context's cached SeaDex data when available
        await this.precompute.precomputeSeaDexOnly(groupStreams, context);
  
@@ -508,7 +508,7 @@ index d57f1dd..144d497 100644
        await resolveStoredMediaInfo(groupStreams, context);
        await resolveRemuxDbMediaInfo(groupStreams, context, this.userData);
 diff --git a/packages/core/src/streams/index.ts b/packages/core/src/streams/index.ts
-index 7753d63..c252bc7 100644
+index 7753d634b..c252bc7c3 100644
 --- a/packages/core/src/streams/index.ts
 +++ b/packages/core/src/streams/index.ts
 @@ -5,6 +5,7 @@ import StreamDeduplicator from './deduplicator.js';

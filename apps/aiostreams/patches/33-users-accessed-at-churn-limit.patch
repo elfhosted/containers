@@ -1,8 +1,8 @@
 diff --git a/packages/core/src/db/repositories/users.ts b/packages/core/src/db/repositories/users.ts
-index edcd2ca..d4a756d 100644
+index 6a7772d9e..ba912891a 100644
 --- a/packages/core/src/db/repositories/users.ts
 +++ b/packages/core/src/db/repositories/users.ts
-@@ -26,6 +26,8 @@ import { LinkedAccountRepository } from './linked-accounts.js';
+@@ -27,6 +27,8 @@ import { LinkedAccountRepository } from './linked-accounts.js';
  const APIError = constants.APIError;
  const logger = createLogger('users');
  
@@ -11,7 +11,7 @@ index edcd2ca..d4a756d 100644
  interface UserRow {
    uuid: string;
    password_hash: string;
-@@ -243,7 +245,7 @@ export class UserRepository {
+@@ -252,7 +254,7 @@ export class UserRepository {
      await db.exec(
        sql`UPDATE users SET accessed_at = CURRENT_TIMESTAMP
             WHERE uuid = ${uuid}
@@ -20,7 +20,7 @@ index edcd2ca..d4a756d 100644
      );
  
      const decryptedConfig = this.decryptConfigWithKey(row.config, key);
-@@ -478,8 +480,9 @@ export class UserRepository {
+@@ -513,8 +515,9 @@ export class UserRepository {
      }
      try {
        const db = getDb();

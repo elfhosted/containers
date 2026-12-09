@@ -1,5 +1,5 @@
 diff --git a/packages/core/src/analytics/index.ts b/packages/core/src/analytics/index.ts
-index d5f978f..917f6fe 100644
+index d5f978f3c..2f069fe9b 100644
 --- a/packages/core/src/analytics/index.ts
 +++ b/packages/core/src/analytics/index.ts
 @@ -1,4 +1,5 @@
@@ -18,7 +18,7 @@ index d5f978f..917f6fe 100644
    feature_key?: string | null;
    /** Anonymised client IP — IPv4 first 3 octets / IPv6 first 3 hextets only. Never a full address. */
    ip_prefix?: string | null;
-@@ -115,14 +115,57 @@ function dayKeyFromMs(ms: number): string {
+@@ -115,14 +115,60 @@ function dayKeyFromMs(ms: number): string {
    return new Date(ms).toISOString().slice(0, 10);
  }
  
@@ -40,7 +40,7 @@ index d5f978f..917f6fe 100644
 +
 +export function fingerprintServiceAccount(
 +  serviceId: string,
-+  credentials: Record<string, string> | undefined | null
++  credentials: Record<string, unknown> | undefined | null
 +): string | null {
 +  if (!serviceId || !credentials) return null;
 +  if (!DEBRID_ACCOUNT_SERVICES.has(serviceId)) return null;
@@ -53,7 +53,10 @@ index d5f978f..917f6fe 100644
 +  const material = declared
 +    .map((cred) => cred.id)
 +    .sort()
-+    .filter((id) => (credentials[id] ?? '').trim() !== '')
++    .filter((id) => {
++      const value = credentials[id];
++      return typeof value === 'string' && value.trim() !== '';
++    })
 +    .map((id) => `${id}=${credentials[id]}`)
 +    .join('|');
 +  if (!material) return null;
@@ -77,7 +80,7 @@ index d5f978f..917f6fe 100644
    if (!uuid) return;
  
    let uuidHash: string;
-@@ -142,8 +185,10 @@ export function sampleConfigFeatures(args: {
+@@ -142,8 +188,10 @@ export function sampleConfigFeatures(args: {
    if (featureSampledToday.has(dedupKey)) return;
    featureSampledToday.add(dedupKey);
  
@@ -89,7 +92,7 @@ index d5f978f..917f6fe 100644
      feature_key: string
    ) => {
      track({
-@@ -151,12 +196,16 @@ export function sampleConfigFeatures(args: {
+@@ -151,12 +199,16 @@ export function sampleConfigFeatures(args: {
        uuid_hash: uuidHash,
        feature_dim,
        feature_key,
@@ -106,7 +109,7 @@ index d5f978f..917f6fe 100644
    if (formatterId) emitOne('formatter', formatterId);
    for (const t of new Set(presetTypes)) {
      if (t) emitOne('preset', t);
-@@ -171,11 +220,10 @@ export function hmac(value: string): string {
+@@ -171,11 +223,10 @@ export function hmac(value: string): string {
      .slice(0, 32);
  }
  
@@ -121,7 +124,7 @@ index d5f978f..917f6fe 100644
  
  /** Map a caught error at a resource stage to a consistent classification. */
 diff --git a/packages/core/src/analytics/repository.ts b/packages/core/src/analytics/repository.ts
-index c439f95..1f789c8 100644
+index c439f95c4..1f789c8fb 100644
 --- a/packages/core/src/analytics/repository.ts
 +++ b/packages/core/src/analytics/repository.ts
 @@ -78,6 +78,87 @@ export const AnalyticsRepository = {
@@ -213,7 +216,7 @@ index c439f95..1f789c8 100644
    async userGrowth(range: AnalyticsRange) {
      const db = getDb();
 diff --git a/packages/core/src/config/bootstrap.ts b/packages/core/src/config/bootstrap.ts
-index 5d9eced..dc3a336 100644
+index 5d9ecedd4..dc3a33651 100644
 --- a/packages/core/src/config/bootstrap.ts
 +++ b/packages/core/src/config/bootstrap.ts
 @@ -7,6 +7,7 @@ import { Env } from '../utils/env.js';
@@ -225,7 +228,7 @@ index 5d9eced..dc3a336 100644
    internalUrl: Env.INTERNAL_URL,
    internalSecret: Env.INTERNAL_SECRET,
 diff --git a/packages/core/src/main/resources.ts b/packages/core/src/main/resources.ts
-index 1295be7..1854477 100644
+index 49a8c2e13..9648d7f6c 100644
 --- a/packages/core/src/main/resources.ts
 +++ b/packages/core/src/main/resources.ts
 @@ -47,6 +47,7 @@ import {
@@ -236,7 +239,7 @@ index 1295be7..1854477 100644
    hmac,
    sampleConfigFeatures,
    track,
-@@ -1022,8 +1023,13 @@ export async function getStreams(
+@@ -1026,8 +1027,13 @@ export async function getStreams(
  
    if (ctx.userData?.uuid) {
      const serviceIds: string[] = [];
@@ -251,7 +254,7 @@ index 1295be7..1854477 100644
      }
      const presetTypes: string[] = [];
      for (const p of ctx.userData.presets ?? []) {
-@@ -1032,6 +1038,7 @@ export async function getStreams(
+@@ -1036,6 +1042,7 @@ export async function getStreams(
      sampleConfigFeatures({
        uuid: ctx.userData.uuid,
        serviceIds,
@@ -260,7 +263,7 @@ index 1295be7..1854477 100644
        presetTypes,
      });
 diff --git a/packages/core/src/utils/env.ts b/packages/core/src/utils/env.ts
-index af6f108..a708f9c 100644
+index 053ad2cf5..0b41c0d71 100644
 --- a/packages/core/src/utils/env.ts
 +++ b/packages/core/src/utils/env.ts
 @@ -247,6 +247,10 @@ export const Env = cleanEnv(process.env, {
@@ -276,7 +279,7 @@ index af6f108..a708f9c 100644
      example: 'Generate using: openssl rand -hex 32',
 diff --git a/packages/server/src/metrics.ts b/packages/server/src/metrics.ts
 new file mode 100644
-index 0000000..f542e2c
+index 000000000..f542e2caf
 --- /dev/null
 +++ b/packages/server/src/metrics.ts
 @@ -0,0 +1,189 @@
@@ -470,7 +473,7 @@ index 0000000..f542e2c
 +  server = null;
 +}
 diff --git a/packages/server/src/server.ts b/packages/server/src/server.ts
-index 6eea378..01ae330 100644
+index 85c676d21..8570120a3 100644
 --- a/packages/server/src/server.ts
 +++ b/packages/server/src/server.ts
 @@ -11,6 +11,7 @@ import {
@@ -481,18 +484,18 @@ index 6eea378..01ae330 100644
  
  import {
    Env,
-@@ -453,6 +454,7 @@ async function start() {
-     startAnalytics();
+@@ -542,6 +543,7 @@ async function start() {
+     void torrentEngine();
      await startNfsShare();
      await startFuseMount();
 +    startMetricsServer();
      const server = app.listen(appConfig.bootstrap.port, (error) => {
        if (error) {
          logger.error('Failed to start server:', error);
-@@ -477,6 +479,7 @@ async function shutdown() {
-   stopMetricsHistory();
+@@ -567,6 +569,7 @@ async function shutdown() {
    await stopFuseMount().catch(() => undefined);
    await stopNfsShare().catch(() => undefined);
+   await stopEngine().catch(() => undefined);
 +  await stopMetricsServer().catch(() => undefined);
    // Write live sessions out so the next boot doesn't reclaim them as stale.
    streamRegistry.closeAll('stale');
