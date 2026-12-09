@@ -1,8 +1,8 @@
 diff --git a/packages/core/src/builtins/base/nab/api.ts b/packages/core/src/builtins/base/nab/api.ts
-index 1b9223c..ee77042 100644
+index 77cd1a7a2..2cefe5cbd 100644
 --- a/packages/core/src/builtins/base/nab/api.ts
 +++ b/packages/core/src/builtins/base/nab/api.ts
-@@ -169,6 +169,10 @@ type NabRequestResult<
+@@ -182,6 +182,10 @@ type NabRequestResult<
    K extends NabRequestKind,
  > = K extends 'caps' ? Capabilities : SearchResponse<N>;
  
@@ -13,32 +13,31 @@ index 1b9223c..ee77042 100644
  // --- Connection test ---
  const NAB_TEST_TIMEOUT = 15000;
  
-@@ -244,6 +248,7 @@ export class BaseNabApi<N extends NabNamespace> {
-   private readonly params: Record<string, string>;
+@@ -257,17 +261,20 @@ export class BaseNabApi<N extends NabNamespace> {
+   private readonly params: Record<string, string> = {};
    private readonly userAgent: string;
    private readonly httpProxy: string | undefined;
 +  private readonly disableReplay: boolean;
  
    constructor(
      public readonly namespace: N,
-@@ -251,11 +256,13 @@ export class BaseNabApi<N extends NabNamespace> {
+     logger: Logger,
      private readonly baseUrl: string,
      private readonly apiKey?: string,
-     private readonly apiPath: string = '/api',
--    params: Record<string, string | number | boolean> = {}
-+    params: Record<string, string | number | boolean> = {},
+-    private readonly apiPath: string = '/api'
++    private readonly apiPath: string = '/api',
 +    options: NabApiOptions = {}
    ) {
      this.logger = logger;
      this.baseUrl = this.removeTrailingSlash(baseUrl);
      this.apiPath = this.removeTrailingSlash(apiPath);
 +    this.disableReplay = options.disableReplay ?? false;
-     this.params = Object.fromEntries(
-       Object.entries(params).map(([key, value]) => [key, String(value)])
-     );
-@@ -423,20 +430,48 @@ export class BaseNabApi<N extends NabNamespace> {
-     url.search = searchParams.toString();
-     const urlString = url.toString();
+     const apiPathUrl = new URL(this.baseUrl + this.apiPath);
+     // append any search params from the apiPath to this.params
+     if (apiPathUrl.search) {
+@@ -441,20 +448,51 @@ export class BaseNabApi<N extends NabNamespace> {
+     const order = kind === 'caps' ? style.caps : style.search;
+     const urlString = `${this.baseUrl}${this.apiPath}?${formatNabQuery(style, order, query, this.params, this.apiKey)}`;
  
 -    this.logger.info(
 -      `Making ${this.namespace} request to: ${makeUrlLogSafe(urlString)}`
@@ -69,6 +68,7 @@ index 1b9223c..ee77042 100644
 -        context: this.namespace,
 -      });
 +      const headers = this.getHeaders();
++      const url = new URL(urlString);
 +      const response = shouldUseReplay
 +        ? await makeRequest(appConfig.builtins.nab.replayEndpoint!, {
 +            method: 'POST',
@@ -92,18 +92,25 @@ index 1b9223c..ee77042 100644
 +            headers,
 +            timeout: timeout ?? appConfig.builtins.nab.searchTimeout,
 +            forceProxy: this.httpProxy,
++            // `[newznab]`/`[torznab]` overrides apply on top of getHeaders()
++            // (legacy nab.userAgent) inside makeRequest.
 +            context: this.namespace,
 +          });
  
        const {
          body,
 diff --git a/packages/core/src/builtins/newznab/addon.ts b/packages/core/src/builtins/newznab/addon.ts
-index 47e5aa9..7c5d1f4 100644
+index cbc94210a..d5bdd6253 100644
 --- a/packages/core/src/builtins/newznab/addon.ts
 +++ b/packages/core/src/builtins/newznab/addon.ts
-@@ -10,7 +10,11 @@ import {
+@@ -1,11 +1,15 @@
+ import { z } from 'zod';
+ import { ParsedId } from '../../utils/id-parser.js';
+-import { constants, createLogger } from '../../utils/index.js';
++import { appConfig, constants, createLogger } from '../../utils/index.js';
+ import { Torrent, NZB } from '../../debrid/index.js';
  import { SearchMetadata } from '../base/debrid.js';
- import { hashNzbUrl } from '../../debrid/utils.js';
+ import { hashNzbUrl, prowlarrNzbHash } from '../../debrid/utils.js';
  import { toUnixSeconds, usenetKey } from '../../release-blocklist/index.js';
 -import { BaseNabApi, SearchResultItem } from '../base/nab/api.js';
 +import {
@@ -114,22 +121,25 @@ index 47e5aa9..7c5d1f4 100644
  import {
    BaseNabAddon,
    NabAddonConfigSchema,
-@@ -29,9 +33,10 @@ class NewznabApi extends BaseNabApi<'newznab'> {
-     baseUrl: string,
-     apiKey?: string,
-     apiPath?: string,
--    extraParams?: Record<string, string | number | boolean>
-+    extraParams?: Record<string, string | number | boolean>,
+@@ -17,8 +21,13 @@ import { ageInHoursSince, proxyNzbs } from '../utils/general.js';
+ const logger = createLogger('newznab');
+ 
+ class NewznabApi extends BaseNabApi<'newznab'> {
+-  constructor(baseUrl: string, apiKey?: string, apiPath?: string) {
+-    super('newznab', logger, baseUrl, apiKey, apiPath);
++  constructor(
++    baseUrl: string,
++    apiKey?: string,
++    apiPath?: string,
 +    options?: NabApiOptions
-   ) {
--    super('newznab', logger, baseUrl, apiKey, apiPath, extraParams);
-+    super('newznab', logger, baseUrl, apiKey, apiPath, extraParams, options);
++  ) {
++    super('newznab', logger, baseUrl, apiKey, apiPath, options);
    }
  }
  
-@@ -55,6 +60,30 @@ interface HealthProxyConfig {
-   extraParams: Record<string, string | number | boolean>;
- }
+@@ -27,6 +36,31 @@ export const NewznabAddonConfigSchema = NabAddonConfigSchema.extend({
+ });
+ export type NewznabAddonConfig = z.infer<typeof NewznabAddonConfigSchema>;
  
 +let hasLoggedReplayError = false;
 +
@@ -155,41 +165,27 @@ index 47e5aa9..7c5d1f4 100644
 +  }
 +};
 +
++
  // Addon class
  export class NewznabAddon extends BaseNabAddon<NewznabAddonConfig, NewznabApi> {
    readonly name = 'Newznab';
-@@ -62,6 +91,7 @@ export class NewznabAddon extends BaseNabAddon<NewznabAddonConfig, NewznabApi> {
+@@ -34,6 +68,7 @@ export class NewznabAddon extends BaseNabAddon<NewznabAddonConfig, NewznabApi> {
    readonly id = 'newznab';
    readonly logger = logger;
    readonly api: NewznabApi;
-+  private readonly disableReplayEndpoints: boolean;
++
    constructor(userData: NewznabAddonConfig, clientIp?: string) {
      super(userData, NewznabAddonConfigSchema, clientIp);
  
-@@ -74,6 +104,7 @@ export class NewznabAddon extends BaseNabAddon<NewznabAddonConfig, NewznabApi> {
+@@ -46,6 +81,7 @@ export class NewznabAddon extends BaseNabAddon<NewznabAddonConfig, NewznabApi> {
              constants.ALTMOUNT_SERVICE,
-             constants.STREMIO_NNTP_SERVICE,
+             constants.NNTP_SERVICE,
              constants.STREMTHRU_NEWZ_SERVICE,
 +            constants.DEBRIDGE_SERVICE,
              constants.AIOSTREAMS_SERVICE,
            ].includes(s.id)
        )
-@@ -83,11 +114,13 @@ export class NewznabAddon extends BaseNabAddon<NewznabAddonConfig, NewznabApi> {
-       );
-     }
-     const zyclopsHealthProxyConfig = this.buildZyclopsHealthProxyConfig();
-+    this.disableReplayEndpoints = Boolean(zyclopsHealthProxyConfig);
-     this.api = new NewznabApi(
-       zyclopsHealthProxyConfig?.endpoint ?? this.userData.url,
-       this.userData.apiKey,
-       zyclopsHealthProxyConfig?.path ?? this.userData.apiPath,
--      zyclopsHealthProxyConfig?.extraParams
-+      zyclopsHealthProxyConfig?.extraParams,
-+      { disableReplay: this.disableReplayEndpoints }
-     );
-   }
- 
-@@ -174,19 +207,35 @@ export class NewznabAddon extends BaseNabAddon<NewznabAddonConfig, NewznabApi> {
+@@ -69,21 +105,41 @@ export class NewznabAddon extends BaseNabAddon<NewznabAddonConfig, NewznabApi> {
      const nzbs: NZB[] = [];
      for (const result of results) {
        const enclosure = this.getEnclosure(result);
@@ -198,15 +194,22 @@ index 47e5aa9..7c5d1f4 100644
 +      const enclosureUrl = enclosure?.url;
 +      if (!enclosureUrl) continue;
 +
-+      const nzbUrl = this.disableReplayEndpoints
-+        ? enclosureUrl
-+        : buildReplayDownloadUrl(enclosureUrl);
++      const nzbUrl = buildReplayDownloadUrl(enclosureUrl);
        if (seenNzbs.has(nzbUrl)) continue;
        seenNzbs.add(nzbUrl);
  
-       const zyclopsHealth = result.newznab?.zyclopsHealth?.toString();
--      const md5 = hashNzbUrl(nzbUrl);
-+      const md5 = hashNzbUrl(enclosureUrl);
++      // Hashed by the indexer's own link, so a forwarded and a direct result
++      // mint one hash.
+       const hash =
+         result.prowlarrindexer && result.guid
+-          ? prowlarrNzbHash(nzbUrl, result.prowlarrindexer.name, result.guid)
+-          : hashNzbUrl(nzbUrl);
++          ? prowlarrNzbHash(
++              enclosureUrl,
++              result.prowlarrindexer.name,
++              result.guid
++            )
++          : hashNzbUrl(enclosureUrl);
  
        let date = result.pubDate?.toString();
        if (typeof result.newznab?.usenetdate === 'string') {
@@ -228,7 +231,7 @@ index 47e5aa9..7c5d1f4 100644
        const parsedMediaInfo = parseNabParsedFileInfo({
          audioLanguages: result.newznab?.language,
          subtitleLanguages: result.newznab?.subs,
-@@ -205,7 +254,7 @@ export class NewznabAddon extends BaseNabAddon<NewznabAddonConfig, NewznabApi> {
+@@ -102,7 +158,7 @@ export class NewznabAddon extends BaseNabAddon<NewznabAddonConfig, NewznabApi> {
          size:
            result.size ??
            (result.newznab?.size ? Number(result.newznab.size) : undefined) ??
@@ -237,59 +240,8 @@ index 47e5aa9..7c5d1f4 100644
            0,
          type: 'usenet',
          parsedMediaInfo,
-@@ -245,23 +294,33 @@ export class NewznabAddon extends BaseNabAddon<NewznabAddonConfig, NewznabApi> {
-         url: appConfig.bootstrap.baseUrl,
-         credentials: auth,
-       });
--      const nzbsToProxy = nzbs.map((nzb) => ({
--        url: nzb.nzb,
--        filename: nzb.title,
--      }));
--      const proxiedUrls = await proxy.generateUrls(
--        nzbsToProxy.map(({ url, filename }) => ({
--          url,
--          filename: filename || url.split('/').pop(),
--          type: 'nzb',
--        })),
--        false // don't encrypt NZB URLs to make sure the URLs stay the same.
--      );
--      if (!proxiedUrls || 'error' in proxiedUrls) {
--        throw new Error('Failed to proxy NZBs: ' + proxiedUrls?.error || '');
--      }
--      for (let i = 0; i < nzbs.length; i++) {
--        nzbs[i].nzb = proxiedUrls[i];
-+      let zyclopsOrigin: string | undefined;
-+      try {
-+        zyclopsOrigin = new URL(appConfig.nzbProxy.zyclopsHealthProxyEndpoint)
-+          .origin;
-+      } catch {}
-+      const nzbsToProxy = nzbs.filter((nzb) => {
-+        try {
-+          return new URL(nzb.nzb).origin !== zyclopsOrigin;
-+        } catch {
-+          return true;
-+        }
-+      });
-+      if (nzbsToProxy.length > 0) {
-+        const proxiedUrls = await proxy.generateUrls(
-+          nzbsToProxy.map(({ nzb, title }) => ({
-+            url: nzb,
-+            filename: title || nzb.split('/').pop(),
-+            type: 'nzb',
-+          })),
-+          false
-+        );
-+        if (!proxiedUrls || 'error' in proxiedUrls) {
-+          throw new Error('Failed to proxy NZBs: ' + proxiedUrls?.error || '');
-+        }
-+        nzbsToProxy.forEach((nzb, i) => {
-+          nzb.nzb = proxiedUrls[i];
-+        });
-       }
-     }
-     return nzbs;
-@@ -294,7 +353,7 @@ export class NewznabAddon extends BaseNabAddon<NewznabAddonConfig, NewznabApi> {
-     return stream;
+@@ -140,7 +196,7 @@ export class NewznabAddon extends BaseNabAddon<NewznabAddonConfig, NewznabApi> {
+     return [];
    }
  
 -  private getEnclosure(result: any) {
@@ -298,10 +250,10 @@ index 47e5aa9..7c5d1f4 100644
        e.type?.toLowerCase().includes('nzb')
      );
 diff --git a/packages/core/src/config/schema/builtins.ts b/packages/core/src/config/schema/builtins.ts
-index aefcf10..b28545d 100644
+index 4fcd7a90c..596fd0af5 100644
 --- a/packages/core/src/config/schema/builtins.ts
 +++ b/packages/core/src/config/schema/builtins.ts
-@@ -684,6 +684,26 @@ export const builtinsSchema = {
+@@ -679,6 +679,26 @@ export const builtinsSchema = {
        requiresRestart: false,
        secret: false,
      },
@@ -329,7 +281,7 @@ index aefcf10..b28545d 100644
    zilean: {
      url: {
 diff --git a/packages/core/src/debrid/usenet-stream-base.ts b/packages/core/src/debrid/usenet-stream-base.ts
-index b313e3d..0b41352 100644
+index b313e3d33..0b413528d 100644
 --- a/packages/core/src/debrid/usenet-stream-base.ts
 +++ b/packages/core/src/debrid/usenet-stream-base.ts
 @@ -254,10 +254,11 @@ export class SABnzbdApi {
@@ -384,7 +336,7 @@ index b313e3d..0b41352 100644
        start?: number;
 diff --git a/packages/core/src/debrid/utils.nzbhash.base.test.ts b/packages/core/src/debrid/utils.nzbhash.base.test.ts
 new file mode 100644
-index 0000000..72003cb
+index 000000000..72003cb48
 --- /dev/null
 +++ b/packages/core/src/debrid/utils.nzbhash.base.test.ts
 @@ -0,0 +1,50 @@
@@ -440,7 +392,7 @@ index 0000000..72003cb
 +});
 diff --git a/packages/core/src/debrid/utils.nzbhash.test.ts b/packages/core/src/debrid/utils.nzbhash.test.ts
 new file mode 100644
-index 0000000..a2c077e
+index 000000000..b613d3c78
 --- /dev/null
 +++ b/packages/core/src/debrid/utils.nzbhash.test.ts
 @@ -0,0 +1,134 @@
@@ -519,7 +471,7 @@ index 0000000..a2c077e
 +    const nested = proxied(forwarded(proxied(enclosure)));
 +    assert.equal(unwrapNzbUrl(nested), enclosure);
 +    assert.equal(hashNzbUrl(nested), hashNzbUrl(enclosure));
-+    assert.equal(canonicalNzbHash(nested).known, true);
++    assert.equal(canonicalNzbHash(nested).stable, true);
 +  });
 +
 +  it('hashes a forwarded NZB by the indexer link behind it', () => {
@@ -528,7 +480,7 @@ index 0000000..a2c077e
 +      hashNzbUrl(forwarded(forwarded(enclosure))),
 +      hashNzbUrl(enclosure)
 +    );
-+    assert.equal(canonicalNzbHash(forwarded(enclosure)).known, true);
++    assert.equal(canonicalNzbHash(forwarded(enclosure)).stable, true);
 +  });
 +
 +  it('keeps distinct NZBs distinct through the wrapper', () => {
@@ -579,11 +531,11 @@ index 0000000..a2c077e
 +  });
 +});
 diff --git a/packages/core/src/debrid/utils.ts b/packages/core/src/debrid/utils.ts
-index 296abeb..084e657 100644
+index 1ce8bdd75..fca500cb8 100644
 --- a/packages/core/src/debrid/utils.ts
 +++ b/packages/core/src/debrid/utils.ts
-@@ -85,6 +85,19 @@ const md5 = (value: string): string =>
- function shapedNzbUrl(url: string): string | undefined {
+@@ -89,6 +89,23 @@ const md5 = (value: string): string =>
+ function shapeOf(url: string): { url: string; stable: boolean } | undefined {
    try {
      const u = new URL(url);
 +    // Our forwarding wrapper: the link it carries identifies the release, so
@@ -597,12 +549,16 @@ index 296abeb..084e657 100644
 +      for (const key of Array.from(u.searchParams.keys())) {
 +        if (!keep.has(key)) u.searchParams.delete(key);
 +      }
-+      return u.toString();
++      // As stable as the link it carries.
++      return {
++        url: u.toString(),
++        stable: shapeOf(forwarded.inner)?.stable ?? false,
++      };
 +    }
      const pathName = u.pathname.replace(/\/$/, '');
      for (const shape of NZB_URL_SHAPES) {
        if (!pathName.endsWith(shape.pathSuffix)) continue;
-@@ -111,12 +124,91 @@ export function hashNzbUrl(url: string, clean: boolean = true): string {
+@@ -119,6 +136,85 @@ export function hashNzbUrl(url: string, clean: boolean = true): string {
    return md5(shaped ?? url);
  }
  
@@ -685,21 +641,116 @@ index 296abeb..084e657 100644
 +  return current;
 +}
 +
- /** {@link hashNzbUrl}'s default, and whether the URL had a known shape. */
- export function canonicalNzbHash(url: string): {
+ /**
+  * {@link hashNzbUrl}'s default, and whether it names the NZB beyond one
+  * search.
+@@ -127,7 +223,7 @@ export function canonicalNzbHash(url: string): {
    hash: string;
-   known: boolean;
+   stable: boolean;
  } {
 -  const source = unwrapProxyUrl(url);
 +  const source = unwrapNzbUrl(url);
-   const shaped = shapedNzbUrl(source);
-   return shaped
-     ? { hash: md5(shaped), known: true }
-diff --git a/packages/core/src/utils/http.cooldown.test.ts b/packages/core/src/utils/http.cooldown.test.ts
+   const shape = shapeOf(source);
+   return shape
+     ? { hash: md5(shape.url), stable: shape.stable }
+diff --git a/packages/core/src/utils/http/cooldown.ts b/packages/core/src/utils/http/cooldown.ts
+index 8c9f52560..9f672b07d 100644
+--- a/packages/core/src/utils/http/cooldown.ts
++++ b/packages/core/src/utils/http/cooldown.ts
+@@ -6,10 +6,15 @@ import {
+ } from '../index.js';
+ import type { Response } from 'undici';
+ import { createLogger } from '../../logging/logger.js';
++import { config as appConfig } from '../../config/index.js';
+ import { shouldProxy } from './dispatcher.js';
+ import type { HeaderReader } from './headers.js';
+ import type { FetchContext } from './overrides.js';
+-import { makeUrlLogSafe, takeBasicAuthFromUrl } from './url.js';
++import {
++  makeUrlLogSafe,
++  rewriteRequestUrl,
++  takeBasicAuthFromUrl,
++} from './url.js';
+ 
+ const logger = createLogger('http');
+ const COOLDOWN_BASE_SECONDS = 5;
+@@ -95,10 +100,48 @@ export function cooldownKey(
+   };
+ }
+ 
++/**
++ * The URL whose origin and credentials identify a request for cooldowns.
++ * Forwarded NZB downloads carry their target in the `url` parameter of the
++ * forwarding URL; keyed on the forwarding endpoint, one upstream's 429 would
++ * hold back every indexer and account routed through it.
++ */
++export function cooldownTargetUrl(
++  urlObj: URL,
++  forwardingDownloadUrl: string | null | undefined,
++  explicitTarget?: string
++): URL {
++  try {
++    if (explicitTarget) return new URL(explicitTarget);
++    if (!forwardingDownloadUrl) return urlObj;
++    const base = new URL(forwardingDownloadUrl);
++    if (urlObj.origin !== base.origin || urlObj.pathname !== base.pathname) {
++      return urlObj;
++    }
++    const inner = urlObj.searchParams.get('url');
++    return inner ? new URL(inner) : urlObj;
++  } catch {
++    return urlObj;
++  }
++}
++
++// Request URLs reach the cooldown check already rewritten, so the base they
++// are matched against is rewritten the same way.
++function forwardingDownloadBase(): string | undefined {
++  const base = appConfig.builtins.nab.replayDownloadUrl;
++  if (!base) return undefined;
++  try {
++    return rewriteRequestUrl(new URL(base)).toString();
++  } catch {
++    return undefined;
++  }
++}
++
+ interface CooldownOptions {
+   forceProxy?: string;
+   context?: FetchContext;
+   ignoreCooldown?: boolean;
++  cooldownContext?: FetchContext;
+ }
+ 
+ function getEgress(urlObj: URL, options: CooldownOptions): string {
+@@ -110,13 +153,19 @@ function getEgress(urlObj: URL, options: CooldownOptions): string {
+ export async function checkCooldown(
+   urlObj: URL,
+   headers: HeaderReader,
+-  options: CooldownOptions
++  options: CooldownOptions,
++  explicitTarget?: string
+ ): Promise<CooldownKey> {
+-  const cooldown = cooldownKey(
++  const target = cooldownTargetUrl(
+     urlObj,
++    forwardingDownloadBase(),
++    explicitTarget
++  );
++  const cooldown = cooldownKey(
++    target,
+     headers,
+     getEgress(urlObj, options),
+-    options.context
++    options.cooldownContext ?? options.context
+   );
+   if (options.ignoreCooldown) return cooldown;
+   const entry = await cooldowns.get(cooldown.key);
+diff --git a/packages/core/src/utils/http/forwarding-cooldown.test.ts b/packages/core/src/utils/http/forwarding-cooldown.test.ts
 new file mode 100644
-index 0000000..7048077
+index 000000000..445079819
 --- /dev/null
-+++ b/packages/core/src/utils/http.cooldown.test.ts
++++ b/packages/core/src/utils/http/forwarding-cooldown.test.ts
 @@ -0,0 +1,188 @@
 +import assert from 'node:assert/strict';
 +import { describe, it, mock } from 'node:test';
@@ -716,10 +767,10 @@ index 0000000..7048077
 +  'https://forwarder.test': 'http://forwarder.internal:8080',
 +});
 +
-+const { settingsStore } = await import('../config/index.js');
-+const { SettingsRepository } = await import('../db/repositories/settings.js');
++const { settingsStore } = await import('../../config/index.js');
++const { SettingsRepository } = await import('../../db/repositories/settings.js');
 +const { cooldownKey, cooldownTargetUrl, makeRequest, RateLimitedError } =
-+  await import('./http.js');
++  await import('./index.js');
 +
 +const FORWARDER = 'https://forwarder.example/nzb';
 +
@@ -889,12 +940,24 @@ index 0000000..7048077
 +    );
 +  });
 +});
-diff --git a/packages/core/src/utils/http.ts b/packages/core/src/utils/http.ts
-index b25693c..25bdc28 100644
---- a/packages/core/src/utils/http.ts
-+++ b/packages/core/src/utils/http.ts
-@@ -109,6 +109,18 @@ export interface RequestOptions {
-   rawOptions?: RequestInit;
+diff --git a/packages/core/src/utils/http/index.ts b/packages/core/src/utils/http/index.ts
+index 3b374aef6..bac01f92e 100644
+--- a/packages/core/src/utils/http/index.ts
++++ b/packages/core/src/utils/http/index.ts
+@@ -3,6 +3,7 @@ export {
+   RateLimitedError,
+   parseRetryAfter,
+   cooldownKey,
++  cooldownTargetUrl,
+   type CooldownKey,
+ } from './cooldown.js';
+ export * from './overrides.js';
+diff --git a/packages/core/src/utils/http/request.ts b/packages/core/src/utils/http/request.ts
+index aa25aae19..66741c6f8 100644
+--- a/packages/core/src/utils/http/request.ts
++++ b/packages/core/src/utils/http/request.ts
+@@ -56,6 +56,18 @@ export interface RequestOptions {
+   redirect?: 'follow' | 'manual';
    /** Still arms 429 cooldowns, but is never refused by one. */
    ignoreCooldown?: boolean;
 +  /**
@@ -911,75 +974,8 @@ index b25693c..25bdc28 100644
 +  cooldownContext?: FetchContext;
  }
  
- const CREDENTIAL_PARAM = /apikey|api_key|token|secret|password|passwd|passkey/i;
-@@ -162,6 +174,43 @@ export function cooldownKey(
-   };
- }
- 
-+/**
-+ * The URL whose origin and credentials identify a request for cooldowns.
-+ * Forwarded NZB downloads carry their target in the `url` parameter of the
-+ * forwarding URL; keyed on the forwarding endpoint, one upstream's 429 would
-+ * hold back every indexer and account routed through it.
-+ */
-+export function cooldownTargetUrl(
-+  urlObj: URL,
-+  forwardingDownloadUrl: string | null | undefined,
-+  explicitTarget?: string
-+): URL {
-+  try {
-+    if (explicitTarget) return new URL(explicitTarget);
-+    if (!forwardingDownloadUrl) return urlObj;
-+    const base = new URL(forwardingDownloadUrl);
-+    if (urlObj.origin !== base.origin || urlObj.pathname !== base.pathname) {
-+      return urlObj;
-+    }
-+    const inner = urlObj.searchParams.get('url');
-+    return inner ? new URL(inner) : urlObj;
-+  } catch {
-+    return urlObj;
-+  }
-+}
-+
-+// Request URLs reach the cooldown check already rewritten, so the base they
-+// are matched against is rewritten the same way.
-+function forwardingDownloadBase(): string | undefined {
-+  const base = appConfig.builtins.nab.replayDownloadUrl;
-+  if (!base) return undefined;
-+  try {
-+    return rewriteRequestUrl(new URL(base)).toString();
-+  } catch {
-+    return undefined;
-+  }
-+}
-+
- function getEgress(urlObj: URL, options: RequestOptions): string {
-   if (options.forceProxy) return options.forceProxy;
-   const { useProxy, proxyIndex } = shouldProxy(urlObj, options.context);
-@@ -171,13 +220,19 @@ function getEgress(urlObj: URL, options: RequestOptions): string {
- async function checkCooldown(
-   urlObj: URL,
-   headers: Headers,
--  options: RequestOptions
-+  options: RequestOptions,
-+  explicitTarget?: string
- ): Promise<CooldownKey> {
--  const cooldown = cooldownKey(
-+  const target = cooldownTargetUrl(
-     urlObj,
-+    forwardingDownloadBase(),
-+    explicitTarget
-+  );
-+  const cooldown = cooldownKey(
-+    target,
-     headers,
-     getEgress(urlObj, options),
--    options.context
-+    options.cooldownContext ?? options.context
-   );
-   if (options.ignoreCooldown) return cooldown;
-   const entry = await cooldowns.get(cooldown.key);
-@@ -236,7 +291,12 @@ export async function makeRequest(url: string, options: RequestOptions) {
+ const STANDARD_METHODS = ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT'];
+@@ -79,7 +91,12 @@ export async function makeRequest(url: string, options: RequestOptions) {
  
    // Checked before recursion accounting so an active cooldown isn't
    // misreported as a possible recursive request.

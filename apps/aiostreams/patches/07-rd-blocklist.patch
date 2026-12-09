@@ -1,6 +1,6 @@
 diff --git a/packages/core/src/debrid/rdBlocklist.ts b/packages/core/src/debrid/rdBlocklist.ts
 new file mode 100644
-index 0000000..a6f3a0a
+index 000000000..9643b1a2a
 --- /dev/null
 +++ b/packages/core/src/debrid/rdBlocklist.ts
 @@ -0,0 +1,39 @@
@@ -45,7 +45,7 @@ index 0000000..a6f3a0a
 +}
 diff --git a/packages/core/src/debrid/stremthru.checkcache.test.ts b/packages/core/src/debrid/stremthru.checkcache.test.ts
 new file mode 100644
-index 0000000..cd249a1
+index 000000000..6441d2361
 --- /dev/null
 +++ b/packages/core/src/debrid/stremthru.checkcache.test.ts
 @@ -0,0 +1,66 @@
@@ -116,7 +116,7 @@ index 0000000..cd249a1
 +  });
 +});
 diff --git a/packages/core/src/debrid/stremthru.ts b/packages/core/src/debrid/stremthru.ts
-index b2e1905..7a372dd 100644
+index cb9dfaa18..3d1f6484b 100644
 --- a/packages/core/src/debrid/stremthru.ts
 +++ b/packages/core/src/debrid/stremthru.ts
 @@ -20,6 +20,7 @@ import {
@@ -127,7 +127,7 @@ index b2e1905..7a372dd 100644
  import {
    DebridServiceConfig,
    DebridDownload,
-@@ -144,7 +145,10 @@ export class StremThruService
+@@ -146,7 +147,10 @@ export class StremThruService
    private async checkCacheGet(
      hash: string
    ): Promise<DebridDownload | undefined> {
@@ -139,7 +139,7 @@ index b2e1905..7a372dd 100644
    }
  
    private async checkCacheGetMany(
-@@ -159,7 +163,9 @@ export class StremThruService
+@@ -161,7 +165,9 @@ export class StremThruService
          ))
        );
      }
@@ -151,7 +151,7 @@ index b2e1905..7a372dd 100644
  
    private async checkCacheSet(debridDownload: DebridDownload): Promise<void> {
 diff --git a/packages/core/src/streams/filterer.ts b/packages/core/src/streams/filterer.ts
-index 14b1f7f..c20857c 100644
+index ad19fa755..2968baa8b 100644
 --- a/packages/core/src/streams/filterer.ts
 +++ b/packages/core/src/streams/filterer.ts
 @@ -46,6 +46,19 @@ const formatReleaseDate = (date: string | Date): string => {
@@ -174,7 +174,7 @@ index 14b1f7f..c20857c 100644
  
  interface Reason {
    total: number;
-@@ -1545,6 +1558,16 @@ class StreamFilterer {
+@@ -1557,6 +1570,16 @@ class StreamFilterer {
  
        const file = stream.parsedFile;
  

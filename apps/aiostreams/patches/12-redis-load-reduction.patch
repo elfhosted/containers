@@ -1,8 +1,8 @@
 diff --git a/packages/core/src/debrid/stremthru.checkcache.test.ts b/packages/core/src/debrid/stremthru.checkcache.test.ts
-index cd249a1..bc128d7 100644
+index 6441d2361..061c98b0b 100644
 --- a/packages/core/src/debrid/stremthru.checkcache.test.ts
 +++ b/packages/core/src/debrid/stremthru.checkcache.test.ts
-@@ -58,3 +58,16 @@ describe('StremThru check cache: RD filename blocklist', () => {
+@@ -64,3 +64,16 @@ describe('StremThru check cache: RD filename blocklist', () => {
      assert.equal(item?.status, 'cached');
    });
  });
@@ -20,10 +20,10 @@ index cd249a1..bc128d7 100644
 +  });
 +});
 diff --git a/packages/core/src/debrid/stremthru.ts b/packages/core/src/debrid/stremthru.ts
-index 96dc8ce..363eab2 100644
+index b08eecc25..d13f34091 100644
 --- a/packages/core/src/debrid/stremthru.ts
 +++ b/packages/core/src/debrid/stremthru.ts
-@@ -145,6 +145,9 @@ export class StremThruService
+@@ -147,6 +147,9 @@ export class StremThruService
    private async checkCacheGet(
      hash: string
    ): Promise<DebridDownload | undefined> {
@@ -33,7 +33,7 @@ index 96dc8ce..363eab2 100644
      const cached = await StremThruService.checkCache.get(
        this.checkCacheKey(hash)
      );
-@@ -154,6 +157,9 @@ export class StremThruService
+@@ -156,6 +159,9 @@ export class StremThruService
    private async checkCacheGetMany(
      hashes: string[]
    ): Promise<(DebridDownload | undefined)[]> {
@@ -43,7 +43,7 @@ index 96dc8ce..363eab2 100644
      const results: (DebridDownload | undefined)[] = [];
      for (let i = 0; i < hashes.length; i += CHECK_CACHE_READ_BATCH) {
        const batch = hashes.slice(i, i + CHECK_CACHE_READ_BATCH);
-@@ -169,6 +175,9 @@ export class StremThruService
+@@ -171,6 +177,9 @@ export class StremThruService
    }
  
    private async checkCacheSet(debridDownload: DebridDownload): Promise<void> {
@@ -54,7 +54,7 @@ index 96dc8ce..363eab2 100644
        await StremThruService.checkCache.set(
          this.checkCacheKey(debridDownload.hash!),
 diff --git a/packages/core/src/debrid/usenet-stream-base.ts b/packages/core/src/debrid/usenet-stream-base.ts
-index 0b41352..cce611e 100644
+index 0b413528d..cce611e33 100644
 --- a/packages/core/src/debrid/usenet-stream-base.ts
 +++ b/packages/core/src/debrid/usenet-stream-base.ts
 @@ -470,7 +470,9 @@ export abstract class UsenetStreamService implements UsenetDebridService {

@@ -1,5 +1,5 @@
 diff --git a/packages/core/src/analytics/index.ts b/packages/core/src/analytics/index.ts
-index 917f6fe..1c5ffd5 100644
+index 2f069fe9b..e876fa85f 100644
 --- a/packages/core/src/analytics/index.ts
 +++ b/packages/core/src/analytics/index.ts
 @@ -79,6 +79,20 @@ export interface AnalyticsEvent {
@@ -35,7 +35,7 @@ index 917f6fe..1c5ffd5 100644
    }
    return null;
 diff --git a/packages/core/src/analytics/repository.ts b/packages/core/src/analytics/repository.ts
-index 1f789c8..1590112 100644
+index 1f789c8fb..1590112fc 100644
 --- a/packages/core/src/analytics/repository.ts
 +++ b/packages/core/src/analytics/repository.ts
 @@ -145,6 +145,25 @@ export const AnalyticsRepository = {
@@ -80,7 +80,7 @@ index 1f789c8..1590112 100644
    },
  
 diff --git a/packages/core/src/config/schema/analytics.ts b/packages/core/src/config/schema/analytics.ts
-index e3979f8..6a91e36 100644
+index e3979f873..6a91e366a 100644
 --- a/packages/core/src/config/schema/analytics.ts
 +++ b/packages/core/src/config/schema/analytics.ts
 @@ -23,6 +23,16 @@ export const analyticsSchema = {
@@ -101,7 +101,7 @@ index e3979f8..6a91e36 100644
      schema: positiveInt,
      default: 7,
 diff --git a/packages/server/src/metrics.ts b/packages/server/src/metrics.ts
-index f542e2c..17f8c74 100644
+index f542e2caf..17f8c74dd 100644
 --- a/packages/server/src/metrics.ts
 +++ b/packages/server/src/metrics.ts
 @@ -143,6 +143,28 @@ export async function collect(): Promise<string> {

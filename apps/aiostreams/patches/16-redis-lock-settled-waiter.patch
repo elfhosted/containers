@@ -1,8 +1,8 @@
 diff --git a/packages/core/src/utils/distributed-lock.ts b/packages/core/src/utils/distributed-lock.ts
-index dcbffd6..45231ee 100644
+index 8e303e2eb..c155cc603 100644
 --- a/packages/core/src/utils/distributed-lock.ts
 +++ b/packages/core/src/utils/distributed-lock.ts
-@@ -263,6 +263,9 @@ export class DistributedLock {
+@@ -265,6 +265,9 @@ export class DistributedLock {
      // Waiter logic
      return new Promise((resolve, reject) => {
        let timeoutId: NodeJS.Timeout;
@@ -12,7 +12,7 @@ index dcbffd6..45231ee 100644
  
        const cleanup = () => {
          clearTimeout(timeoutId);
-@@ -273,6 +276,8 @@ export class DistributedLock {
+@@ -275,6 +278,8 @@ export class DistributedLock {
        };
  
        const subscriber = (message: string) => {
@@ -21,7 +21,7 @@ index dcbffd6..45231ee 100644
          cleanup();
          const storedResult: StoredResult<T> = parseLockResult(message);
          if (storedResult.error) {
-@@ -287,6 +292,8 @@ export class DistributedLock {
+@@ -289,6 +294,8 @@ export class DistributedLock {
        };
  
        const onTimeout = () => {
@@ -30,7 +30,7 @@ index dcbffd6..45231ee 100644
          cleanup();
          const errorMessage = `Timed out waiting for redis lock on key: ${key}`;
          logger.error(errorMessage);
-@@ -299,7 +306,7 @@ export class DistributedLock {
+@@ -301,7 +308,7 @@ export class DistributedLock {
            // Double-check the lock's existence to handle race conditions.
            this.redis!.get(redisKey)
              .then((lockValue) => {
@@ -39,7 +39,7 @@ index dcbffd6..45231ee 100644
                  /*
                   * The holder finished between the failed acquire and the
                   * subscription, so nothing was published to wait for. Running
-@@ -308,6 +315,7 @@ export class DistributedLock {
+@@ -310,6 +317,7 @@ export class DistributedLock {
                  logger.debug(
                    `Lock for key ${key} was released before subscription completed; running it here.`
                  );
@@ -49,7 +49,7 @@ index dcbffd6..45231ee 100644
                    (result) => resolve({ result, cached: false }),
 diff --git a/packages/core/src/utils/distributed-lock.waiter.test.ts b/packages/core/src/utils/distributed-lock.waiter.test.ts
 new file mode 100644
-index 0000000..205fa95
+index 000000000..205fa95bc
 --- /dev/null
 +++ b/packages/core/src/utils/distributed-lock.waiter.test.ts
 @@ -0,0 +1,74 @@

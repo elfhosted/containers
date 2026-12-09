@@ -1,5 +1,5 @@
 diff --git a/packages/core/src/builtins/utils/hashReport.ts b/packages/core/src/builtins/utils/hashReport.ts
-index a83f8bc..545ecf2 100644
+index a83f8bcbf..545ecf256 100644
 --- a/packages/core/src/builtins/utils/hashReport.ts
 +++ b/packages/core/src/builtins/utils/hashReport.ts
 @@ -42,24 +42,36 @@ function buildPayloads(

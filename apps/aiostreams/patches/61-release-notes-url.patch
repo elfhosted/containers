@@ -1,0 +1,454 @@
+diff --git a/packages/core/src/config/release-notes.test.ts b/packages/core/src/config/release-notes.test.ts
+new file mode 100644
+index 000000000..6dc36b64d
+--- /dev/null
++++ b/packages/core/src/config/release-notes.test.ts
+@@ -0,0 +1,55 @@
++import assert from 'node:assert/strict';
++import { before, beforeEach, describe, it, mock } from 'node:test';
++
++const { config, settingsStore } = await import('./index.js');
++const { SettingsRepository } = await import('../db/repositories/settings.js');
++
++const NAMES = ['CHANGELOG_URL', 'RELEASES_URL'] as const;
++
++async function setEnv(values: Partial<Record<(typeof NAMES)[number], string>>) {
++  for (const name of NAMES) delete process.env[name];
++  Object.assign(process.env, values);
++  await settingsStore.reload();
++}
++
++before(async () => {
++  mock.method(SettingsRepository, 'getAll', async () => []);
++  mock.method(SettingsRepository, 'getVersion', async () => 0);
++  await settingsStore.initialise();
++});
++
++beforeEach(() => setEnv({}));
++
++describe('where release notes are loaded from', () => {
++  it('defaults to the project changelog and release feed', () => {
++    assert.equal(
++      config.branding.changelogUrl,
++      'https://aiostreams.org/api/changelog.json'
++    );
++    assert.equal(
++      config.branding.releasesUrl,
++      'https://api.github.com/repos/viren070/aiostreams/releases'
++    );
++  });
++
++  it('can be set to another source', async () => {
++    await setEnv({
++      CHANGELOG_URL: 'https://notes.example/changelog.json',
++      RELEASES_URL: 'https://feed.example/releases',
++    });
++    assert.equal(
++      config.branding.changelogUrl,
++      'https://notes.example/changelog.json'
++    );
++    assert.equal(config.branding.releasesUrl, 'https://feed.example/releases');
++  });
++
++  it('an empty value turns that source off, and only that one', async () => {
++    await setEnv({ CHANGELOG_URL: '' });
++    assert.equal(config.branding.changelogUrl, null);
++    assert.notEqual(config.branding.releasesUrl, null);
++    await setEnv({ RELEASES_URL: '  ' });
++    assert.equal(config.branding.releasesUrl, null);
++    assert.notEqual(config.branding.changelogUrl, null);
++  });
++});
+diff --git a/packages/core/src/config/schema/branding.ts b/packages/core/src/config/schema/branding.ts
+index 25897f5b2..b3a7c79ef 100644
+--- a/packages/core/src/config/schema/branding.ts
++++ b/packages/core/src/config/schema/branding.ts
+@@ -1,4 +1,5 @@
+ import { z } from 'zod';
++import { optionalUrlString } from './helpers.js';
+ import type { RuntimeConfigSection } from '../types.js';
+ 
+ const nullableString = z.string().nullable();
+@@ -66,4 +67,26 @@ export const brandingSchema = {
+     requiresRestart: false,
+     secret: false,
+   },
++  changelogUrl: {
++    schema: optionalUrlString,
++    default: 'https://aiostreams.org/api/changelog.json' as string | null,
++    label: 'Changelog',
++    description:
++      "Where the configuration page and the dashboard load the changelog from: a JSON list of entries, newest first. Leave empty to show no changelog.",
++    env: 'CHANGELOG_URL',
++    requiresRestart: false,
++    secret: false,
++  },
++  releasesUrl: {
++    schema: optionalUrlString,
++    default: 'https://api.github.com/repos/viren070/aiostreams/releases' as
++      | string
++      | null,
++    label: 'Release feed',
++    description:
++      "The GitHub releases feed the configuration page and the dashboard read to list releases and tell when a newer one is out. Leave empty to list none and skip the check.",
++    env: 'RELEASES_URL',
++    requiresRestart: false,
++    secret: false,
++  },
+ } as const satisfies RuntimeConfigSection;
+diff --git a/packages/core/src/db/schemas.ts b/packages/core/src/db/schemas.ts
+index 2e634b2d9..fbf83e0d9 100644
+--- a/packages/core/src/db/schemas.ts
++++ b/packages/core/src/db/schemas.ts
+@@ -1978,6 +1978,11 @@ const StatusResponseSchema = z.object({
+     community: z.object({
+       url: z.string().nullable(),
+     }),
++    /** Where release notes are loaded from; null for a source turned off. */
++    releaseNotes: z.object({
++      changelogUrl: z.string().nullable(),
++      releasesUrl: z.string().nullable(),
++    }),
+     /** Read by the community site to confirm who runs a listed instance. */
+     communityListing: z.string().optional(),
+     oidc: z.object({
+diff --git a/packages/frontend/src/app/dashboard/overview/_components/version-card.tsx b/packages/frontend/src/app/dashboard/overview/_components/version-card.tsx
+index 9d2d897a6..d21c8676e 100644
+--- a/packages/frontend/src/app/dashboard/overview/_components/version-card.tsx
++++ b/packages/frontend/src/app/dashboard/overview/_components/version-card.tsx
+@@ -10,6 +10,7 @@ import {
+   ReleaseChannel,
+   docsEntryUrl,
+   findDocsEntry,
++  releaseNotesOf,
+ } from '@/lib/changelog';
+ import { docsChangelogQuery } from '@/lib/queries';
+ import {
+@@ -67,10 +68,16 @@ function dotted(items: React.ReactNode[]): React.ReactNode {
+ function LatestReading({
+   channel,
+   releases,
++  checked,
+ }: {
+   channel: ReleaseChannel;
+   releases: UseReleases;
++  /** Whether this instance has a release feed to check. */
++  checked: boolean;
+ }) {
++  if (!checked) {
++    return <Reading label="Latest" value="—" hint="Not checked here" />;
++  }
+   if (channel === 'dev') {
+     return (
+       <Reading label="Latest" value="—" hint="Not checked on dev builds" />
+@@ -123,8 +130,9 @@ function LatestReading({
+ 
+ export function VersionCard({ status }: { status: StatusResponse }) {
+   const { tag, channel, commit } = status;
+-  const releases = useReleases(tag, channel, true);
+-  const docs = useQuery(docsChangelogQuery);
++  const releaseNotes = releaseNotesOf(status);
++  const releases = useReleases(tag, channel, true, releaseNotes.releasesUrl);
++  const docs = useQuery(docsChangelogQuery(releaseNotes.changelogUrl));
+   const [drawerOpen, setDrawerOpen] = React.useState(false);
+ 
+   const builtAt = Date.parse(status.buildTime);
+@@ -176,7 +184,11 @@ export function VersionCard({ status }: { status: StatusResponse }) {
+               ),
+             ])}
+           />
+-          <LatestReading channel={channel} releases={releases} />
++          <LatestReading
++            channel={channel}
++            releases={releases}
++            checked={!!releaseNotes.releasesUrl}
++          />
+           <Reading
+             label={
+               entry
+@@ -203,7 +215,7 @@ export function VersionCard({ status }: { status: StatusResponse }) {
+                   Changelog
+                 </ExternalLink>
+               ),
+-              channel !== 'dev' && (
++              channel !== 'dev' && releaseNotes.releasesUrl && (
+                 <button
+                   type="button"
+                   onClick={() => setDrawerOpen(true)}
+diff --git a/packages/frontend/src/components/menu/about/index.tsx b/packages/frontend/src/components/menu/about/index.tsx
+index be09632b2..98010866c 100644
+--- a/packages/frontend/src/components/menu/about/index.tsx
++++ b/packages/frontend/src/components/menu/about/index.tsx
+@@ -15,7 +15,7 @@ import {
+   type AppliedTemplateUpdate,
+ } from '@/hooks/templates/loader';
+ import { useQuery } from '@tanstack/react-query';
+-import { ReleaseChannel } from '@/lib/changelog';
++import { ReleaseChannel, releaseNotesOf } from '@/lib/changelog';
+ import { docsChangelogQuery } from '@/lib/queries';
+ import { useReleases } from '@/components/shared/releases/use-releases';
+ 
+@@ -66,7 +66,8 @@ export function AboutContent() {
+   const [deepLinkTemplateId, setDeepLinkTemplateId] = React.useState<
+     string | undefined
+   >();
+-  const docs = useQuery(docsChangelogQuery);
++  const releaseNotes = releaseNotesOf(status);
++  const docs = useQuery(docsChangelogQuery(releaseNotes.changelogUrl));
+   const docsEntries = docs.data ?? [];
+ 
+   const hasOpenedUpdateModalRef = React.useRef(false);
+@@ -84,7 +85,12 @@ export function AboutContent() {
+   const discordUrl = 'https://discord.viren070.me';
+   const customHtml = status?.settings?.customHtml;
+ 
+-  const releases = useReleases(version, channel, true);
++  const releases = useReleases(
++    version,
++    channel,
++    true,
++    releaseNotes.releasesUrl
++  );
+ 
+   const hasConfig =
+     (userData.presets ?? []).length > 0 ||
+diff --git a/packages/frontend/src/components/shared/releases/use-releases.ts b/packages/frontend/src/components/shared/releases/use-releases.ts
+index 107c1556c..875e85109 100644
+--- a/packages/frontend/src/components/shared/releases/use-releases.ts
++++ b/packages/frontend/src/components/shared/releases/use-releases.ts
+@@ -31,6 +31,7 @@ export interface UseReleases {
+ }
+ 
+ async function collect(
++  feedUrl: string,
+   channel: ReleaseChannel,
+   fromPage: number,
+   maxPages: number
+@@ -40,7 +41,7 @@ async function collect(
+   let more = true;
+ 
+   for (let i = 0; i < maxPages; i++) {
+-    const result = await fetchReleasePage(page);
++    const result = await fetchReleasePage(feedUrl, page);
+     collected.push(
+       ...result.releases.filter((release) =>
+         releaseMatchesChannel(release.tag_name, channel)
+@@ -66,19 +67,22 @@ async function collect(
+ export function useReleases(
+   version: string,
+   channel: ReleaseChannel,
+-  enabled: boolean
++  enabled: boolean,
++  /** The release feed; with none, nothing is loaded. */
++  feedUrl: string | null
+ ): UseReleases {
+   const query = useInfiniteQuery({
+-    queryKey: ['github-releases', channel],
++    queryKey: ['github-releases', feedUrl, channel],
+     queryFn: ({ pageParam }) =>
+       collect(
++        feedUrl!,
+         channel,
+         pageParam,
+         pageParam === 1 ? MAX_PAGES_INITIAL : MAX_PAGES_PER_LOAD
+       ),
+     initialPageParam: 1,
+     getNextPageParam: (last) => (last.more ? last.page : undefined),
+-    enabled: enabled && channel !== 'dev',
++    enabled: enabled && !!feedUrl && channel !== 'dev',
+     // A refetch replays every loaded page.
+     staleTime: Infinity,
+   });
+diff --git a/packages/frontend/src/lib/__tests__/release-notes.test.ts b/packages/frontend/src/lib/__tests__/release-notes.test.ts
+new file mode 100644
+index 000000000..f5b251669
+--- /dev/null
++++ b/packages/frontend/src/lib/__tests__/release-notes.test.ts
+@@ -0,0 +1,86 @@
++import { afterEach, describe, expect, it, vi } from 'vitest';
++import {
++  fetchDocsChangelog,
++  fetchReleasePage,
++  releaseNotesOf,
++} from '../changelog';
++import { docsChangelogQuery } from '../queries';
++
++const status = (releaseNotes: unknown) =>
++  ({ settings: { releaseNotes } }) as never;
++
++function answer(body: unknown, headers: Record<string, string> = {}) {
++  const fetched = vi.fn(
++    async (_url: unknown) =>
++      new Response(JSON.stringify(body), { status: 200, headers })
++  );
++  vi.stubGlobal('fetch', fetched);
++  return fetched;
++}
++
++afterEach(() => {
++  vi.unstubAllGlobals();
++});
++
++describe('where release notes are loaded from', () => {
++  it('is what the instance set', () => {
++    expect(
++      releaseNotesOf(
++        status({
++          changelogUrl: 'https://notes.example/changelog.json',
++          releasesUrl: 'https://feed.example/releases',
++        })
++      )
++    ).toEqual({
++      changelogUrl: 'https://notes.example/changelog.json',
++      releasesUrl: 'https://feed.example/releases',
++    });
++  });
++
++  it('is nowhere for a source left empty, and before the status loads', () => {
++    const none = { changelogUrl: null, releasesUrl: null };
++    expect(
++      releaseNotesOf(status({ changelogUrl: null, releasesUrl: '' }))
++    ).toEqual(none);
++    expect(releaseNotesOf(null)).toEqual(none);
++    // A server from before the setting says nothing about it.
++    expect(releaseNotesOf({ settings: {} } as never)).toEqual(none);
++  });
++});
++
++describe('the changelog', () => {
++  it('is read from the URL given', async () => {
++    const fetched = answer([{ title: 'v1', version: 'v1.0.0' }]);
++    const entries = await fetchDocsChangelog(
++      'https://notes.example/changelog.json'
++    );
++    expect(entries).toHaveLength(1);
++    expect(fetched.mock.calls.map(([url]) => String(url))).toEqual([
++      'https://notes.example/changelog.json',
++    ]);
++  });
++
++  it('is not asked for when no URL is set', () => {
++    expect(docsChangelogQuery(null).enabled).toBe(false);
++    expect(docsChangelogQuery('https://notes.example/c.json').enabled).toBe(
++      true
++    );
++  });
++
++  it('is kept apart per URL', () => {
++    expect(docsChangelogQuery('https://a.example/c.json').queryKey).not.toEqual(
++      docsChangelogQuery('https://b.example/c.json').queryKey
++    );
++  });
++});
++
++describe('the release feed', () => {
++  it('is paged from the URL given', async () => {
++    const fetched = answer([], { link: '<x>; rel="next"' });
++    const page = await fetchReleasePage('https://feed.example/releases', 3);
++    expect(page).toEqual({ releases: [], hasNextPage: true });
++    expect(fetched.mock.calls.map(([url]) => String(url))).toEqual([
++      'https://feed.example/releases?per_page=100&page=3',
++    ]);
++  });
++});
+diff --git a/packages/frontend/src/lib/changelog.ts b/packages/frontend/src/lib/changelog.ts
+index a1c39c299..6b5e080cc 100644
+--- a/packages/frontend/src/lib/changelog.ts
++++ b/packages/frontend/src/lib/changelog.ts
+@@ -1,3 +1,4 @@
++import type { StatusResponse } from '@aiostreams/core';
+ import { hasConfigSessionCookie } from './api';
+ 
+ export const DOCS_BASE_URL = 'https://aiostreams.org';
+@@ -107,15 +108,29 @@ export function docsEntryUrl(entry: DocsChangelogEntry): string {
+  * The hand-written changelog. One small static JSON from the docs CDN, rather
+  * than a hundred release bodies from the GitHub API.
+  */
+-export async function fetchDocsChangelog(): Promise<DocsChangelogEntry[]> {
+-  const response = await fetch(`${DOCS_BASE_URL}/api/changelog.json`);
++export async function fetchDocsChangelog(
++  url: string
++): Promise<DocsChangelogEntry[]> {
++  const response = await fetch(url);
+   if (!response.ok) throw new Error(`HTTP ${response.status}`);
+   const data = await response.json();
+   return Array.isArray(data) ? (data as DocsChangelogEntry[]) : [];
+ }
+ 
+-const GITHUB_RELEASES_URL =
+-  'https://api.github.com/repos/viren070/aiostreams/releases';
++/**
++ * Where this instance loads release notes from. A source its settings leave
++ * empty is null: nothing is loaded from it.
++ */
++export function releaseNotesOf(status: StatusResponse | null | undefined): {
++  changelogUrl: string | null;
++  releasesUrl: string | null;
++} {
++  const sources = status?.settings.releaseNotes;
++  return {
++    changelogUrl: sources?.changelogUrl || null,
++    releasesUrl: sources?.releasesUrl || null,
++  };
++}
+ 
+ export interface ReleasePage {
+   releases: GithubRelease[];
+@@ -127,10 +142,14 @@ export interface ReleasePage {
+  * a page of 100 can hold only a handful of the channel the caller wants — the
+  * caller pages until it has enough rather than assuming one page is enough.
+  */
+-export async function fetchReleasePage(page: number): Promise<ReleasePage> {
+-  const response = await fetch(
+-    `${GITHUB_RELEASES_URL}?per_page=100&page=${page}`
+-  );
++export async function fetchReleasePage(
++  feedUrl: string,
++  page: number
++): Promise<ReleasePage> {
++  const url = new URL(feedUrl);
++  url.searchParams.set('per_page', '100');
++  url.searchParams.set('page', String(page));
++  const response = await fetch(url);
+   if (!response.ok) {
+     throw new Error(
+       response.status === 403
+diff --git a/packages/frontend/src/lib/queries.ts b/packages/frontend/src/lib/queries.ts
+index 1628d4f89..6cac1bfb8 100644
+--- a/packages/frontend/src/lib/queries.ts
++++ b/packages/frontend/src/lib/queries.ts
+@@ -28,11 +28,14 @@ export const statusQuery = queryOptions({
+   retry: false,
+ });
+ 
+-export const docsChangelogQuery = queryOptions({
+-  queryKey: ['docs-changelog'] as const,
+-  queryFn: fetchDocsChangelog,
+-  staleTime: Infinity,
+-});
++/** The changelog at `url`; with none set, nothing is loaded. */
++export const docsChangelogQuery = (url: string | null) =>
++  queryOptions({
++    queryKey: ['docs-changelog', url] as const,
++    queryFn: () => fetchDocsChangelog(url!),
++    enabled: !!url,
++    staleTime: Infinity,
++  });
+ 
+ // 401s without a session, which is a normal state on the configure page.
+ export const configProfilesQuery = queryOptions({
+diff --git a/packages/server/src/routes/api/status.ts b/packages/server/src/routes/api/status.ts
+index d802eb7a4..c27bda430 100644
+--- a/packages/server/src/routes/api/status.ts
++++ b/packages/server/src/routes/api/status.ts
+@@ -83,6 +83,10 @@ const statusInfo = async (): Promise<StatusResponse> => {
+       community: {
+         url: appConfig.community.url,
+       },
++      releaseNotes: {
++        changelogUrl: appConfig.branding.changelogUrl,
++        releasesUrl: appConfig.branding.releasesUrl,
++      },
+       communityListing: appConfig.community.listingToken ?? undefined,
+       // Public endpoint: the button renders pre-auth, so nothing identifying
+       // the provider goes here.

@@ -1,8 +1,8 @@
 diff --git a/packages/core/src/main/resources.ts b/packages/core/src/main/resources.ts
-index ddfdc16d..c70d9e44 100644
+index 9648d7f6c..080b8f7f2 100644
 --- a/packages/core/src/main/resources.ts
 +++ b/packages/core/src/main/resources.ts
-@@ -27,7 +27,10 @@ import { resolveStoredMediaInfo } from '../media-info/lookup.js';
+@@ -22,7 +22,10 @@ import { resolveStoredMediaInfo } from '../media-info/lookup.js';
  import { idsFromVideoId, onPreloadRedirect } from '../media-info/play.js';
  import { PLAYBACK_PATH_PREFIX, withPlayPath } from '../debrid/utils.js';
  import type { ContributionIds } from '../media-info/contribute.js';
@@ -14,7 +14,7 @@ index ddfdc16d..c70d9e44 100644
  import type { PrecomputeSubTimings } from '../streams/precomputer.js';
  import { StreamSelector } from '../parser/streamExpression.js';
  import type {
-@@ -293,6 +296,7 @@ export async function processStreams(
+@@ -292,6 +295,7 @@ export async function processStreams(
      limitMs: number;
      selMs: number;
    };
@@ -22,7 +22,7 @@ index ddfdc16d..c70d9e44 100644
  }> {
    const { type, id } = context;
    let processedStreams = streams;
-@@ -302,6 +306,7 @@ export async function processStreams(
+@@ -301,6 +305,7 @@ export async function processStreams(
    let serviceWrapMs = 0;
    let serviceWrapTimings: Record<string, ServiceWrapServiceTiming> | undefined;
    let mediaInfoMs = 0;
@@ -30,7 +30,7 @@ index ddfdc16d..c70d9e44 100644
    let filterMs = 0;
    let deduplicationMs = 0;
    let precomputeMs = 0;
-@@ -342,6 +347,9 @@ export async function processStreams(
+@@ -338,6 +343,9 @@ export async function processStreams(
    if (resolvedResults.serviceTimings) {
      serviceWrapTimings = resolvedResults.serviceTimings;
    }
@@ -40,7 +40,7 @@ index ddfdc16d..c70d9e44 100644
  
    if (Env.PROHIBIT_P2P_STREAMS) {
      const beforeCount = processedStreams.length;
-@@ -547,6 +555,7 @@ export async function processStreams(
+@@ -542,6 +550,7 @@ export async function processStreams(
        limitMs,
        selMs,
      },
@@ -48,7 +48,7 @@ index ddfdc16d..c70d9e44 100644
    };
  }
  
-@@ -997,7 +1006,9 @@ export async function getStreams(
+@@ -992,7 +1001,9 @@ export async function getStreams(
        },
        finalStreams,
        fetchMs,
@@ -60,10 +60,10 @@ index ddfdc16d..c70d9e44 100644
    );
  
 diff --git a/packages/core/src/main/serviceWrapper.ts b/packages/core/src/main/serviceWrapper.ts
-index 32600e73..9953fafd 100644
+index 5657442c3..fdcddba3b 100644
 --- a/packages/core/src/main/serviceWrapper.ts
 +++ b/packages/core/src/main/serviceWrapper.ts
-@@ -22,6 +22,7 @@ import { StreamContext } from '../streams/context.js';
+@@ -25,6 +25,7 @@ import { StreamContext } from '../streams/context.js';
  import { isServiceWrapEligibleP2PStream } from '../streams/utils.js';
  import { parseTorrentTitleCached } from '../parser/title.js';
  import { PresetManager } from '../presets/presetManager.js';
@@ -71,7 +71,7 @@ index 32600e73..9953fafd 100644
  
  const logger = createLogger('serviceWrapper');
  
-@@ -30,6 +31,16 @@ export interface ServiceWrapResult {
+@@ -33,6 +34,16 @@ export interface ServiceWrapResult {
    errors: ServiceWrapError[];
    hasNewStreams: boolean;
    serviceTimings?: Record<string, ServiceWrapServiceTiming>;
@@ -88,7 +88,7 @@ index 32600e73..9953fafd 100644
  }
  
  export interface ServiceWrapServiceTiming {
-@@ -158,6 +169,8 @@ export async function resolveServiceWrappedStreams(
+@@ -164,6 +175,8 @@ export async function resolveServiceWrappedStreams(
      'resolving streams through debrid services'
    );
  
@@ -97,7 +97,7 @@ index 32600e73..9953fafd 100644
    // Build BuiltinDebridServices from user's service configuration
    const debridServices = buildDebridServices(userData);
  
-@@ -167,7 +180,12 @@ export async function resolveServiceWrappedStreams(
+@@ -173,7 +186,12 @@ export async function resolveServiceWrappedStreams(
        description:
          'No debrid services are configured to process service-wrapped addon results.',
      });
@@ -110,8 +110,8 @@ index 32600e73..9953fafd 100644
 +    };
    }
  
-   // Split services into torrent-capable only (exclude usenet-only services)
-@@ -187,7 +205,13 @@ export async function resolveServiceWrappedStreams(
+   const torrentServices = debridServices.filter((s) =>
+@@ -192,7 +210,13 @@ export async function resolveServiceWrappedStreams(
            'No torrent debrid services configured to process service-wrapped P2P torrent results.',
        });
      }
@@ -126,7 +126,7 @@ index 32600e73..9953fafd 100644
    }
  
    // Build metadata from StreamContext
-@@ -219,6 +243,10 @@ export async function resolveServiceWrappedStreams(
+@@ -224,6 +248,10 @@ export async function resolveServiceWrappedStreams(
        errors,
        hasNewStreams: false,
        serviceTimings,
@@ -137,7 +137,7 @@ index 32600e73..9953fafd 100644
      };
    }
  
-@@ -255,6 +283,30 @@ export async function resolveServiceWrappedStreams(
+@@ -260,6 +288,30 @@ export async function resolveServiceWrappedStreams(
      metadata
    );
  
@@ -168,7 +168,7 @@ index 32600e73..9953fafd 100644
    logger.debug(
      {
        debrid: debridStreams.length,
-@@ -269,6 +321,7 @@ export async function resolveServiceWrappedStreams(
+@@ -274,6 +326,7 @@ export async function resolveServiceWrappedStreams(
      errors,
      hasNewStreams: debridStreams.length > 0,
      serviceTimings,
@@ -176,7 +176,7 @@ index 32600e73..9953fafd 100644
    };
  }
  
-@@ -319,6 +372,51 @@ function buildDebridServices(userData: UserData): BuiltinDebridServices {
+@@ -325,6 +378,51 @@ function buildDebridServices(userData: UserData): BuiltinDebridServices {
    return debridServices;
  }
  
@@ -229,7 +229,7 @@ index 32600e73..9953fafd 100644
    const torrents: Torrent[] = streams
      .filter((s) => s.torrent?.infoHash)
 diff --git a/packages/core/src/main/statistics.ts b/packages/core/src/main/statistics.ts
-index 5cf450d3..0475d1e1 100644
+index 5cf450d31..0475d1e10 100644
 --- a/packages/core/src/main/statistics.ts
 +++ b/packages/core/src/main/statistics.ts
 @@ -1,6 +1,9 @@
@@ -344,7 +344,7 @@ index 5cf450d3..0475d1e1 100644
    const { filterDetails, includedDetails } =
      filterer.getFormattedFilterDetails();
 diff --git a/packages/core/src/streams/fetcher.ts b/packages/core/src/streams/fetcher.ts
-index 144d4979..6322c65d 100644
+index 0632c16d3..95e6c437a 100644
 --- a/packages/core/src/streams/fetcher.ts
 +++ b/packages/core/src/streams/fetcher.ts
 @@ -45,6 +45,7 @@ export interface AddonDispositionInfo {

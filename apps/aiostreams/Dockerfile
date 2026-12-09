@@ -31,11 +31,10 @@ FROM base AS builder
 
 WORKDIR /build
 
-# Build toolchain for native addons that lack prebuilt binaries on this platform
-# (e.g. yencode, used by the native usenet engine, has no linux/arm64 prebuild and
-# must be compiled with node-gyp → needs Python + a C/C++ toolchain). These tools
-# live only in the builder/runtime stages; the final distroless image just copies
-# the already-compiled .node binaries, so it stays clean.
+# Build toolchain for native addons that lack prebuilt binaries on this platform,
+# compiled with node-gyp (Python + a C/C++ toolchain). These tools live only in
+# the builder/runtime stages; the final distroless image just copies the
+# already-compiled .node binaries, so it stays clean.
 RUN apt-get update \
   && apt-get install -y --no-install-recommends python3 make g++ \
   && rm -rf /var/lib/apt/lists/*
@@ -50,7 +49,6 @@ COPY --from=cloner /source/packages/core/package*.json ./packages/core/
 COPY --from=cloner /source/packages/frontend/package*.json ./packages/frontend/
 COPY --from=cloner /source/packages/ui/package*.json ./packages/ui/
 COPY --from=cloner /source/packages/web/package*.json ./packages/web/
-COPY --from=cloner /source/packages/crypto/package*.json ./packages/crypto/
 COPY --from=cloner /source/pnpm-workspace.yaml ./pnpm-workspace.yaml
 COPY --from=cloner /source/pnpm-lock.yaml ./pnpm-lock.yaml
 COPY --from=cloner /source/patches ./patches
@@ -66,7 +64,6 @@ COPY --from=cloner /source/packages/core ./packages/core
 COPY --from=cloner /source/packages/frontend ./packages/frontend
 COPY --from=cloner /source/packages/ui ./packages/ui
 COPY --from=cloner /source/packages/web ./packages/web
-COPY --from=cloner /source/packages/crypto ./packages/crypto
 COPY --from=cloner /source/scripts ./scripts
 COPY --from=cloner /source/resources ./resources
 
@@ -98,10 +95,6 @@ COPY --from=builder /build/patches ./patches
 COPY --from=builder /build/packages/core/package.*json ./packages/core/
 COPY --from=builder /build/packages/server/package.*json ./packages/server/
 
-# Loader + built binary; core's node_modules symlink into packages/ resolves it.
-# New workspace in upstream v2.34.0 — without it the runtime cannot start.
-COPY --from=builder /build/packages/crypto ./packages/crypto
-
 COPY --from=builder /build/packages/core/dist ./packages/core/dist
 # v2.30 switched frontend bundler from Next.js to rsbuild — output is
 # packages/frontend/dist/ (not /out/ from the Next.js days).
@@ -118,6 +111,35 @@ COPY --from=builder /build/scripts ./scripts
 COPY --from=builder /build/node_modules ./node_modules
 COPY --from=builder /build/packages/core/node_modules ./packages/core/node_modules
 COPY --from=builder /build/packages/server/node_modules ./packages/server/node_modules
+
+# v2.39.0 sends requests for `{preset}` header overrides through this helper
+# (IMPERSONATION_PATH defaults to `impersonate` on the PATH). Mirrors upstream's
+# Dockerfile: static, so it runs in the distroless image.
+FROM golang:1.26-alpine AS impersonate
+ARG IMPERSONATE_VERSION=v0.1.2
+RUN CGO_ENABLED=0 \
+  go install -trimpath -ldflags="-s -w" github.com/AIOStreams/impersonate/cmd/impersonate@${IMPERSONATE_VERSION} \
+  && cp "$(find /go/bin -name impersonate -type f | head -n 1)" /impersonate
+
+# v2.39.0 moved usenet (and torrent) streaming out of Node into a separate
+# program the server starts on demand (ENGINE_PATH defaults to
+# `aiostreams-engine` on the PATH). Mirrors upstream's Dockerfile: the release
+# binary, checked against the release's SHA256SUMS. Linked to glibc, so the
+# preloaded mimalloc applies.
+FROM debian:13-slim AS engine
+ARG TARGETARCH=amd64
+ARG ENGINE_VERSION=v1.2.7
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates curl \
+  && rm -rf /var/lib/apt/lists/* \
+  && base="https://github.com/AIOStreams/engine/releases/download/${ENGINE_VERSION}" \
+  && asset="aiostreams-engine-linux-${TARGETARCH}.tar.gz" \
+  && cd /tmp \
+  && curl -fsSLO "$base/$asset" \
+  && curl -fsSLO "$base/SHA256SUMS" \
+  && grep " $asset\$" SHA256SUMS | sha256sum -c - \
+  && mkdir -p /out/bin \
+  && tar -xzf "$asset" -C /out/bin aiostreams-engine
 
 FROM debian:12-slim AS mimalloc
 RUN apt-get update \
@@ -152,7 +174,7 @@ RUN curl -fsSL -o ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VER
   && make -j"$(nproc)" ffprobe \
   && strip ffprobe
 
-FROM gcr.io/distroless/nodejs24-debian12 AS production
+FROM gcr.io/distroless/nodejs24-debian13 AS production
 
 LABEL org.opencontainers.image.title="AIOStreams"
 LABEL org.opencontainers.image.source="https://github.com/Viren070/AIOStreams"
@@ -161,14 +183,16 @@ LABEL org.opencontainers.image.licenses="AGPL-3.0-only"
 
 WORKDIR /app
 
-COPY --from=busybox:1.36.0-uclibc /bin/wget /bin/wget
-COPY --from=busybox:1.36.0-uclibc /bin/sh /bin/sh
-# mimalloc replaces glibc's allocator: the native usenet engine churns large
-# yEnc decode buffers at high throughput, which fragments the default malloc and
-# balloons RSS. LD_PRELOAD keeps memory bounded without touching app code.
+COPY --from=busybox:1.37.0-uclibc /bin/wget /bin/wget
+COPY --from=busybox:1.37.0-uclibc /bin/sh /bin/sh
+# mimalloc replaces glibc's allocator, for Node and for the engine it starts:
+# large short-lived buffers at high throughput fragment the default malloc and
+# balloon RSS. LD_PRELOAD keeps memory bounded without touching app code.
 COPY --from=mimalloc /usr/local/lib/libmimalloc.so.2 /usr/local/lib/libmimalloc.so.2
 ENV LD_PRELOAD=/usr/local/lib/libmimalloc.so.2
 COPY --from=ffprobe /src/ffprobe /usr/local/bin/ffprobe
+COPY --from=impersonate /impersonate /usr/local/bin/impersonate
+COPY --from=engine /out/bin/aiostreams-engine /usr/local/bin/aiostreams-engine
 ENV NODE_OPTIONS="--max-semi-space-size=8 --expose-gc"
 COPY --from=runtime /runtime /app
 

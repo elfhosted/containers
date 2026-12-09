@@ -1,8 +1,8 @@
 diff --git a/packages/core/src/streams/deduplicator.ts b/packages/core/src/streams/deduplicator.ts
-index 770b5b2..25a7d0a 100644
+index 7ff372d7b..9699bfe7b 100644
 --- a/packages/core/src/streams/deduplicator.ts
 +++ b/packages/core/src/streams/deduplicator.ts
-@@ -409,6 +409,16 @@ class StreamDeduplicator {
+@@ -417,6 +417,16 @@ class StreamDeduplicator {
        for (const winner of groupWinners) {
          processedStreams.add(winner);
        }

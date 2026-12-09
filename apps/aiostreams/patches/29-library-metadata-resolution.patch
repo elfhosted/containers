@@ -1,8 +1,8 @@
 diff --git a/packages/core/src/builtins/library/addon.ts b/packages/core/src/builtins/library/addon.ts
-index ef72dc0..b379f7f 100644
+index a3b14ee38..0e43d8586 100644
 --- a/packages/core/src/builtins/library/addon.ts
 +++ b/packages/core/src/builtins/library/addon.ts
-@@ -138,10 +138,18 @@ export class LibraryAddon extends BaseDebridAddon<LibraryAddonConfig> {
+@@ -162,10 +162,18 @@ export class LibraryAddon extends BaseDebridAddon<LibraryAddonConfig> {
        sort,
        sortDirection,
        genre,
@@ -22,7 +22,7 @@ index ef72dc0..b379f7f 100644
    public async getMeta(type: string, id: string): Promise<Meta> {
      const { serviceId, itemType, itemId } = parseLibraryId(id);
  
-@@ -219,7 +227,7 @@ export class LibraryAddon extends BaseDebridAddon<LibraryAddonConfig> {
+@@ -243,7 +251,7 @@ export class LibraryAddon extends BaseDebridAddon<LibraryAddonConfig> {
        this.clientIp
      );
  
@@ -32,7 +32,7 @@ index ef72dc0..b379f7f 100644
  
    /**
 diff --git a/packages/core/src/builtins/library/catalog.ts b/packages/core/src/builtins/library/catalog.ts
-index b3b1809..6cdf76f 100644
+index aa55919d9..574f6c5d4 100644
 --- a/packages/core/src/builtins/library/catalog.ts
 +++ b/packages/core/src/builtins/library/catalog.ts
 @@ -15,6 +15,11 @@ import { ParsedResult } from '@aiostreams/release-parser';
@@ -47,7 +47,7 @@ index b3b1809..6cdf76f 100644
  
  const logger = createLogger('library:catalog');
  
-@@ -122,7 +127,8 @@ export async function fetchCatalog(
+@@ -121,7 +126,8 @@ export async function fetchCatalog(
    sort: CatalogSort,
    sortDirection: 'asc' | 'desc',
    genre?: string,
@@ -57,7 +57,7 @@ index b3b1809..6cdf76f 100644
  ): Promise<MetaPreview[]> {
    if (genre === Genre.ACTIONS) {
      if (skip > 0) {
-@@ -206,7 +212,11 @@ export async function fetchCatalog(
+@@ -205,7 +211,11 @@ export async function fetchCatalog(
    }
  
    const page = results.slice(skip, skip + CATALOG_PAGE_SIZE);
@@ -70,7 +70,7 @@ index b3b1809..6cdf76f 100644
  }
  
  export function parseExtras(extras?: string): {
-@@ -396,10 +406,14 @@ function sortParsedItems(
+@@ -395,10 +405,14 @@ function sortParsedItems(
    });
  }
  
@@ -86,7 +86,7 @@ index b3b1809..6cdf76f 100644
    if (item.size) descriptionParts.push(`📦 ${formatBytes(item.size, 1000)}`);
    if (item.addedAt) {
      descriptionParts.push(`📅 ${new Date(item.addedAt).toLocaleDateString()}`);
-@@ -408,12 +422,19 @@ function createMetaPreview(entry: ParsedCatalogItem): MetaPreview {
+@@ -407,12 +421,19 @@ function createMetaPreview(entry: ParsedCatalogItem): MetaPreview {
    const typeIcon = item.itemType === 'torrent' ? '🧲' : '📰';
    descriptionParts.push(`${typeIcon} ${item.itemType}`);
  
@@ -109,7 +109,7 @@ index b3b1809..6cdf76f 100644
  }
  
 diff --git a/packages/core/src/builtins/library/meta.ts b/packages/core/src/builtins/library/meta.ts
-index 98227fd..52e51b8 100644
+index 98227fd54..52e51b8b5 100644
 --- a/packages/core/src/builtins/library/meta.ts
 +++ b/packages/core/src/builtins/library/meta.ts
 @@ -15,6 +15,7 @@ import { Meta } from '../../db/schemas.js';
@@ -169,7 +169,7 @@ index 98227fd..52e51b8 100644
        defaultVideoId: videos.length === 1 ? videos[0].id : undefined,
 diff --git a/packages/core/src/builtins/library/resolve.ts b/packages/core/src/builtins/library/resolve.ts
 new file mode 100644
-index 0000000..0c8c79b
+index 000000000..495249d74
 --- /dev/null
 +++ b/packages/core/src/builtins/library/resolve.ts
 @@ -0,0 +1,149 @@
@@ -323,10 +323,10 @@ index 0000000..0c8c79b
 +  return resolved;
 +}
 diff --git a/packages/core/src/config/schema/builtins.ts b/packages/core/src/config/schema/builtins.ts
-index 7ac2ae1..89ab75d 100644
+index 8cf56ce76..61f0c6d3c 100644
 --- a/packages/core/src/config/schema/builtins.ts
 +++ b/packages/core/src/config/schema/builtins.ts
-@@ -182,7 +182,7 @@ export const builtinsSchema = {
+@@ -183,7 +183,7 @@ export const builtinsSchema = {
      },
      libraryPageLimit: {
        schema: positiveInt,
@@ -335,7 +335,7 @@ index 7ac2ae1..89ab75d 100644
        label: 'Library page limit',
        description: 'Maximum pages fetched per listMagnets / listNzbs request.',
        env: 'BUILTIN_DEBRID_LIBRARY_PAGE_LIMIT',
-@@ -580,6 +580,18 @@ export const builtinsSchema = {
+@@ -574,6 +574,18 @@ export const builtinsSchema = {
        secret: false,
      },
    },
@@ -355,10 +355,10 @@ index 7ac2ae1..89ab75d 100644
      searchTimeout: {
        schema: positiveInt,
 diff --git a/packages/core/src/metadata/tmdb.ts b/packages/core/src/metadata/tmdb.ts
-index 95431e0..85e53e5 100644
+index affbb846c..699b9e92b 100644
 --- a/packages/core/src/metadata/tmdb.ts
 +++ b/packages/core/src/metadata/tmdb.ts
-@@ -298,6 +298,33 @@ const IdTypeMap: Partial<Record<IdType, TMDBIdType>> = {
+@@ -306,6 +306,33 @@ const IdTypeMap: Partial<Record<IdType, TMDBIdType>> = {
    themoviedbId: 'tmdb_id',
  };
  
@@ -392,7 +392,7 @@ index 95431e0..85e53e5 100644
  export class TMDBMetadata {
    private readonly TMDB_ID_REGEX = /^(?:tmdb)[-:](\d+)(?::\d+:\d+)?$/;
    private readonly TVDB_ID_REGEX = /^(?:tvdb)[-:](\d+)(?::\d+:\d+)?$/;
-@@ -324,6 +351,12 @@ export class TMDBMetadata {
+@@ -332,6 +359,12 @@ export class TMDBMetadata {
      Cache.getInstance<string, TMDBTitle[]>('tmdb_recommendations');
    private static readonly imdbIdCache: Cache<string, string> =
      Cache.getInstance<string, string>('tmdb_imdb_id');
@@ -405,7 +405,7 @@ index 95431e0..85e53e5 100644
    public static getImageUrl(
      p: string | null | undefined,
      size:
-@@ -668,6 +701,97 @@ export class TMDBMetadata {
+@@ -676,6 +709,97 @@ export class TMDBMetadata {
      }
    }
  

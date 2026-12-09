@@ -1,5 +1,5 @@
 diff --git a/packages/core/src/anime-database/database.ts b/packages/core/src/anime-database/database.ts
-index d5da26b4..8e4ce129 100644
+index d5da26b48..8e4ce1295 100644
 --- a/packages/core/src/anime-database/database.ts
 +++ b/packages/core/src/anime-database/database.ts
 @@ -18,6 +18,7 @@ import {
@@ -243,7 +243,7 @@ index d5da26b4..8e4ce129 100644
        records,
 diff --git a/packages/core/src/anime-database/startup-refresh.test.ts b/packages/core/src/anime-database/startup-refresh.test.ts
 new file mode 100644
-index 00000000..c1aff74e
+index 000000000..c1aff74e9
 --- /dev/null
 +++ b/packages/core/src/anime-database/startup-refresh.test.ts
 @@ -0,0 +1,76 @@
@@ -324,7 +324,7 @@ index 00000000..c1aff74e
 +  });
 +});
 diff --git a/packages/core/src/config/schema/metadata.ts b/packages/core/src/config/schema/metadata.ts
-index 3f14fc35..5502ff3b 100644
+index 3f14fc358..5502ff3b8 100644
 --- a/packages/core/src/config/schema/metadata.ts
 +++ b/packages/core/src/config/schema/metadata.ts
 @@ -219,5 +219,15 @@ export const metadataSchema = {
@@ -344,10 +344,10 @@ index 3f14fc35..5502ff3b 100644
    },
  } as const satisfies RuntimeConfigSection;
 diff --git a/packages/server/src/server.ts b/packages/server/src/server.ts
-index f8f62832..bff6e23f 100644
+index 11d02bc62..9db9dfa05 100644
 --- a/packages/server/src/server.ts
 +++ b/packages/server/src/server.ts
-@@ -503,6 +503,7 @@ async function start() {
+@@ -592,6 +592,7 @@ async function start() {
  
  async function shutdown() {
    TaskManager.stopAll();

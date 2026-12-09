@@ -1,8 +1,8 @@
 diff --git a/packages/core/src/debrid/base.ts b/packages/core/src/debrid/base.ts
-index 31bb2356..797d0292 100644
+index d00df8433..cbd77c1c3 100644
 --- a/packages/core/src/debrid/base.ts
 +++ b/packages/core/src/debrid/base.ts
-@@ -115,6 +115,23 @@ const DEBRID_NON_RETRYABLE_CODES = new Set<DebridErrorCode | undefined>([
+@@ -116,6 +116,23 @@ const DEBRID_NON_RETRYABLE_CODES = new Set<DebridErrorCode | undefined>([
    'NOT_IMPLEMENTED',
  ]);
  
@@ -27,18 +27,18 @@ index 31bb2356..797d0292 100644
   * Shared cross-service failure cache
   */
 diff --git a/packages/core/src/main/failover.ts b/packages/core/src/main/failover.ts
-index 73e9eed7..8e063c9a 100644
+index f039b5b8f..79064d9b3 100644
 --- a/packages/core/src/main/failover.ts
 +++ b/packages/core/src/main/failover.ts
-@@ -17,6 +17,7 @@ import {
-   type PlaybackTarget,
+@@ -18,6 +18,7 @@ import {
  } from '../debrid/utils.js';
  import { isFailoverRetryableError } from './play-chain.js';
+ import { torrentForPlay } from '../torrent/metainfo/index.js';
 +import { storeFallbackUrl } from '../debrid/base.js';
  
  export { parsePlaybackUrl, type PlaybackTarget } from '../debrid/utils.js';
  
-@@ -290,6 +291,7 @@ export interface RunPlayChainResult {
+@@ -301,6 +302,7 @@ export interface RunPlayChainResult {
    failedOver: boolean;
    /** If a URL is available, this is the label of the attempt that provided it. */
    label?: string;
@@ -46,7 +46,7 @@ index 73e9eed7..8e063c9a 100644
  }
  
  /**
-@@ -312,6 +314,7 @@ async function runSequential(
+@@ -323,6 +325,7 @@ async function runSequential(
  ): Promise<RunPlayChainResult> {
    let sawDownloading = false;
    let lastError: Error | undefined;
@@ -54,7 +54,7 @@ index 73e9eed7..8e063c9a 100644
    let tried = 0;
    for (let i = 0; i < attempts.length; i++) {
      tried++;
-@@ -331,6 +334,7 @@ async function runSequential(
+@@ -342,6 +345,7 @@ async function runSequential(
        );
      } catch (err: any) {
        lastError = err as Error;
@@ -62,7 +62,7 @@ index 73e9eed7..8e063c9a 100644
        if (!isFailoverRetryableError(err)) break; // terminal for this service — stop
        logger.warn(
          { attempt: i, err, label: attempts[i]?.label },
-@@ -345,7 +349,7 @@ async function runSequential(
+@@ -356,7 +360,7 @@ async function runSequential(
        failedOver: tried > 1,
        label: attempts[tried - 1]?.label ?? `attempt ${tried - 1}`,
      };
@@ -71,7 +71,7 @@ index 73e9eed7..8e063c9a 100644
  }
  
  function runParallel(
-@@ -355,6 +359,7 @@ function runParallel(
+@@ -366,6 +370,7 @@ function runParallel(
    return new Promise<RunPlayChainResult>((resolve) => {
      const controllers: AbortController[] = [];
      const errors: Error[] = [];
@@ -79,7 +79,7 @@ index 73e9eed7..8e063c9a 100644
      const succeeded = new Set<number>();
      const failed = new Set<number>();
      // Indices whose resolve settled as "still downloading" (undefined url). These
-@@ -433,7 +438,11 @@ function runParallel(
+@@ -444,7 +449,11 @@ function runParallel(
          },
          'all failover attempts failed'
        );
@@ -92,7 +92,7 @@ index 73e9eed7..8e063c9a 100644
      }
  
      function onDeadline() {
-@@ -517,6 +526,7 @@ function runParallel(
+@@ -528,6 +537,7 @@ function runParallel(
            active--;
            failed.add(i);
            errors.push(err);
@@ -101,10 +101,10 @@ index 73e9eed7..8e063c9a 100644
              { attempt: i, label: attempts[i]?.label, err },
              'failover attempt failed'
 diff --git a/packages/server/src/routes/api/debrid.ts b/packages/server/src/routes/api/debrid.ts
-index 05e753db..6733897e 100644
+index 5216bbabe..8780993cf 100644
 --- a/packages/server/src/routes/api/debrid.ts
 +++ b/packages/server/src/routes/api/debrid.ts
-@@ -257,19 +257,27 @@ router.get(
+@@ -261,19 +261,27 @@ router.get(
              return;
            }
            logger.error({ err }, `error during debrid resolve: ${err.message}`);

@@ -1,20 +1,20 @@
 diff --git a/packages/core/src/builtins/base/nab/api.ts b/packages/core/src/builtins/base/nab/api.ts
-index cc16521..2ffdb79 100644
+index fc5be8386..918c68a22 100644
 --- a/packages/core/src/builtins/base/nab/api.ts
 +++ b/packages/core/src/builtins/base/nab/api.ts
-@@ -30,6 +30,8 @@ import {
+@@ -37,6 +37,8 @@ import {
    validateInfoHash,
  } from '../../utils/debrid.js';
  import { isBypassedHost, parseBypassHosts } from '../../utils/replayBypass.js';
 +import { indexerEgressFor } from '../../../utils/indexer-egress.js';
-+import { rewriteRequestUrl } from '../../../utils/http.js';
++import { rewriteRequestUrl } from '../../../utils/http/index.js';
  
  // --- Generic Custom Error ---
  export class NabApiError extends Error {
-@@ -431,8 +433,18 @@ export class BaseNabApi<N extends NabNamespace> {
-     url.search = searchParams.toString();
-     const urlString = url.toString();
+@@ -450,8 +452,18 @@ export class BaseNabApi<N extends NabNamespace> {
+     const urlString = `${this.baseUrl}${this.apiPath}?${formatNabQuery(style, order, query, this.params, this.apiKey)}`;
  
+     const url = new URL(urlString);
 +    // INDEXER_EGRESS_PROXY replaces the forwarding endpoint; the direct
 +    // request below then goes through it (see utils/indexer-egress.ts).
 +    // Classified where the request actually goes, after URL mappings.
@@ -30,7 +30,7 @@ index cc16521..2ffdb79 100644
        !this.disableReplay &&
        Boolean(appConfig.builtins.nab.replayEndpoint) &&
        // Matched on the upstream host, not the forwarding endpoint's. The NZB
-@@ -466,6 +478,9 @@ export class BaseNabApi<N extends NabNamespace> {
+@@ -485,6 +497,9 @@ export class BaseNabApi<N extends NabNamespace> {
              // Scoped like the direct request (and the NZB grab it leads
              // to): per indexer path on a manager, not per endpoint origin.
              cooldownContext: this.namespace,
@@ -41,19 +41,19 @@ index cc16521..2ffdb79 100644
                host: url.host,
                path: `${url.pathname}${url.search}`,
 diff --git a/packages/core/src/builtins/newznab/addon.ts b/packages/core/src/builtins/newznab/addon.ts
-index b34d2a4..efaf30a 100644
+index adda225c4..74609d127 100644
 --- a/packages/core/src/builtins/newznab/addon.ts
 +++ b/packages/core/src/builtins/newznab/addon.ts
-@@ -26,6 +26,8 @@ import { BuiltinProxy, createProxy } from '../../proxy/index.js';
- import type { BuiltinServiceId } from '../../utils/index.js';
- import type { Stream } from '../../db/index.js';
+@@ -18,6 +18,8 @@ import {
+ } from '../base/nab/addon.js';
+ import { ageInHoursSince, proxyNzbs } from '../utils/general.js';
  import { isBypassedHost, parseBypassHosts } from '../utils/replayBypass.js';
 +import { indexerEgressFor } from '../../utils/indexer-egress.js';
-+import { rewriteRequestUrl } from '../../utils/http.js';
++import { rewriteRequestUrl } from '../../utils/http/index.js';
  
  const logger = createLogger('newznab');
  
-@@ -63,7 +65,7 @@ interface HealthProxyConfig {
+@@ -39,7 +41,7 @@ export type NewznabAddonConfig = z.infer<typeof NewznabAddonConfigSchema>;
  
  let hasLoggedReplayError = false;
  
@@ -62,7 +62,7 @@ index b34d2a4..efaf30a 100644
    const replayBase = appConfig.builtins.nab.replayDownloadUrl;
    if (!replayBase) {
      return originalUrl;
-@@ -71,9 +73,15 @@ const buildReplayDownloadUrl = (originalUrl: string): string => {
+@@ -47,9 +49,15 @@ const buildReplayDownloadUrl = (originalUrl: string): string => {
  
    // Matched on the enclosure's own host, which is not always the API host.
    try {
@@ -79,20 +79,20 @@ index b34d2a4..efaf30a 100644
          parseBypassHosts(appConfig.builtins.nab.replayBypassHosts)
        )
      ) {
-@@ -227,7 +235,7 @@ export class NewznabAddon extends BaseNabAddon<NewznabAddonConfig, NewznabApi> {
+@@ -123,7 +131,7 @@ export class NewznabAddon extends BaseNabAddon<NewznabAddonConfig, NewznabApi> {
+       const enclosureUrl = enclosure?.url;
+       if (!enclosureUrl) continue;
  
-       const nzbUrl = this.disableReplayEndpoints
-         ? enclosureUrl
--        : buildReplayDownloadUrl(enclosureUrl);
-+        : await buildReplayDownloadUrl(enclosureUrl);
+-      const nzbUrl = buildReplayDownloadUrl(enclosureUrl);
++      const nzbUrl = await buildReplayDownloadUrl(enclosureUrl);
        if (seenNzbs.has(nzbUrl)) continue;
        seenNzbs.add(nzbUrl);
  
 diff --git a/packages/core/src/debrid/stremthru.ts b/packages/core/src/debrid/stremthru.ts
-index 80272aa..fdcab18 100644
+index 13adbdd3c..1ea4fd944 100644
 --- a/packages/core/src/debrid/stremthru.ts
 +++ b/packages/core/src/debrid/stremthru.ts
-@@ -913,6 +913,9 @@ export class StremThruService
+@@ -922,6 +922,9 @@ export class StremThruService
          method: 'GET',
          timeout: 30000,
          headers: { 'User-Agent': appConfig.http.defaultUserAgent },
@@ -102,24 +102,110 @@ index 80272aa..fdcab18 100644
        });
        if (!res.ok) {
          throw new DebridError(
-diff --git a/packages/core/src/utils/http.ts b/packages/core/src/utils/http.ts
-index 25bdc28..23849cd 100644
---- a/packages/core/src/utils/http.ts
-+++ b/packages/core/src/utils/http.ts
-@@ -23,6 +23,12 @@ import { socksDispatcher } from 'fetch-socks';
- import { createLogger } from '../logging/logger.js';
- import { resolveHeaderPreset } from './header-presets.js';
- import { PrivateAddressError } from './private-addresses.js';
+diff --git a/packages/core/src/utils/http/cooldown.ts b/packages/core/src/utils/http/cooldown.ts
+index 9f672b07d..b4485675c 100644
+--- a/packages/core/src/utils/http/cooldown.ts
++++ b/packages/core/src/utils/http/cooldown.ts
+@@ -10,6 +10,7 @@ import { config as appConfig } from '../../config/index.js';
+ import { shouldProxy } from './dispatcher.js';
+ import type { HeaderReader } from './headers.js';
+ import type { FetchContext } from './overrides.js';
++import type { IndexerEgress } from '../indexer-egress.js';
+ import {
+   makeUrlLogSafe,
+   rewriteRequestUrl,
+@@ -144,7 +145,12 @@ interface CooldownOptions {
+   cooldownContext?: FetchContext;
+ }
+ 
+-function getEgress(urlObj: URL, options: CooldownOptions): string {
++function getEgress(
++  urlObj: URL,
++  options: CooldownOptions,
++  indexerEgress?: IndexerEgress
++): string {
++  if (indexerEgress) return `indexer-egress:${indexerEgress.target}`;
+   if (options.forceProxy) return options.forceProxy;
+   const { useProxy, proxyIndex } = shouldProxy(urlObj, options.context);
+   return useProxy ? String(proxyIndex) : '';
+@@ -154,7 +160,8 @@ export async function checkCooldown(
+   urlObj: URL,
+   headers: HeaderReader,
+   options: CooldownOptions,
+-  explicitTarget?: string
++  explicitTarget?: string,
++  indexerEgress?: IndexerEgress
+ ): Promise<CooldownKey> {
+   const target = cooldownTargetUrl(
+     urlObj,
+@@ -164,7 +171,7 @@ export async function checkCooldown(
+   const cooldown = cooldownKey(
+     target,
+     headers,
+-    getEgress(urlObj, options),
++    getEgress(urlObj, options, indexerEgress),
+     options.cooldownContext ?? options.context
+   );
+   if (options.ignoreCooldown) return cooldown;
+diff --git a/packages/core/src/utils/http/dispatcher.ts b/packages/core/src/utils/http/dispatcher.ts
+index 20337c66f..b89ca8a5d 100644
+--- a/packages/core/src/utils/http/dispatcher.ts
++++ b/packages/core/src/utils/http/dispatcher.ts
+@@ -3,6 +3,7 @@ import { socksDispatcher } from 'fetch-socks';
+ import { config as appConfig } from '../../config/index.js';
+ import { createLogger } from '../../logging/logger.js';
+ import { matchOverride, type FetchContext } from './overrides.js';
++import type { IndexerEgress } from '../indexer-egress.js';
+ 
+ const logger = createLogger('http');
+ 
+@@ -47,16 +48,28 @@ export function getProxyAgent(proxyUrl: string): Dispatcher | undefined {
+  * an optional `context`. `forceProxy` overrides the configured addon-proxy
+  * selection. Also returns the {@link shouldProxy} decision (for logging). Shared
+  * by `makeRequest` and the streaming proxy route.
++ *
++ * `indexerEgress` (from `indexerEgressFor`) overrides both: it is set only
++ * for indexer requests to non-internal destinations while
++ * `INDEXER_EGRESS_PROXY` is configured.
+  */
+ export function resolveDispatcher(
+   urlObj: URL,
+   context?: FetchContext,
+-  forceProxy?: string
++  forceProxy?: string,
++  indexerEgress?: IndexerEgress
+ ): {
+   dispatcher: Dispatcher | undefined;
+   useProxy: boolean;
+   proxyIndex: number;
+ } {
++  if (indexerEgress) {
++    return {
++      dispatcher: indexerEgress.dispatcher,
++      useProxy: false,
++      proxyIndex: -1,
++    };
++  }
+   const { useProxy, proxyIndex } = shouldProxy(urlObj, context);
+   let dispatcher: Dispatcher | undefined;
+   if (forceProxy) {
+diff --git a/packages/core/src/utils/http/request.ts b/packages/core/src/utils/http/request.ts
+index 66741c6f8..b5e729a79 100644
+--- a/packages/core/src/utils/http/request.ts
++++ b/packages/core/src/utils/http/request.ts
+@@ -14,6 +14,11 @@ import { headersFor, RequestHeaders } from './headers.js';
+ import { impersonates, impersonationHost } from './impersonation.js';
+ import type { FetchContext } from './overrides.js';
+ import { PrivateAddressError, vettedAddresses } from './private-addresses.js';
 +import {
 +  getIndexerEgress,
 +  indexerEgressFor,
 +  isInternalDestination,
-+  type IndexerEgress,
-+} from './indexer-egress.js';
- 
- const logger = createLogger('http');
- const urlCount = Cache.getInstance<string, number>(
-@@ -121,6 +127,22 @@ export interface RequestOptions {
++} from '../indexer-egress.js';
+ import {
+   CROSS_ORIGIN_SENSITIVE_HEADERS,
+   getRedirectHop,
+@@ -68,6 +73,79 @@ export interface RequestOptions {
     * request actually sent (its proxy and header rules).
     */
    cooldownContext?: FetchContext;
@@ -139,14 +225,8 @@ index 25bdc28..23849cd 100644
 +  return (
 +    indexerRequest === true || context === 'newznab' || context === 'nzb_grabs'
 +  );
- }
- 
- const CREDENTIAL_PARAM = /apikey|api_key|token|secret|password|passwd|passkey/i;
-@@ -211,7 +233,69 @@ function forwardingDownloadBase(): string | undefined {
-   }
- }
- 
--function getEgress(urlObj: URL, options: RequestOptions): string {
++}
++
 +const MAX_FORWARDING_LAYERS = 8;
 +
 +/**
@@ -202,40 +282,13 @@ index 25bdc28..23849cd 100644
 +  } catch {
 +    return rawUrl;
 +  }
-+}
-+
-+function getEgress(
-+  urlObj: URL,
-+  options: RequestOptions,
-+  indexerEgress?: IndexerEgress
-+): string {
-+  if (indexerEgress) return `indexer-egress:${indexerEgress.target}`;
-   if (options.forceProxy) return options.forceProxy;
-   const { useProxy, proxyIndex } = shouldProxy(urlObj, options.context);
-   return useProxy ? String(proxyIndex) : '';
-@@ -221,7 +305,8 @@ async function checkCooldown(
-   urlObj: URL,
-   headers: Headers,
-   options: RequestOptions,
--  explicitTarget?: string
-+  explicitTarget?: string,
-+  indexerEgress?: IndexerEgress
- ): Promise<CooldownKey> {
-   const target = cooldownTargetUrl(
-     urlObj,
-@@ -231,7 +316,7 @@ async function checkCooldown(
-   const cooldown = cooldownKey(
-     target,
-     headers,
--    getEgress(urlObj, options),
-+    getEgress(urlObj, options, indexerEgress),
-     options.cooldownContext ?? options.context
-   );
-   if (options.ignoreCooldown) return cooldown;
-@@ -281,7 +366,14 @@ async function recordCooldown(
  }
  
- export async function makeRequest(url: string, options: RequestOptions) {
+ const STANDARD_METHODS = ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'POST', 'PUT'];
+@@ -81,7 +159,14 @@ export async function makeRequest(url: string, options: RequestOptions) {
+     throw new TypeError('Request with GET/HEAD method cannot have body.');
+   }
+ 
 -  let urlObj = rewriteRequestUrl(new URL(url));
 +  const indexerRequest = isIndexerRequest(
 +    options.context,
@@ -245,10 +298,10 @@ index 25bdc28..23849cd 100644
 +    new URL(indexerRequest ? await unwrapForIndexerEgress(url) : url)
 +  );
 +  let indexerEgress = await indexerEgressFor(urlObj, indexerRequest);
-   const headers = new Headers(options.headers);
+   const headers = new RequestHeaders(options.headers);
    if (options.forwardIp) {
      for (const header of HEADERS_FOR_IP_FORWARDING) {
-@@ -295,7 +387,8 @@ export async function makeRequest(url: string, options: RequestOptions) {
+@@ -95,7 +180,8 @@ export async function makeRequest(url: string, options: RequestOptions) {
      urlObj,
      headers,
      options,
@@ -258,7 +311,7 @@ index 25bdc28..23849cd 100644
    );
  
    // block recursive requests
-@@ -333,13 +426,21 @@ export async function makeRequest(url: string, options: RequestOptions) {
+@@ -131,7 +217,14 @@ export async function makeRequest(url: string, options: RequestOptions) {
    // URL rewrites and internal-secret handling are re-evaluated on every hop.
    for (let redirects = 0; ; redirects++) {
      if (redirects > 0) {
@@ -272,7 +325,9 @@ index 25bdc28..23849cd 100644
 +        indexerEgress
 +      );
      }
- 
+     if (isBadPort(urlObj)) {
+       throw new Error(`Requests to port ${urlObj.port} are blocked`);
+@@ -140,7 +233,8 @@ export async function makeRequest(url: string, options: RequestOptions) {
      const { dispatcher, useProxy, proxyIndex } = resolveDispatcher(
        urlObj,
        options.context,
@@ -282,8 +337,30 @@ index 25bdc28..23849cd 100644
      );
  
      const basicAuth = takeBasicAuthFromUrl(urlObj);
-@@ -376,14 +477,21 @@ export async function makeRequest(url: string, options: RequestOptions) {
-         ...(redirects > 0 ? { redirects } : {}),
+@@ -162,11 +256,17 @@ export async function makeRequest(url: string, options: RequestOptions) {
+       options.context,
+       options.preset
+     );
+-    const proxy =
+-      options.forceProxy ??
+-      (useProxy ? appConfig.http.addonProxy[proxyIndex] : undefined);
++    const proxy = indexerEgress
++      ? undefined
++      : (options.forceProxy ??
++        (useProxy ? appConfig.http.addonProxy[proxyIndex] : undefined));
++    // The impersonation program dials its own connections, so a request on
++    // the indexer egress proxy is sent from here with the preset's headers
++    // only: it must not leave by another route.
+     const impersonation =
+-      preset && impersonates(preset) ? await impersonationHost() : undefined;
++      !indexerEgress && preset && impersonates(preset)
++        ? await impersonationHost()
++        : undefined;
+     if (!impersonation) sent.delete('host');
+ 
+     logger.debug(
+@@ -177,7 +277,11 @@ export async function makeRequest(url: string, options: RequestOptions) {
+         ...(impersonation ? { client: preset } : {}),
          tunneled: !!dispatcher
            ? 'true' +
 -            (options.forceProxy ? ' (forced)' : ` (proxy index ${proxyIndex})`)
@@ -294,21 +371,8 @@ index 25bdc28..23849cd 100644
 +                : ` (proxy index ${proxyIndex})`)
            : 'false',
          ...(appConfig.logging.logSensitiveInfo
-           ? {
-               headers: Object.fromEntries(headers.entries()),
--              dispatcher:
--                options.forceProxy ??
--                (useProxy ? appConfig.http.addonProxy[proxyIndex] : undefined),
-+              dispatcher: indexerEgress
-+                ? undefined
-+                : (options.forceProxy ??
-+                  (useProxy
-+                    ? appConfig.http.addonProxy[proxyIndex]
-+                    : undefined)),
-             }
-           : {}),
-       },
-@@ -445,7 +553,13 @@ export async function makeRequest(url: string, options: RequestOptions) {
+           ? { headers: sent.toObject(), dispatcher: proxy }
+@@ -256,7 +360,13 @@ export async function makeRequest(url: string, options: RequestOptions) {
        );
      }
  
@@ -323,61 +387,39 @@ index 25bdc28..23849cd 100644
      if (nextUrl.origin !== urlObj.origin) {
        for (const header of CROSS_ORIGIN_SENSITIVE_HEADERS) {
          headers.delete(header);
-@@ -610,16 +724,28 @@ export function rewriteRequestUrl(urlObj: URL): URL {
-  * an optional `context`. `forceProxy` overrides the configured addon-proxy
-  * selection. Also returns the {@link shouldProxy} decision (for logging). Shared
-  * by {@link makeRequest} and the streaming proxy route.
-+ *
-+ * `indexerEgress` (from {@link indexerEgressFor}) overrides both: it is set
-+ * only for indexer requests to non-internal destinations while
-+ * `INDEXER_EGRESS_PROXY` is configured.
-  */
- export function resolveDispatcher(
-   urlObj: URL,
-   context?: FetchContext,
--  forceProxy?: string
-+  forceProxy?: string,
-+  indexerEgress?: IndexerEgress
- ): {
-   dispatcher: Dispatcher | undefined;
-   useProxy: boolean;
-   proxyIndex: number;
- } {
-+  if (indexerEgress) {
-+    return {
-+      dispatcher: indexerEgress.dispatcher,
-+      useProxy: false,
-+      proxyIndex: -1,
-+    };
-+  }
-   const { useProxy, proxyIndex } = shouldProxy(urlObj, context);
-   let dispatcher: Dispatcher | undefined;
-   if (forceProxy) {
 diff --git a/packages/core/src/utils/index.ts b/packages/core/src/utils/index.ts
-index ebfc170..24de63a 100644
+index 50c2458a2..dd7089844 100644
 --- a/packages/core/src/utils/index.ts
 +++ b/packages/core/src/utils/index.ts
-@@ -14,6 +14,7 @@ export * from './config-alias.js';
+@@ -15,6 +15,7 @@ export * from './config-alias.js';
  export * from './auth.js';
  export * from './oidc.js';
- export * from './http.js';
+ export * from './http/index.js';
 +export * from './indexer-egress.js';
  export * from './github.js';
- export * from './header-presets.js';
  export * as constants from './constants.js';
+ export * from './service-capabilities.js';
 diff --git a/packages/core/src/utils/indexer-egress.test.ts b/packages/core/src/utils/indexer-egress.test.ts
 new file mode 100644
-index 0000000..f288259
+index 000000000..595bff0db
 --- /dev/null
 +++ b/packages/core/src/utils/indexer-egress.test.ts
-@@ -0,0 +1,625 @@
+@@ -0,0 +1,733 @@
 +import assert from 'node:assert/strict';
 +import dns from 'node:dns';
-+import { mkdtempSync, rmSync } from 'node:fs';
++import { execFileSync } from 'node:child_process';
++import {
++  existsSync,
++  mkdtempSync,
++  readFileSync,
++  rmSync,
++  writeFileSync,
++} from 'node:fs';
 +import { tmpdir } from 'node:os';
 +import { join } from 'node:path';
 +import { Agent, type Dispatcher, setGlobalDispatcher } from 'undici';
 +import { createServer, type IncomingMessage, type Server } from 'node:http';
++import { createServer as createTlsServer } from 'node:https';
 +import type { AddressInfo, Socket } from 'node:net';
 +import { after, before, beforeEach, describe, it, mock } from 'node:test';
 +
@@ -451,8 +493,15 @@ index 0000000..f288259
 +}
 +
 +/** A forward proxy that serves indexer answers for plain-HTTP targets. */
-+function stubProxy(seen: () => Seen, serve: boolean): Server {
-+  const server = createServer((req: IncomingMessage, res) => {
++function stubProxy(
++  seen: () => Seen,
++  serve: boolean,
++  tls?: { key: Buffer; cert: Buffer }
++): Server {
++  const create = (
++    tls ? createTlsServer.bind(null, tls) : createServer
++  ) as typeof createServer;
++  const server = create((req: IncomingMessage, res) => {
 +    seen().requests.push(`${req.method} ${req.url}`);
 +    seen().proxyAuth.push(req.headers['proxy-authorization']);
 +    if (!serve || !req.url?.startsWith('http')) {
@@ -586,7 +635,7 @@ index 0000000..f288259
 +    '/api'
 +  ).getCapabilities();
 +
-+const grab = (url: string) => downloadManager.fetchNzb(url);
++const grab = (url: string) => downloadManager.grabNzb(url);
 +
 +const logLines = async (): Promise<string> => {
 +  // pino hands lines to the ring stream asynchronously.
@@ -790,6 +839,73 @@ index 0000000..f288259
 +    assertNoDirect();
 +  });
 +
++  it('reaches a proxy over TLS: absolute-form for http, CONNECT for https', async (t) => {
++    // A certificate for the stand-in proxy, made here so none is stored.
++    let tls: { key: Buffer; cert: Buffer };
++    try {
++      const dir = join(scratch, 'tls');
++      execFileSync(
++        'openssl',
++        [
++          ...['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1'],
++          ...['-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1'],
++          ...['-keyout', `${dir}.key`, '-out', `${dir}.crt`],
++        ],
++        { stdio: 'ignore' }
++      );
++      tls = {
++        key: readFileSync(`${dir}.key`),
++        cert: readFileSync(`${dir}.crt`),
++      };
++    } catch {
++      t.skip('openssl is not available to make a test certificate');
++      return;
++    }
++    let tlsSeen = fresh();
++    const tlsServer = stubProxy(() => tlsSeen, true, tls);
++    const tlsPort = await listen(tlsServer);
++    const trust = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
++    process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
++    process.env.INDEXER_EGRESS_PROXY = `https://${PROXY_USER}:${PROXY_PASS}@127.0.0.1:${tlsPort}`;
++    try {
++      const plain = host('indexer');
++      await caps(`http://${plain}`);
++      assert.equal(tlsSeen.requests.length, 1);
++      assert.ok(
++        tlsSeen.requests[0].startsWith(`GET http://${plain}/api?`),
++        tlsSeen.requests[0]
++      );
++      // Not tunnelled: a proxy that allows CONNECT to TLS ports only still
++      // carries it.
++      assert.deepEqual(tlsSeen.connects, []);
++      assert.deepEqual(tlsSeen.proxyAuth, [basic]);
++
++      const url = `http://${host('dl')}/getnzb/8.nzb?apikey=KEY`;
++      tlsSeen = fresh();
++      assert.ok((await grab(url)).toString('utf8').includes('<nzb'));
++      assert.deepEqual(tlsSeen.requests, [`GET ${url}`]);
++      assert.deepEqual(tlsSeen.connects, []);
++
++      tlsSeen = fresh();
++      const secure = host('secure');
++      await assert.rejects(caps(`https://${secure}`));
++      assert.deepEqual(tlsSeen.connects, [`${secure}:443`]);
++      assert.deepEqual(tlsSeen.requests, []);
++      assert.deepEqual(tlsSeen.proxyAuth, [basic]);
++
++      assert.deepEqual(egressSeen, fresh());
++      assert.deepEqual(forwarderSeen.requests, []);
++      assert.deepEqual(normalSeen, fresh());
++      assertNoDirect();
++      assertNoSecrets(await logLines());
++    } finally {
++      process.env.INDEXER_EGRESS_PROXY = EGRESS;
++      if (trust === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
++      else process.env.NODE_TLS_REJECT_UNAUTHORIZED = trust;
++      tlsServer.close();
++    }
++  });
++
 +  it('leaves NZB links unwrapped and grabs them through the proxy', async () => {
 +    const h = host('indexer');
 +    const nzbs = await searchNzbs(h);
@@ -807,6 +923,32 @@ index 0000000..f288259
 +    assert.deepEqual(forwarderSeen.requests, []);
 +    assert.deepEqual(normalSeen, fresh());
 +    assertNoDirect();
++  });
++
++  it('sends a grab with a client preset through the proxy, from this process', async () => {
++    // A stand-in for the impersonation program, which connects for itself.
++    const started = join(scratch, 'impersonation-started');
++    const program = join(scratch, 'impersonation.sh');
++    writeFileSync(program, `#!/bin/sh\ntouch "${started}"\nexit 1\n`, {
++      mode: 0o755,
++    });
++    process.env.IMPERSONATION_PATH = program;
++    process.env.REQUEST_HEADER_OVERRIDES = '[nzb_grabs]:{sabnzbd}';
++    await settingsStore.initialise();
++    try {
++      const url = `http://${host('dl')}/getnzb/9.nzb?apikey=KEY`;
++      const bytes = await grab(url);
++      assert.ok(bytes.toString('utf8').includes('<nzb'));
++      assert.deepEqual(egressSeen.requests, [`GET ${url}`]);
++      assert.deepEqual(egressSeen.proxyAuth, [basic]);
++      assert.equal(existsSync(started), false);
++      assert.deepEqual(normalSeen, fresh());
++      assertNoDirect();
++    } finally {
++      delete process.env.IMPERSONATION_PATH;
++      delete process.env.REQUEST_HEADER_OVERRIDES;
++      await settingsStore.initialise();
++    }
 +  });
 +
 +  it('grabs a link wrapped before the proxy was set from its original target', async () => {
@@ -998,16 +1140,16 @@ index 0000000..f288259
 +}
 diff --git a/packages/core/src/utils/indexer-egress.ts b/packages/core/src/utils/indexer-egress.ts
 new file mode 100644
-index 0000000..8b60311
+index 000000000..ea3bdcb59
 --- /dev/null
 +++ b/packages/core/src/utils/indexer-egress.ts
-@@ -0,0 +1,290 @@
+@@ -0,0 +1,349 @@
 +import dns from 'node:dns';
 +import { isIP } from 'node:net';
-+import { Dispatcher, ProxyAgent } from 'undici';
++import { Dispatcher, Pool, ProxyAgent } from 'undici';
 +import { config as appConfig } from '../config/index.js';
 +import { createLogger } from '../logging/logger.js';
-+import { isBlockedAddress } from './url-safety.js';
++import { isBlockedAddress } from './http/url-safety.js';
 +
 +/**
 + * INDEXER_EGRESS_PROXY: one HTTP(S) forward proxy that carries every Usenet
@@ -1034,7 +1176,7 @@ index 0000000..8b60311
 + * loopback and private addresses (as literals, or names that resolve to
 + * them), `localhost`, single-label names, cluster service names (`*.svc`,
 + * `*.cluster.local`) and the hosts of this instance's own configured
-+ * endpoints (internal URL, forwarding and health proxy endpoints).
++ * endpoints (internal URL and forwarding endpoints).
 + *
 + * Accepted value: an absolute `http://` or `https://` URL with a host,
 + * optional `user:password@` and optional port, and no path, query or
@@ -1129,7 +1271,74 @@ index 0000000..8b60311
 +let memo: {
 +  raw: string | undefined;
 +  egress: IndexerEgress | undefined;
++  close?: () => Promise<unknown>;
 +} | null = null;
++
++/** Request headers in any form undici accepts, as name/value pairs. */
++function headerPairs(headers: unknown): [string, unknown][] {
++  if (!headers) return [];
++  if (Array.isArray(headers)) {
++    const pairs: [string, unknown][] = [];
++    for (let i = 0; i + 1 < headers.length; i += 2) {
++      pairs.push([String(headers[i]), headers[i + 1]]);
++    }
++    return pairs;
++  }
++  if (typeof (headers as Iterable<unknown>)[Symbol.iterator] === 'function') {
++    return [...(headers as Iterable<[string, unknown]>)];
++  }
++  return Object.entries(headers as Record<string, unknown>);
++}
++
++/**
++ * The dispatcher for a valid proxy. An `https://` target is tunnelled with
++ * CONNECT. An `http://` target is sent to the proxy as an absolute-form
++ * request, whether the proxy itself is reached over HTTP or TLS: a proxy
++ * that only allows CONNECT to TLS ports still carries it. Credentials travel
++ * as a header built here, so no agent holds them inside a URL that could
++ * reach an error.
++ */
++function buildEgressDispatcher(
++  parsed: Extract<IndexerEgressParse, { kind: 'valid' }>
++): { dispatcher: Dispatcher; close: () => Promise<unknown> } {
++  const tunnel = new ProxyAgent({
++    uri: parsed.origin,
++    ...(parsed.authorization ? { token: parsed.authorization } : {}),
++  });
++  const plain = new Pool(parsed.origin);
++  const dispatcher = tunnel.compose((dispatch) => (opts, handler) => {
++    const origin =
++      typeof opts.origin === 'string' ? new URL(opts.origin) : opts.origin;
++    if (!origin || origin.protocol !== 'http:') return dispatch(opts, handler);
++    const headers: Record<string, unknown> = {};
++    for (const [name, value] of headerPairs(opts.headers)) {
++      const key = name.toLowerCase();
++      if (key !== 'proxy-authorization') headers[key] = value;
++    }
++    // The connection is to the proxy, so the target is named here.
++    headers.host ??= origin.host;
++    if (parsed.authorization) {
++      headers['proxy-authorization'] = parsed.authorization;
++    }
++    return plain.dispatch(
++      {
++        ...opts,
++        origin: parsed.origin,
++        path: `${origin.origin}${opts.path}`,
++        headers: headers as Dispatcher.DispatchOptions['headers'],
++      },
++      handler
++    );
++  });
++  return {
++    dispatcher,
++    close: () =>
++      Promise.all([
++        tunnel.close().catch(() => undefined),
++        plain.close().catch(() => undefined),
++      ]),
++  };
++}
 +
 +/**
 + * The configured proxy, or undefined when unset or invalid. Re-read whenever
@@ -1139,28 +1348,21 @@ index 0000000..8b60311
 +  const raw = process.env[INDEXER_EGRESS_PROXY_ENV];
 +  if (memo && memo.raw === raw) return memo.egress;
 +
-+  const previous = memo?.egress;
++  const previous = memo?.close;
 +  const parsed = parseIndexerEgressProxy(raw);
 +  let egress: IndexerEgress | undefined;
++  let close: (() => Promise<unknown>) | undefined;
 +  if (parsed.kind === 'invalid') {
 +    logger.error(
 +      `${INDEXER_EGRESS_PROXY_ENV} is ignored because ${parsed.reason}; indexer requests use their usual route`
 +    );
 +  } else if (parsed.kind === 'valid') {
-+    egress = {
-+      target: parsed.target,
-+      // Plain-HTTP targets go as absolute-form requests; HTTPS targets are
-+      // tunnelled with CONNECT. Credentials travel as a header built here, so
-+      // the agent never holds them inside a URL that could reach an error.
-+      dispatcher: new ProxyAgent({
-+        uri: parsed.origin,
-+        proxyTunnel: false,
-+        ...(parsed.authorization ? { token: parsed.authorization } : {}),
-+      }),
-+    };
++    const built = buildEgressDispatcher(parsed);
++    egress = { target: parsed.target, dispatcher: built.dispatcher };
++    close = built.close;
 +  }
-+  memo = { raw, egress };
-+  if (previous) void previous.dispatcher.close().catch(() => undefined);
++  memo = { raw, egress, close };
++  if (previous) void previous();
 +  return egress;
 +}
 +
@@ -1201,7 +1403,6 @@ index 0000000..8b60311
 +    appConfig.bootstrap.internalUrl,
 +    nab.replayEndpoint,
 +    nab.replayDownloadUrl,
-+    nab.zyclopsHealthProxyEndpoint,
 +  ]) {
 +    const host = hostOf(raw);
 +    if (host) hosts.add(host);
@@ -1293,7 +1494,7 @@ index 0000000..8b60311
 +  resolved.clear();
 +}
 diff --git a/packages/server/src/routes/api/proxy.ts b/packages/server/src/routes/api/proxy.ts
-index f5a9b83..12ebdf4 100644
+index 5bc119b5d..5b9987011 100644
 --- a/packages/server/src/routes/api/proxy.ts
 +++ b/packages/server/src/routes/api/proxy.ts
 @@ -11,6 +11,8 @@ import {
@@ -1355,7 +1556,19 @@ index f5a9b83..12ebdf4 100644
              ...(appConfig.logging.logSensitiveInfo
                ? {
                    headers,
-@@ -481,7 +497,10 @@ router.all(
+@@ -468,6 +484,11 @@ router.all(
+           bodyTimeout: 0,
+           headersTimeout: 0,
+         });
++        // The indexer egress proxy's own refusal, not the indexer's answer.
++        if (indexerEgress && upstreamResponse.statusCode === 407) {
++          await upstreamResponse.body.dump().catch(() => {});
++          throw new Error('Proxy authentication required');
++        }
+ 
+         const hop = getRedirectHop(
+           upstreamResponse.statusCode,
+@@ -481,7 +502,10 @@ router.all(
          redirectCount++;
          // Release the pooled connection held by the intermediate response.
          await upstreamResponse.body.dump().catch(() => {});
@@ -1368,7 +1581,7 @@ index f5a9b83..12ebdf4 100644
          if (hop.methodChanged) {
            bodyDropped = true;
 diff --git a/packages/server/src/server.ts b/packages/server/src/server.ts
-index 6027f81..f8f6283 100644
+index ae2dd9be9..11d02bc62 100644
 --- a/packages/server/src/server.ts
 +++ b/packages/server/src/server.ts
 @@ -27,6 +27,7 @@ import {
@@ -1378,8 +1591,8 @@ index 6027f81..f8f6283 100644
 +  logIndexerEgressStatus,
    Cache,
    sharedBackend,
-   RegexAccess,
-@@ -432,6 +433,7 @@ async function start() {
+   torrentEngine,
+@@ -508,6 +509,7 @@ async function start() {
      TaskManager.setInstanceId(instanceId());
      await initialiseTemplates();
      logStartupInfo();

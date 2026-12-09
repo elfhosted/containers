@@ -1,6 +1,6 @@
 diff --git a/packages/core/src/anime-database/storage/streaming.test.ts b/packages/core/src/anime-database/storage/streaming.test.ts
 new file mode 100644
-index 0000000..8f20a83
+index 000000000..8f20a8322
 --- /dev/null
 +++ b/packages/core/src/anime-database/storage/streaming.test.ts
 @@ -0,0 +1,90 @@
@@ -95,10 +95,10 @@ index 0000000..8f20a83
 +  });
 +});
 diff --git a/packages/server/src/app.ts b/packages/server/src/app.ts
-index c055ea2..e271f35 100644
+index 28df047ea..1e73ea096 100644
 --- a/packages/server/src/app.ts
 +++ b/packages/server/src/app.ts
-@@ -93,6 +93,8 @@ import {
+@@ -92,6 +92,8 @@ import {
    VARIANT_PATH_ROUTE,
  } from '@aiostreams/core';
  import { StremioTransformer } from '@aiostreams/core';
@@ -107,7 +107,7 @@ index c055ea2..e271f35 100644
  import { createResponse } from './utils/responses.js';
  import path from 'path';
  import fs from 'fs';
-@@ -118,6 +120,8 @@ app.use((req, res, next) => {
+@@ -123,6 +125,8 @@ app.use((req, res, next) => {
  });
  app.use(express.urlencoded({ extended: true }));
  
@@ -116,7 +116,7 @@ index c055ea2..e271f35 100644
  // Allow all origins in development for easier testing
  if (appConfig.bootstrap.nodeEnv === 'development') {
    logger.info('CORS enabled for all origins in development');
-@@ -342,28 +346,6 @@ app.get('/configure', (req, res) => {
+@@ -348,28 +352,6 @@ app.get('/configure', (req, res) => {
    res.redirect('/stremio/configure');
  });
  
@@ -146,7 +146,7 @@ index c055ea2..e271f35 100644
  app.get('*splat', staticRateLimiter, (req, res, next) => {
    if (req.method !== 'GET' || !req.accepts('html')) {
 diff --git a/packages/server/src/server.ts b/packages/server/src/server.ts
-index e6c50b1..6027f81 100644
+index 84906ac56..ae2dd9be9 100644
 --- a/packages/server/src/server.ts
 +++ b/packages/server/src/server.ts
 @@ -12,6 +12,10 @@ import { attachPartyRelay, closePartyRelay } from './party/relay.js';
@@ -160,7 +160,7 @@ index e6c50b1..6027f81 100644
  
  import {
    Env,
-@@ -429,10 +433,6 @@ async function start() {
+@@ -505,10 +509,6 @@ async function start() {
      await initialiseTemplates();
      logStartupInfo();
      await initialiseRedis();
@@ -171,7 +171,7 @@ index e6c50b1..6027f81 100644
      RegexAccess.initialise();
      SelAccess.initialise();
      await initialiseProwlarr();
-@@ -472,6 +472,26 @@ async function start() {
+@@ -561,6 +561,26 @@ async function start() {
      });
      attachJellyfinWebSocket(server);
      attachPartyRelay(server);
@@ -200,7 +200,7 @@ index e6c50b1..6027f81 100644
      logger.error('Failed to start server:', error);
 diff --git a/packages/server/src/utils/readiness.test.ts b/packages/server/src/utils/readiness.test.ts
 new file mode 100644
-index 0000000..c8d4c5f
+index 000000000..c8d4c5f90
 --- /dev/null
 +++ b/packages/server/src/utils/readiness.test.ts
 @@ -0,0 +1,186 @@
@@ -392,7 +392,7 @@ index 0000000..c8d4c5f
 +});
 diff --git a/packages/server/src/utils/readiness.ts b/packages/server/src/utils/readiness.ts
 new file mode 100644
-index 0000000..2a10630
+index 000000000..2a10630b0
 --- /dev/null
 +++ b/packages/server/src/utils/readiness.ts
 @@ -0,0 +1,64 @@
@@ -462,7 +462,7 @@ index 0000000..2a10630
 +};
 diff --git a/packages/server/src/utils/served-paths.ts b/packages/server/src/utils/served-paths.ts
 new file mode 100644
-index 0000000..e1bc7dc
+index 000000000..e1bc7dceb
 --- /dev/null
 +++ b/packages/server/src/utils/served-paths.ts
 @@ -0,0 +1,63 @@

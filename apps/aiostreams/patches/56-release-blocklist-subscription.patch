@@ -1,5 +1,5 @@
 diff --git a/packages/core/src/config/schema/release-blocklist.ts b/packages/core/src/config/schema/release-blocklist.ts
-index f3f02e1..0070d52 100644
+index f3f02e149..0070d5204 100644
 --- a/packages/core/src/config/schema/release-blocklist.ts
 +++ b/packages/core/src/config/schema/release-blocklist.ts
 @@ -1,8 +1,14 @@
@@ -70,7 +70,7 @@ index f3f02e1..0070d52 100644
      schema: z.boolean(),
      default: false,
 diff --git a/packages/core/src/db/repositories/release-blocklist.ts b/packages/core/src/db/repositories/release-blocklist.ts
-index 652f9e3..cdbce3f 100644
+index 652f9e3fc..cdbce3f7a 100644
 --- a/packages/core/src/db/repositories/release-blocklist.ts
 +++ b/packages/core/src/db/repositories/release-blocklist.ts
 @@ -304,6 +304,44 @@ export class ReleaseBlocklistRepository {
@@ -167,10 +167,10 @@ index 652f9e3..cdbce3f 100644
      id: string,
      fields: {
 diff --git a/packages/core/src/debrid/stremthru.ts b/packages/core/src/debrid/stremthru.ts
-index fdcab18..1ef7c77 100644
+index 1ea4fd944..6993fa14f 100644
 --- a/packages/core/src/debrid/stremthru.ts
 +++ b/packages/core/src/debrid/stremthru.ts
-@@ -37,6 +37,48 @@ import { queueStremThruMediaInfo } from '../media-info/sources/stremthru.js';
+@@ -38,6 +38,48 @@ import { fileToAdd } from '../torrent/metainfo/index.js';
  const logger = createLogger('debrid:stremthru');
  
  const CHECK_CACHE_READ_BATCH = 500;
@@ -219,7 +219,7 @@ index fdcab18..1ef7c77 100644
  
  function convertStremThruError(error: StremThruError): DebridError {
    return new DebridError(error.message, {
-@@ -148,6 +190,12 @@ export class StremThruService
+@@ -149,6 +191,12 @@ export class StremThruService
      'st:library'
    );
    private static inflightChecks = new Map<string, Promise<unknown>>();
@@ -232,7 +232,7 @@ index fdcab18..1ef7c77 100644
  
    constructor(private readonly config: StremThruServiceConfig) {
      this.serviceName = config.serviceName;
-@@ -181,6 +229,79 @@ export class StremThruService
+@@ -182,6 +230,79 @@ export class StremThruService
      });
    }
  
@@ -314,12 +314,12 @@ index fdcab18..1ef7c77 100644
    private checkCacheKey(hash: string): string {
 diff --git a/packages/core/src/debrid/usenet-hosts.ts b/packages/core/src/debrid/usenet-hosts.ts
 new file mode 100644
-index 0000000..2c745f4
+index 000000000..699ddd3ae
 --- /dev/null
 +++ b/packages/core/src/debrid/usenet-hosts.ts
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,70 @@
 +import type { UserData } from '../db/schemas.js';
-+import { createLogger } from '../utils/index.js';
++import { createLogger, usesCapability } from '../utils/index.js';
 +import { getDebridService } from './index.js';
 +import { StremThruService } from './stremthru.js';
 +import { BuiltinAddonPreset } from '../presets/builtin.js';
@@ -330,8 +330,8 @@ index 0000000..2c745f4
 +
 +/**
 + * The Usenet provider hostnames behind this user's stream gateway accounts:
-+ * every enabled service whose store fetches Usenet articles for it and
-+ * reports the hosts it uses. Empty when there is none, when none reports
++ * every enabled service that is used for usenet, whose store fetches Usenet
++ * articles for it and reports the hosts it uses. Empty when there is none, when none reports
 + * hosts, or when the lookup does not finish within `timeoutMs`. Never throws.
 + */
 +export async function userGatewayUsenetHosts(
@@ -341,6 +341,9 @@ index 0000000..2c745f4
 +  const lookups: Promise<string[]>[] = [];
 +  for (const service of userData.services ?? []) {
 +    if (service.enabled === false) continue;
++    // A service the user does not use for usenet fetches no articles for
++    // them, whatever the service itself is capable of.
++    if (!usesCapability(service, 'usenet')) continue;
 +    let instance: unknown;
 +    try {
 +      // The same credential encoding the built-in addons use, so every
@@ -386,10 +389,10 @@ index 0000000..2c745f4
 +  }
 +}
 diff --git a/packages/core/src/presets/builtin.ts b/packages/core/src/presets/builtin.ts
-index fd609a6..14707bc 100644
+index 83aa2cd7d..920eb213d 100644
 --- a/packages/core/src/presets/builtin.ts
 +++ b/packages/core/src/presets/builtin.ts
-@@ -292,6 +292,15 @@ export class BuiltinAddonPreset extends Preset {
+@@ -318,6 +318,15 @@ export class BuiltinAddonPreset extends Preset {
      });
    }
  
@@ -406,7 +409,7 @@ index fd609a6..14707bc 100644
      return {
        tmdbReadAccessToken: userData.tmdbAccessToken,
 diff --git a/packages/core/src/release-blocklist/evaluate.ts b/packages/core/src/release-blocklist/evaluate.ts
-index fd3bd19..dde7f1e 100644
+index fd3bd194a..dde7f1ede 100644
 --- a/packages/core/src/release-blocklist/evaluate.ts
 +++ b/packages/core/src/release-blocklist/evaluate.ts
 @@ -86,6 +86,23 @@ function inScope(
@@ -491,7 +494,7 @@ index fd3bd19..dde7f1e 100644
          opts.gateMode as 'overlap' | 'covers',
          opts.grouping
 diff --git a/packages/core/src/release-blocklist/filter.ts b/packages/core/src/release-blocklist/filter.ts
-index 07e21b8..61d70bb 100644
+index 07e21b8e7..61d70bba6 100644
 --- a/packages/core/src/release-blocklist/filter.ts
 +++ b/packages/core/src/release-blocklist/filter.ts
 @@ -2,6 +2,7 @@ import { config } from '../config/index.js';
@@ -559,7 +562,7 @@ index 07e21b8..61d70bb 100644
      if (verdicts.size === 0) return streams;
  
 diff --git a/packages/core/src/release-blocklist/index.ts b/packages/core/src/release-blocklist/index.ts
-index 9160eab..5d8096f 100644
+index 9160eabae..5d8096fe5 100644
 --- a/packages/core/src/release-blocklist/index.ts
 +++ b/packages/core/src/release-blocklist/index.ts
 @@ -39,6 +39,11 @@ export {
@@ -575,13 +578,13 @@ index 9160eab..5d8096f 100644
    publicExportEnvLocks,
    savePublicExportSettings,
 diff --git a/packages/core/src/release-blocklist/remote.ts b/packages/core/src/release-blocklist/remote.ts
-index cba92d2..485397a 100644
+index e6168e67f..93f84131b 100644
 --- a/packages/core/src/release-blocklist/remote.ts
 +++ b/packages/core/src/release-blocklist/remote.ts
 @@ -5,6 +5,11 @@ import { ReleaseBlocklistRepository } from '../db/repositories/release-blocklist
  import type { BlocklistSource } from './types.js';
  import { parseNdjson } from './io.js';
- import { fetchRemoteCapped } from '../utils/safe-fetch.js';
+ import { fetchRemoteCapped } from '../utils/http/safe-fetch.js';
 +import {
 +  isConfiguredSubscription,
 +  syncSubscriptionSource,
@@ -645,7 +648,7 @@ index cba92d2..485397a 100644
      if (!config.releaseBlocklist.enabled) {
 diff --git a/packages/core/src/release-blocklist/subscription-guard.test.ts b/packages/core/src/release-blocklist/subscription-guard.test.ts
 new file mode 100644
-index 0000000..1fc5b5f
+index 000000000..1da09292a
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/subscription-guard.test.ts
 @@ -0,0 +1,142 @@
@@ -704,8 +707,8 @@ index 0000000..1fc5b5f
 +const { initDb, closeDb } = await import('../db/db.js');
 +const { SettingsRepository } = await import('../db/repositories/settings.js');
 +await import('../index.js');
-+const { installPrivateAddressGuard } = await import('../utils/private-addresses.js');
-+const { fetchRemoteCapped } = await import('../utils/safe-fetch.js');
++const { installPrivateAddressGuard } = await import('../utils/http/private-addresses.js');
++const { fetchRemoteCapped } = await import('../utils/http/safe-fetch.js');
 +const { ReleaseBlocklistRepository } = await import(
 +  '../db/repositories/release-blocklist.js'
 +);
@@ -793,10 +796,10 @@ index 0000000..1fc5b5f
 +});
 diff --git a/packages/core/src/release-blocklist/subscription.test.ts b/packages/core/src/release-blocklist/subscription.test.ts
 new file mode 100644
-index 0000000..48bf52f
+index 000000000..e815a3ff0
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/subscription.test.ts
-@@ -0,0 +1,788 @@
+@@ -0,0 +1,848 @@
 +import assert from 'node:assert/strict';
 +import { after, before, beforeEach, describe, it, mock } from 'node:test';
 +import { mkdtempSync, rmSync } from 'node:fs';
@@ -1325,6 +1328,38 @@ index 0000000..48bf52f
 +    assert.equal(storeRequests, 1);
 +  });
 +
++  it('does not ask an account that is not used for usenet', async () => {
++    storeUser = { usenet_hosts: [EWEKA_HOST] };
++    for (const id of ['torbox', 'debridge']) {
++      const service = (key: string, usenet?: boolean) => ({
++        id,
++        enabled: true,
++        credentials: { apiKey: key },
++        ...(usenet === undefined ? {} : { capabilities: { usenet } }),
++      });
++      storeRequests = 0;
++      assert.deepEqual(
++        await userGatewayUsenetHosts({
++          services: [service(`k-off-${id}`, false)],
++        } as any),
++        [],
++        id
++      );
++      assert.equal(storeRequests, 0, id);
++      // Torrents turned off instead: still used for usenet.
++      assert.deepEqual(
++        await userGatewayUsenetHosts({
++          services: [
++            { ...service(`k-on-${id}`), capabilities: { torrents: false } },
++          ],
++        } as any),
++        [EWEKA_HOST],
++        id
++      );
++      assert.equal(storeRequests, 1, id);
++    }
++  });
++
 +  it('keeps hosts apart for the same token on two gateways', async () => {
 +    const other = createServer((req, res) => {
 +      res.writeHead(200, { 'content-type': 'application/json' });
@@ -1421,6 +1456,34 @@ index 0000000..48bf52f
 +      out.map((s: { releaseKey: string }) => s.releaseKey),
 +      [key(1), key(99)]
 +    );
++
++    // The same account with usenet turned off scopes nothing: the filter
++    // behaves as it does for a user with no gateway account.
++    const none = await new StreamFilterer({ services: [] }).filterBlocklisted([
++      usenetStream(key(1)),
++      usenetStream(key(2)),
++      usenetStream(key(99)),
++    ]);
++    storeRequests = 0;
++    const off = await new StreamFilterer({
++      services: [
++        {
++          id: 'torbox',
++          enabled: true,
++          credentials: { apiKey: 'k-filter-off' },
++          capabilities: { usenet: false },
++        },
++      ],
++    }).filterBlocklisted([
++      usenetStream(key(1)),
++      usenetStream(key(2)),
++      usenetStream(key(99)),
++    ]);
++    const keys = (streams: { releaseKey: string }[]) =>
++      streams.map((s) => s.releaseKey);
++    assert.deepEqual(keys(off), keys(none));
++    assert.notDeepEqual(keys(off), keys(out));
++    assert.equal(storeRequests, 0);
 +  });
 +});
 +
@@ -1587,7 +1650,7 @@ index 0000000..48bf52f
 +});
 diff --git a/packages/core/src/release-blocklist/subscription.ts b/packages/core/src/release-blocklist/subscription.ts
 new file mode 100644
-index 0000000..10b95e0
+index 000000000..10b95e09e
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/subscription.ts
 @@ -0,0 +1,159 @@
@@ -1751,7 +1814,7 @@ index 0000000..10b95e0
 +  return { action, refresh: refresh && current.enabled };
 +}
 diff --git a/packages/core/src/release-blocklist/types.ts b/packages/core/src/release-blocklist/types.ts
-index 691b6d9..9a40700 100644
+index 691b6d992..9a4070012 100644
 --- a/packages/core/src/release-blocklist/types.ts
 +++ b/packages/core/src/release-blocklist/types.ts
 @@ -129,6 +129,18 @@ export interface BlocklistEvalOptions {
@@ -1774,7 +1837,7 @@ index 691b6d9..9a40700 100644
  
  /** Outcome of evaluating one release key against all enabled sources. */
 diff --git a/packages/core/src/streams/filterer.ts b/packages/core/src/streams/filterer.ts
-index b14f11e..4768d12 100644
+index 2968baa8b..acf3d1a0b 100644
 --- a/packages/core/src/streams/filterer.ts
 +++ b/packages/core/src/streams/filterer.ts
 @@ -18,6 +18,8 @@ import StreamUtils, {
@@ -1806,10 +1869,10 @@ index b14f11e..4768d12 100644
      );
    }
  
-diff --git a/packages/core/src/utils/private-addresses.ts b/packages/core/src/utils/private-addresses.ts
-index 437853f..b449807 100644
---- a/packages/core/src/utils/private-addresses.ts
-+++ b/packages/core/src/utils/private-addresses.ts
+diff --git a/packages/core/src/utils/http/private-addresses.ts b/packages/core/src/utils/http/private-addresses.ts
+index 071b566b7..67260fc21 100644
+--- a/packages/core/src/utils/http/private-addresses.ts
++++ b/packages/core/src/utils/http/private-addresses.ts
 @@ -1,4 +1,4 @@
 -import { lookup as dnsLookup, type LookupAddress } from 'node:dns';
 +import dns, { lookup as dnsLookup, type LookupAddress } from 'node:dns';
@@ -1858,9 +1921,9 @@ index 437853f..b449807 100644
      exempt = next;
      exemptFor = current;
    }
-@@ -290,6 +316,22 @@ const pathGuard: Dispatcher.DispatcherComposeInterceptor =
-     return true;
-   };
+@@ -300,6 +326,22 @@ export function assertPathAllowed(url: URL): void {
+   if (refused) throw refused;
+ }
  
 +// Looked up at call time, so a test resolver installed on `dns` applies.
 +const liveLookup = ((hostname, options, callback) =>
@@ -1880,11 +1943,11 @@ index 437853f..b449807 100644
 +
  /** Not applied behind an outbound proxy, which reaches the target itself. */
  export function installPrivateAddressGuard(): void {
-   setGlobalDispatcher(new Agent({ connect }).compose(pathGuard));
-diff --git a/packages/core/src/utils/safe-fetch.ts b/packages/core/src/utils/safe-fetch.ts
-index a20e537..74a0271 100644
---- a/packages/core/src/utils/safe-fetch.ts
-+++ b/packages/core/src/utils/safe-fetch.ts
+   guarded = true;
+diff --git a/packages/core/src/utils/http/safe-fetch.ts b/packages/core/src/utils/http/safe-fetch.ts
+index a20e537f0..74a02713a 100644
+--- a/packages/core/src/utils/http/safe-fetch.ts
++++ b/packages/core/src/utils/http/safe-fetch.ts
 @@ -1,4 +1,4 @@
 -import { PrivateAddressError } from './private-addresses.js';
 +import { PrivateAddressError, exactUrlDispatcher } from './private-addresses.js';
@@ -1950,10 +2013,10 @@ index a20e537..74a0271 100644
          ? err.cause
          : err;
 diff --git a/packages/server/src/server.ts b/packages/server/src/server.ts
-index bff6e23..014f845 100644
+index 9db9dfa05..3b494caa6 100644
 --- a/packages/server/src/server.ts
 +++ b/packages/server/src/server.ts
-@@ -445,6 +445,7 @@ async function start() {
+@@ -523,6 +523,7 @@ async function start() {
      registerUsenetTasks();
      registerStreamTasks();
      registerReleaseBlocklistTasks();
