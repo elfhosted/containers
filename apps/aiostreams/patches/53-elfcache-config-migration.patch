@@ -1,20 +1,30 @@
 diff --git a/packages/core/src/utils/config.ts b/packages/core/src/utils/config.ts
-index e440570c8..b137a57a9 100644
+index e440570c8..c73785ede 100644
 --- a/packages/core/src/utils/config.ts
 +++ b/packages/core/src/utils/config.ts
-@@ -36,6 +36,11 @@ import {
+@@ -36,6 +36,10 @@ import {
  } from '../variants/runtime.js';
  import { isOwner, migrateProfiles } from './profiles.js';
  import { renameLegacyServiceIds } from './service-ids.js';
 +import {
 +  removeDanglingReferences,
 +  removeRetiredPresets,
-+  RETIRED_PRESET_TYPES,
 +} from './retired-presets.js';
  import { parseSyncedUrl } from './sync/index.js';
  import { ZodError } from 'zod';
  import {
-@@ -921,7 +926,7 @@ export function applyMigrations(config: any): UserData {
+@@ -572,6 +576,10 @@ function removeInvalidPresetReferences(config: UserData) {
+   return config;
+ }
+ 
++// Built-in presets this build no longer has, by the id stored in configs.
++// Their instances are dropped from a config, with every reference to them.
++const RETIRED_PRESET_TYPES = ['elfcache'];
++
+ export function applyMigrations(config: any): UserData {
+   renameLegacyServiceIds(config);
+   if (
+@@ -921,7 +929,7 @@ export function applyMigrations(config: any): UserData {
      delete config.formatter.definition;
    }
  
@@ -23,32 +33,177 @@ index e440570c8..b137a57a9 100644
  }
  
  async function validateRegexes(config: UserData, skipErrors: boolean = false) {
-@@ -1215,10 +1220,8 @@ async function validateGroup(group: Group, healthIds: string[] = []) {
-     return;
-   }
- 
--  // each group must have at least one addon, and we must be able to parse the condition
--  if (group.addons.length === 0) {
--    throw new Error('Every group must have at least one addon');
--  }
-+  // A group can be empty: removing an addon that is no longer available can
-+  // leave one, and it keeps its place so the groups after it do not change.
- 
-   // we must be able to parse the condition
-   let result;
-@@ -1736,5 +1739,5 @@ export function mergeConfigs(parent: UserData, child: UserData): UserData {
+@@ -1736,5 +1744,5 @@ export function mergeConfigs(parent: UserData, child: UserData): UserData {
        }
      }
    }
 -  return result;
 +  return removeDanglingReferences(result);
  }
+diff --git a/packages/core/src/utils/retired-presets-request.test.ts b/packages/core/src/utils/retired-presets-request.test.ts
+new file mode 100644
+index 000000000..36de326d9
+--- /dev/null
++++ b/packages/core/src/utils/retired-presets-request.test.ts
+@@ -0,0 +1,152 @@
++import { createServer } from 'node:http';
++import type { AddressInfo } from 'node:net';
++import { mkdtempSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { after, before, describe, it, mock } from 'node:test';
++import assert from 'node:assert/strict';
++
++// Imported dynamically: preset metadata reads settings, which must be loaded first.
++const { settingsStore } = await import('../config/index.js');
++const { SettingsRepository } = await import('../db/repositories/settings.js');
++const core = await import('../index.js');
++const { applyMigrations, mergeConfigs, validateConfig } = await import(
++  './config.js'
++);
++const { applyVariants } = await import('../variants/runtime.js');
++
++// A stand-in addon, so a stream request has something to answer it.
++const addon = createServer((req, res) => {
++  res.setHeader('content-type', 'application/json');
++  if (req.url?.endsWith('/manifest.json')) {
++    res.end(
++      JSON.stringify({
++        id: 'stub.addon',
++        version: '1.0.0',
++        name: 'Stub',
++        description: 'x',
++        resources: ['stream'],
++        types: ['movie'],
++        idPrefixes: ['tt'],
++        catalogs: [],
++      })
++    );
++    return;
++  }
++  res.end(
++    JSON.stringify({
++      streams: [
++        {
++          name: 'Stub',
++          title: 'Some.Movie.2020.1080p.WEB-DL.x264-GRP',
++          url: 'https://cdn.example.com/a.mkv',
++        },
++      ],
++    })
++  );
++});
++
++let manifestUrl = '';
++
++before(async () => {
++  await new Promise<void>((resolve) => addon.listen(0, '127.0.0.1', resolve));
++  manifestUrl = `http://127.0.0.1:${(addon.address() as AddressInfo).port}/manifest.json`;
++  mock.method(SettingsRepository, 'getAll', async () => []);
++  mock.method(SettingsRepository, 'getVersion', async () => 0);
++  await settingsStore.initialise();
++  const { initDb } = await import('../db/db.js');
++  await initDb(`sqlite://${join(mkdtempSync(join(tmpdir(), 'retired-')), 'db.sqlite')}`);
++});
++
++after(() => {
++  addon.close();
++});
++
++const custom = () => ({
++  type: 'custom',
++  instanceId: 'c1',
++  enabled: true,
++  options: { name: 'Stub', manifestUrl },
++});
++const elfcache = { type: 'elfcache', instanceId: 'ec1', enabled: true, options: {} };
++
++// The addon everywhere a stored config could name it.
++const stored = () => ({
++  sortCriteria: { global: [] },
++  formatter: { id: 'gdrive' },
++  services: [],
++  presets: [elfcache, custom()],
++  groups: {
++    enabled: true,
++    groupings: [
++      { addons: ['ec1', 'c1'], condition: 'true' },
++      { addons: ['ec1'], condition: 'true' },
++    ],
++  },
++  deduplicator: { enabled: true, excludeAddons: ['ec1'] },
++  excludeCachedFromAddons: ['ec1'],
++  variants: [
++    { id: 'v1', name: 'V', script: 'set excludeUncachedFromAddons = ["ec1"]' },
++  ],
++});
++
++async function request(loaded: any) {
++  const userData: any = await validateConfig(structuredClone(loaded), {
++    skipVariantValidation: true,
++    skipErrorsFromAddonsOrProxies: true,
++    decryptValues: true,
++  });
++  const app = await new core.AIOStreams(userData, {
++    skipFailedAddons: true,
++  }).initialise();
++  const response: any = await app.getStreams('tt0111161', 'movie');
++  return {
++    streams: response.data.streams.length,
++    errors: JSON.stringify(response.data.errors ?? []) + JSON.stringify(response.errors ?? []),
++  };
++}
++
++describe('a stored config that holds a retired preset', () => {
++  it('answers a stream request with no error row', async () => {
++    const result = await request(applyMigrations(stored()));
++    assert.equal(result.streams, 1);
++    assert.doesNotMatch(result.errors, /elfcache|not found/i);
++  });
++
++  it('answers a stream request with a variant applied', async () => {
++    const { userData } = applyVariants(applyMigrations(stored()), ['v1']);
++    const result = await request(userData);
++    assert.equal(result.streams, 1);
++    assert.doesNotMatch(result.errors, /elfcache|not found/i);
++  });
++
++  it('answers a stream request for a config that inherits from it', async () => {
++    const parent: any = applyMigrations(stored());
++    const child: any = applyMigrations({
++      sortCriteria: { global: [] },
++      formatter: { id: 'gdrive' },
++      services: [],
++      presets: [],
++      parentConfig: {
++        uuid: '3f2b8c1e-6c1d-4b7a-9a52-0d6f6f1c2a11',
++        password: 'x',
++      },
++      excludeCachedFromAddons: ['ec1'],
++    });
++    const result = await request(mergeConfigs(parent, child));
++    assert.equal(result.streams, 1);
++    assert.doesNotMatch(result.errors, /elfcache|not found/i);
++  });
++
++  it('sets up every addon when none may be skipped, as a save does', async () => {
++    const userData: any = await validateConfig(applyMigrations(stored()), {
++      skipErrorsFromAddonsOrProxies: false,
++      decryptValues: false,
++    });
++    assert.deepEqual(
++      userData.presets.map((preset: any) => preset.instanceId),
++      ['c1']
++    );
++    await new core.AIOStreams(userData, { skipFailedAddons: false }).initialise();
++  });
++});
 diff --git a/packages/core/src/utils/retired-presets.test.ts b/packages/core/src/utils/retired-presets.test.ts
 new file mode 100644
-index 000000000..8005605fe
+index 000000000..27520eee9
 --- /dev/null
 +++ b/packages/core/src/utils/retired-presets.test.ts
-@@ -0,0 +1,550 @@
+@@ -0,0 +1,224 @@
 +import { before, describe, it, mock } from 'node:test';
 +import assert from 'node:assert/strict';
 +
@@ -124,11 +279,11 @@ index 000000000..8005605fe
 +    assert.deepEqual(c.yearMatching.addons, []);
 +  });
 +
-+  it('keeps a group emptied by the removal where it was', () => {
++  it('drops a group emptied by the removal, keeps one that was already empty', () => {
 +    const c: any = applyMigrations(mk());
 +    assert.deepEqual(
 +      c.groups.groupings.map((g: any) => g.addons),
-+      [[], ['c1'], []]
++      [['c1'], []]
 +    );
 +  });
 +
@@ -179,7 +334,7 @@ index 000000000..8005605fe
 +    );
 +    assert.deepEqual(
 +      mergedAfterSave.groups.groupings.map((g: any) => g.addons),
-+      [[], ['c1']]
++      [['c1']]
 +    );
 +    assert.equal(mergedAfterSave.titleMatching.enabled, false);
 +    assert.deepEqual(
@@ -188,7 +343,7 @@ index 000000000..8005605fe
 +    );
 +    assert.deepEqual(
 +      merged.groups.groupings.map((g: any) => g.addons),
-+      [[], ['c1']]
++      [['c1']]
 +    );
 +    assert.equal(merged.titleMatching.enabled, false);
 +  });
@@ -230,7 +385,7 @@ index 000000000..8005605fe
 +        tmdbApiKey: 'tmdb-key',
 +        // No proxy is set up; its addon list is still kept in step.
 +        proxy: { enabled: false, proxiedAddons: ['ec1', 'c1'] },
-+        // The first group is left with no addon, and still saves.
++        // A group left with no addon would not validate.
 +        groups: {
 +          groupings: [
 +            { addons: ['ec1'], condition: 'true' },
@@ -260,7 +415,7 @@ index 000000000..8005605fe
 +    assert.ok(!JSON.stringify(saved).includes('elfcache'));
 +    assert.deepEqual(
 +      saved.groups.groupings.map((g: any) => g.addons),
-+      [[], ['c1']]
++      [['c1']]
 +    );
 +    // Saved again, it is unchanged.
 +    const again: any = await validateConfig(structuredClone(saved), {
@@ -273,404 +428,29 @@ index 000000000..8005605fe
 +    assert.deepEqual(userData.proxy.proxiedAddons, ['c1']);
 +  });
 +});
-+
-+const { default: StreamFetcher } = await import('../streams/fetcher.js');
-+const { Wrapper } = await import('../main/wrapper.js');
-+
-+describe('groups after a retired preset is removed', () => {
-+  const fetched = async (behaviour: 'parallel' | 'sequential') => {
-+    const config: any = applyMigrations({
-+      presets: [
-+        { type: 'elfcache', instanceId: 'ec1', enabled: true, options: {} },
-+        { type: 'custom', instanceId: 'c1', enabled: true, options: custom },
-+        { type: 'custom', instanceId: 't1', enabled: true, options: custom },
-+      ],
-+      // c1 is in no group, so it is fetched with the first one. t1 is only
-+      // wanted when the first group found nothing.
-+      groups: {
-+        enabled: true,
-+        behaviour,
-+        groupings: [
-+          { addons: ['ec1'], condition: 'true' },
-+          { addons: ['t1'], condition: 'count(previousStreams) == 0' },
-+        ],
-+      },
-+    });
-+    const asked: string[] = [];
-+    const stub = mock.method(
-+      Wrapper.prototype,
-+      'getStreams',
-+      async function (this: any) {
-+        asked.push(this.addon.preset.id);
-+        return [{ id: `${this.addon.preset.id}-1`, addon: this.addon }];
-+      }
-+    );
-+    try {
-+      const addons = config.presets.map((preset: any) => ({
-+        name: preset.instanceId,
-+        manifestUrl: `https://${preset.instanceId}.example.com/manifest.json`,
-+        enabled: true,
-+        preset: { id: preset.instanceId, type: preset.type, options: {} },
-+      }));
-+      const pass = async (streams: any[]) => streams;
-+      const fetcher = new StreamFetcher(
-+        config,
-+        { filter: pass, filterBlocklisted: pass } as any,
-+        {
-+          precomputeSeaDexOnly: async () => {},
-+          precomputePreferred: async () => {},
-+        } as any
-+      );
-+      const result = await fetcher.fetch(addons, {
-+        type: 'movie',
-+        id: 'tt0000001',
-+        queryType: 'movie',
-+        startAllFetches: () => {},
-+      } as any);
-+      return {
-+        asked: asked.sort(),
-+        streams: result.streams.map((s: any) => s.id).sort(),
-+      };
-+    } finally {
-+      stub.mock.restore();
-+    }
-+  };
-+
-+  it('keeps a later group conditional when the first group is emptied (sequential)', async () => {
-+    const result = await fetched('sequential');
-+    assert.deepEqual(result.asked, ['c1']);
-+    assert.deepEqual(result.streams, ['c1-1']);
-+  });
-+
-+  it('keeps a later group conditional when the first group is emptied (parallel)', async () => {
-+    const result = await fetched('parallel');
-+    assert.deepEqual(result.streams, ['c1-1']);
-+  });
-+});
-+
-+describe('variants after a retired preset is removed', () => {
-+  const preset = (type: string, instanceId: string, enabled = true) => ({
-+    type,
-+    instanceId,
-+    enabled,
-+    options: {},
-+  });
-+  const withScript = (script: string, presets?: any[]) => ({
-+    presets: presets ?? [
-+      preset('elfcache', 'ec1'),
-+      preset('comet', 'c1'),
-+      preset('torrentio', 't1'),
-+    ],
-+    variants: [{ id: 'v', script }],
-+  });
-+  // What the variant does to the stored config, with retired entries left
-+  // out of the answer, against what it does once the config has migrated.
-+  const enabledAfter = (config: any) => {
-+    const { userData }: any = applyVariants(config, ['v']);
-+    return Object.fromEntries(
-+      userData.presets.map((p: any) => [p.instanceId, p.enabled])
-+    );
-+  };
-+  const orderAfter = (config: any) => {
-+    const { userData }: any = applyVariants(config, ['v']);
-+    return userData.presets.map((p: any) => p.instanceId);
-+  };
-+  const script = (config: any) => config.variants[0].script;
-+
-+  it('comments out a statement that addressed the removed entry by position', () => {
-+    const c: any = applyMigrations(withScript('disable presets[0]'));
-+    assert.equal(script(c), '# disable presets[0]');
-+    assert.deepEqual(enabledAfter(c), { c1: true, t1: true });
-+  });
-+
-+  it('moves a position that came after the removed entry', () => {
-+    const c: any = applyMigrations(withScript('disable presets[1]'));
-+    assert.equal(script(c), 'disable presets[0]');
-+    assert.deepEqual(enabledAfter(c), { c1: false, t1: true });
-+  });
-+
-+  it('leaves a position that came before the removed entry', () => {
-+    const c: any = applyMigrations(
-+      withScript('disable presets[0]', [
-+        preset('comet', 'c1'),
-+        preset('elfcache', 'ec1'),
-+        preset('torrentio', 't1'),
-+      ])
-+    );
-+    assert.equal(script(c), 'disable presets[0]');
-+    assert.deepEqual(enabledAfter(c), { c1: false, t1: true });
-+  });
-+
-+  it('moves positions counted from the end', () => {
-+    const presets = [
-+      preset('comet', 'c1'),
-+      preset('torrentio', 't1'),
-+      preset('elfcache', 'ec1'),
-+    ];
-+    const last: any = applyMigrations(withScript('disable presets[-1]', presets));
-+    assert.equal(script(last), '# disable presets[-1]');
-+    const second: any = applyMigrations(
-+      withScript('disable presets[-2]', structuredClone(presets))
-+    );
-+    assert.equal(script(second), 'disable presets[-1]');
-+    assert.deepEqual(enabledAfter(second), { c1: true, t1: false });
-+    const first: any = applyMigrations(
-+      withScript('disable presets[ -3 ]', structuredClone(presets))
-+    );
-+    assert.equal(script(first), 'disable presets[ -2 ]');
-+    assert.deepEqual(enabledAfter(first), { c1: false, t1: true });
-+  });
-+
-+  it('handles several removed entries and nested paths', () => {
-+    const c: any = applyMigrations(
-+      withScript(
-+        'set presets[3].options.name = "x"\ndisable presets[2]\ndisable presets[1]',
-+        [
-+          preset('elfcache', 'ec1'),
-+          preset('comet', 'c1'),
-+          preset('elfcache', 'ec2'),
-+          preset('torrentio', 't1'),
-+        ]
-+      )
-+    );
-+    assert.equal(
-+      script(c),
-+      'set presets[1].options.name = "x"\n# disable presets[2]\ndisable presets[0]'
-+    );
-+    const { userData }: any = applyVariants(c, ['v']);
-+    assert.deepEqual(
-+      userData.presets.map((p: any) => [p.instanceId, p.enabled, p.options.name]),
-+      [
-+        ['c1', false, undefined],
-+        ['t1', true, 'x'],
-+      ]
-+    );
-+  });
-+
-+  it('leaves statements that name the removed entry by type or id, which no longer match', () => {
-+    const text =
-+      'disable presets[type=elfcache]\nset presets[instanceId=ec1].options.name = "x"\ndisable presets[type=comet]';
-+    const c: any = applyMigrations(withScript(text));
-+    assert.equal(script(c), text);
-+    assert.deepEqual(enabledAfter(c), { c1: false, t1: true });
-+  });
-+
-+  it('follows the list as earlier statements change it', () => {
-+    // After the prepend the removed entry is at 1 and comet at 2.
-+    const c: any = applyMigrations(
-+      withScript(
-+        'prepend presets {"type": "custom", "instanceId": "n1", "enabled": true, "options": {}}\ndisable presets[1]\ndisable presets[2]'
-+      )
-+    );
-+    assert.equal(
-+      script(c),
-+      'prepend presets {"type": "custom", "instanceId": "n1", "enabled": true, "options": {}}\n# disable presets[1]\ndisable presets[1]'
-+    );
-+    assert.deepEqual(enabledAfter(c), { n1: true, c1: false, t1: true });
-+  });
-+
-+  it('moves the position a move is anchored on', () => {
-+    // torrentio goes in front of comet; both positions are one lower after.
-+    const c: any = applyMigrations(withScript('move presets[2] before [1]'));
-+    assert.equal(script(c), 'move presets[1] before [0]');
-+    assert.deepEqual(orderAfter(c), ['t1', 'c1']);
-+  });
-+
-+  it('shortens a count that spanned the removed entry', () => {
-+    // comet went two places past the first entry that stays: to the end.
-+    const presets = [
-+      preset('comet', 'c1'),
-+      preset('elfcache', 'ec1'),
-+      preset('torrentio', 't1'),
-+    ];
-+    const c: any = applyMigrations(
-+      withScript('move presets[0] 2 after [0]', presets)
-+    );
-+    assert.equal(script(c), 'move presets[0] 1 after [0]');
-+    assert.deepEqual(orderAfter(c), ['t1', 'c1']);
-+  });
-+
-+  it('drops a move of the removed entry and keeps the text around it', () => {
-+    const c: any = applyMigrations(
-+      withScript(
-+        'disable presets[2] move presets[0] after [-1] # last\n# note\nenable presets[1]'
-+      )
-+    );
-+    assert.equal(
-+      script(c),
-+      'disable presets[1] \n# move presets[0] after [-1] # last\n# note\nenable presets[1]'
-+    );
-+    assert.deepEqual(orderAfter(c), ['c1', 't1']);
-+    // The removed entry had gone to the end, so [1] was torrentio by then.
-+    assert.deepEqual(enabledAfter(c), { c1: true, t1: true });
-+  });
-+
-+  it('moves positions in lists of addon ids too', () => {
-+    const c: any = applyMigrations({
-+      ...withScript('set excludeCachedFromAddons[1] = "t1"'),
-+      excludeCachedFromAddons: ['ec1', 'c1'],
-+    });
-+    assert.equal(script(c), 'set excludeCachedFromAddons[0] = "t1"');
-+    const { userData }: any = applyVariants(c, ['v']);
-+    assert.deepEqual(userData.excludeCachedFromAddons, ['t1']);
-+  });
-+
-+  it('keeps group positions, since emptied groups stay', () => {
-+    const c: any = applyMigrations({
-+      ...withScript('set groups.groupings[1].condition = "false"'),
-+      groups: {
-+        groupings: [
-+          { addons: ['ec1'], condition: 'true' },
-+          { addons: ['c1'], condition: 'true' },
-+        ],
-+      },
-+    });
-+    assert.equal(script(c), 'set groups.groupings[1].condition = "false"');
-+    const { userData }: any = applyVariants(c, ['v']);
-+    assert.deepEqual(userData.groups.groupings, [
-+      { addons: [], condition: 'true' },
-+      { addons: ['c1'], condition: 'false' },
-+    ]);
-+  });
-+
-+  it('leaves a script it cannot read, and a config with nothing removed', () => {
-+    const broken: any = applyMigrations(withScript('disable presets[0'));
-+    assert.equal(script(broken), 'disable presets[0');
-+    const plain: any = applyMigrations(
-+      withScript('disable presets[1]', [
-+        preset('comet', 'c1'),
-+        preset('torrentio', 't1'),
-+      ])
-+    );
-+    assert.equal(script(plain), 'disable presets[1]');
-+  });
-+
-+  it('adjusts each variant once: a migrated config is left alone', () => {
-+    const once: any = applyMigrations(withScript('disable presets[1]'));
-+    const twice: any = applyMigrations(structuredClone(once));
-+    assert.deepEqual(twice, once);
-+  });
-+
-+  it('removes an instance of a retired type that a variant adds', () => {
-+    const c: any = applyMigrations(
-+      withScript(
-+        'add presets {"type": "elfcache", "instanceId": "ec9", "enabled": true, "options": {}}\nadd excludeCachedFromAddons "ec9"',
-+        [preset('comet', 'c1')]
-+      )
-+    );
-+    const { userData }: any = applyVariants(c, ['v']);
-+    assert.deepEqual(
-+      userData.presets.map((p: any) => p.instanceId),
-+      ['c1']
-+    );
-+    assert.deepEqual(userData.excludeCachedFromAddons, []);
-+  });
-+
-+  it('saves the adjusted script with the config', async () => {
-+    const saved: any = await validateConfig(
-+      {
-+        sortCriteria: { global: [] },
-+        formatter: { id: 'gdrive' },
-+        tmdbApiKey: 'tmdb-key',
-+        presets: [
-+          preset('elfcache', 'ec1'),
-+          { ...preset('custom', 'c1'), options: custom },
-+          { ...preset('custom', 'c2'), options: custom },
-+        ],
-+        variants: [
-+          {
-+            id: 'v',
-+            name: 'V',
-+            script: 'disable presets[0]\ndisable presets[2]',
-+          },
-+        ],
-+      },
-+      { skipErrorsFromAddonsOrProxies: true, decryptValues: false }
-+    );
-+    assert.equal(
-+      saved.variants[0].script,
-+      '# disable presets[0]\ndisable presets[1]'
-+    );
-+    assert.deepEqual(enabledAfter(saved), { c1: true, c2: false });
-+    const again: any = await validateConfig(structuredClone(saved), {
-+      skipErrorsFromAddonsOrProxies: true,
-+      decryptValues: false,
-+    });
-+    assert.deepEqual(again, saved);
-+  });
-+});
 diff --git a/packages/core/src/utils/retired-presets.ts b/packages/core/src/utils/retired-presets.ts
 new file mode 100644
-index 000000000..d7b842e59
+index 000000000..0b72f8d74
 --- /dev/null
 +++ b/packages/core/src/utils/retired-presets.ts
-@@ -0,0 +1,515 @@
-+import { isDeepStrictEqual } from 'node:util';
-+import {
-+  parseCelScript,
-+  runCelProgram,
-+  tokenizeCel,
-+  type CelProgram,
-+  type CelStatement,
-+} from '../variants/language.js';
-+
-+// Built-in presets this build no longer has, by the id stored in configs.
-+// Their instances are dropped from a config, with every reference to them.
-+export const RETIRED_PRESET_TYPES = ['elfcache'];
-+
+@@ -0,0 +1,94 @@
 +/**
 + * Drops instances of the given preset types from a config, along with every
-+ * reference to those instances, so it still loads and saves. Saved variants
-+ * are adjusted first, so each still changes the entries it changed before.
++ * reference to those instances, so it still loads and saves.
 + */
 +export function removeRetiredPresets(config: any, retiredTypes: string[]): any {
 +  if (retiredTypes.length === 0) return config;
 +  if (!config || !Array.isArray(config.presets)) {
 +    return config;
 +  }
-+  if (!config.presets.some((preset: any) => retiredTypes.includes(preset?.type))) {
++  const removed = new Set<string>(
++    config.presets
++      .filter((preset: any) => retiredTypes.includes(preset?.type))
++      .map((preset: any) => preset.instanceId)
++  );
++  if (removed.size === 0) {
 +    return config;
 +  }
-+  const scripts = adjustVariantScripts(config, retiredTypes);
-+  dropRetired(config, retiredTypes, new Set());
-+  if (scripts) {
-+    config.variants = config.variants.map((variant: any, i: number) =>
-+      scripts[i] === undefined || scripts[i] === variant.script
-+        ? variant
-+        : { ...variant, script: scripts[i] }
-+    );
-+  }
-+  return config;
-+}
-+
-+/**
-+ * The same removal for a config a variant has just been applied to, in case
-+ * the variant added an instance of one of these types.
-+ */
-+export function removeRetiredPresetsAfterVariants<T>(
-+  applied: T,
-+  retiredTypes: string[] = RETIRED_PRESET_TYPES
-+): T {
-+  const config = applied as any;
-+  if (!config || !Array.isArray(config.presets)) return applied;
-+  if (!config.presets.some((preset: any) => retiredTypes.includes(preset?.type))) {
-+    return applied;
-+  }
-+  return dropRetired(config, retiredTypes, new Set());
-+}
-+
-+// `alsoRemoved` carries ids of retired instances the config no longer lists.
-+function dropRetired(
-+  config: any,
-+  retiredTypes: string[],
-+  alsoRemoved: Set<string>
-+): any {
-+  if (!Array.isArray(config.presets)) return config;
-+  const removed = new Set<string>(alsoRemoved);
-+  for (const preset of config.presets) {
-+    if (retiredTypes.includes(preset?.type)) removed.add(preset.instanceId);
-+  }
-+  if (removed.size === 0) return config;
 +  config.presets = config.presets.filter(
 +    (preset: any) => !retiredTypes.includes(preset?.type)
 +  );
@@ -731,419 +511,42 @@ index 000000000..d7b842e59
 +  for (const key of ['excludeCachedFromAddons', 'excludeUncachedFromAddons']) {
 +    if (changed(config[key])) config[key] = keep(config[key]);
 +  }
-+  // A group left empty stays where it is. Addons outside every group join the
-+  // first group, later groups are conditional on the ones before them, and
-+  // variants address groups by position, so removing one changes the others.
++  // A group needs at least one addon, so a group left empty is dropped.
 +  const groupings = config.groups?.groupings;
 +  if (Array.isArray(groupings) && groupings.some((g: any) => changed(g?.addons))) {
 +    config.groups = {
 +      ...config.groups,
-+      groupings: groupings.map((group: any) =>
-+        changed(group?.addons) ? { ...group, addons: keep(group.addons) } : group
-+      ),
++      groupings: groupings
++        .map((group: any) =>
++          changed(group?.addons)
++            ? { ...group, addons: keep(group.addons), emptied: true }
++            : group
++        )
++        .filter((group: any) => !(group?.emptied && group.addons.length === 0))
++        .map(({ emptied, ...group }: any) => group),
 +    };
 +  }
 +  return config;
 +}
-+
-+// ---------------------------------------------------------------------------
-+// Saved variants
-+// ---------------------------------------------------------------------------
-+//
-+// A variant is a script applied to the config on request. It can address list
-+// entries by position (`disable presets[0]`), and removing entries moves the
-+// ones after them. Each script is replayed one statement at a time against the
-+// config as it was stored: a statement that addressed a removed entry is
-+// commented out, one that addressed a later entry has its position moved, and
-+// every change is kept only if the statement then has the effect it had before.
-+//
-+// Limits: a script is adjusted as if it ran alone on the stored config (not
-+// after another selected variant, and `use variant` is replayed, not
-+// adjusted in place), and a config that takes its addons from a parent config
-+// is not adjusted, since the positions are the parent's.
-+
-+type PathStatement = Extract<CelStatement, { path: unknown }>;
-+
-+interface TextEdit {
-+  start: number;
-+  end: number;
-+  text: string;
-+}
-+
-+const MAX_SHIFT = 3;
-+const NUMBER = /-?\d+(\.\d+)?([eE][+-]?\d+)?/y;
-+const SPACE = /[ \t\r\n]*/y;
-+
-+function adjustVariantScripts(
-+  config: any,
-+  retiredTypes: string[]
-+): (string | undefined)[] | undefined {
-+  const variants = config.variants;
-+  if (!Array.isArray(variants) || variants.length === 0) return undefined;
-+
-+  const programs = new Map<string, CelProgram>();
-+  const parsed = variants.map((variant: any) => {
-+    if (typeof variant?.script !== 'string') return undefined;
-+    const { program, diagnostics } = parseCelScript(variant.script);
-+    if (diagnostics.some((d) => d.severity === 'error')) return undefined;
-+    if (typeof variant.id === 'string') {
-+      programs.set(variant.id.toLowerCase(), program);
-+    }
-+    return program;
-+  });
-+  const resolveVariant = (id: string) => programs.get(id.toLowerCase());
-+
-+  const { variants: _variants, ...stored } = config;
-+  const retiredIds = new Set<string>(
-+    config.presets
-+      .filter((preset: any) => retiredTypes.includes(preset?.type))
-+      .map((preset: any) => preset.instanceId)
-+  );
-+  const context: AdjustContext = {
-+    retiredTypes,
-+    retiredIds,
-+    resolveVariant,
-+    maxShift: Math.min(retiredIds.size, MAX_SHIFT),
-+  };
-+
-+  return variants.map((variant: any, i: number) => {
-+    const program = parsed[i];
-+    if (!program) return undefined;
-+    try {
-+      return adjustScript(variant.script, program, stored, context);
-+    } catch {
-+      // A script that cannot be replayed is left as it is.
-+      return undefined;
-+    }
-+  });
-+}
-+
-+interface AdjustContext {
-+  retiredTypes: string[];
-+  retiredIds: Set<string>;
-+  resolveVariant: (id: string) => CelProgram | undefined;
-+  maxShift: number;
-+}
-+
-+function adjustScript(
-+  script: string,
-+  program: CelProgram,
-+  stored: any,
-+  context: AdjustContext
-+): string {
-+  const run = (config: any, statements: CelStatement[]) => {
-+    runCelProgram(
-+      config,
-+      { statements, referencedVariants: [] },
-+      { resolveVariant: context.resolveVariant }
-+    );
-+    return config;
-+  };
-+  const without = (config: any) =>
-+    dropRetired(config, context.retiredTypes, context.retiredIds);
-+
-+  const comments = tokenizeCel(script).filter((t) => t.kind === 'comment');
-+  const edits: TextEdit[] = [];
-+  let before = structuredClone(stored);
-+  program.statements.forEach((statement, k) => {
-+    // Only a statement that names a position or a count can need a change.
-+    if (!('path' in statement) || !hasPosition(statement)) {
-+      run(before, [statement]);
-+      return;
-+    }
-+    const after = run(structuredClone(before), [statement]);
-+    {
-+      const from = without(structuredClone(before));
-+      const want = without(structuredClone(after));
-+      const matches = (candidate: CelStatement | undefined) =>
-+        isDeepStrictEqual(
-+          without(run(structuredClone(from), candidate ? [candidate] : [])),
-+          want
-+        );
-+      // The statement ends before any comments that follow it.
-+      let end = program.statements[k + 1]?.index ?? script.length;
-+      for (let i = comments.length - 1; i >= 0; i--) {
-+        const comment = comments[i];
-+        if (comment.start >= end || comment.start < statement.index) continue;
-+        if (script.slice(comment.end, end).trim() !== '') break;
-+        end = comment.start;
-+      }
-+      edits.push(
-+        ...adjustStatement(script, statement, end, before, context, matches)
-+      );
-+    }
-+    before = after;
-+  });
-+
-+  let out = script;
-+  for (const edit of edits.sort((a, b) => b.start - a.start)) {
-+    out = out.slice(0, edit.start) + edit.text + out.slice(edit.end);
-+  }
-+  return out;
-+}
-+
-+function adjustStatement(
-+  script: string,
-+  statement: PathStatement,
-+  end: number,
-+  before: any,
-+  context: AdjustContext,
-+  matches: (candidate: CelStatement | undefined) => boolean
-+): TextEdit[] {
-+  const dropped = [commentOut(script, statement.index, end)];
-+  const moved = movePathIndexes(script, statement, before, context);
-+  if (moved?.removedTarget && statement.op !== 'insert') return dropped;
-+  if (!moved && matches(statement)) return [];
-+
-+  const base: PathStatement = moved?.statement ?? statement;
-+  const baseEdits = moved?.edits ?? [];
-+  // A count, or the position a move is anchored on, can also span removed
-+  // entries. Try the few smaller values and keep one that restores the effect.
-+  const knobs = shiftKnobs(script, base);
-+  for (const shifts of shiftCombinations(knobs.length, context.maxShift)) {
-+    let candidate: PathStatement = base;
-+    const edits = [...baseEdits];
-+    let valid = true;
-+    knobs.forEach((knob, i) => {
-+      if (shifts[i] === 0) return;
-+      const value = knob.shifted(shifts[i]);
-+      if (value === undefined) {
-+        valid = false;
-+        return;
-+      }
-+      candidate = knob.apply(candidate, value);
-+      edits.push({ start: knob.start, end: knob.end, text: String(value) });
-+    });
-+    if (!valid) continue;
-+    if (candidate === statement) continue;
-+    if (matches(candidate)) return edits;
-+  }
-+  if (moved && matches(statement)) return [];
-+  if (matches(undefined)) return dropped;
-+  // Nothing restores the effect exactly: keep the moved positions, which are
-+  // right for the entries the statement names.
-+  return baseEdits;
-+}
-+
-+function hasPosition(statement: PathStatement): boolean {
-+  if (statement.path.segments.some((segment) => segment.kind === 'index')) {
-+    return true;
-+  }
-+  if (statement.op === 'insert') return statement.count > 1;
-+  if (statement.op === 'move') {
-+    return statement.count > 1 || statement.anchor.segment.kind === 'index';
-+  }
-+  return false;
-+}
-+
-+interface MovedPath {
-+  statement: PathStatement;
-+  edits: TextEdit[];
-+  /** The statement addressed an entry that is being removed. */
-+  removedTarget: boolean;
-+}
-+
-+// Follows the path through the config as far as it names single entries, and
-+// renumbers each position in a list that is losing entries before it.
-+function movePathIndexes(
-+  script: string,
-+  statement: PathStatement,
-+  before: any,
-+  context: AdjustContext
-+): MovedPath | undefined {
-+  const { path } = statement;
-+  const isRemoved = (entry: unknown) =>
-+    typeof entry === 'string'
-+      ? context.retiredIds.has(entry)
-+      : context.retiredTypes.includes((entry as any)?.type);
-+
-+  let node: any = before?.[path.root];
-+  let offset = path.index + path.root.length;
-+  const segments = path.segments.map((segment) => ({ ...segment }));
-+  const edits: TextEdit[] = [];
-+  let removedTarget = false;
-+
-+  for (const segment of segments) {
-+    if (segment.kind === 'key') {
-+      if (script[offset] !== '.') return undefined;
-+      offset += 1 + segment.name.length;
-+      node = node?.[segment.name];
-+      continue;
-+    }
-+    if (segment.kind !== 'index') break;
-+    const span = bracketNumber(script, offset);
-+    if (!span) return undefined;
-+    offset = span.close;
-+    if (!Array.isArray(node)) break;
-+    const position =
-+      segment.index < 0 ? node.length + segment.index : segment.index;
-+    if (position < 0 || position >= node.length) break;
-+    const removedBefore = node.slice(0, position).filter(isRemoved).length;
-+    const removedAfter = node.slice(position + 1).filter(isRemoved).length;
-+    const index =
-+      segment.index < 0
-+        ? segment.index + removedAfter
-+        : segment.index - removedBefore;
-+    if (isRemoved(node[position])) {
-+      removedTarget = true;
-+      // For an insert the slot is what matters; it keeps its place.
-+      const slot = position - removedBefore;
-+      if (slot !== segment.index) {
-+        edits.push({ start: span.start, end: span.end, text: String(slot) });
-+        segment.index = slot;
-+      }
-+      break;
-+    }
-+    if (index !== segment.index) {
-+      edits.push({ start: span.start, end: span.end, text: String(index) });
-+      segment.index = index;
-+    }
-+    node = node[position];
-+  }
-+
-+  if (edits.length === 0 && !removedTarget) return undefined;
-+  return {
-+    statement: { ...statement, path: { ...path, segments } } as PathStatement,
-+    edits,
-+    removedTarget,
-+  };
-+}
-+
-+interface Knob {
-+  start: number;
-+  end: number;
-+  shifted: (by: number) => number | undefined;
-+  apply: (statement: PathStatement, value: number) => PathStatement;
-+}
-+
-+function shiftKnobs(script: string, statement: PathStatement): Knob[] {
-+  const knobs: Knob[] = [];
-+  const count = (start: number, value: number) => {
-+    SPACE.lastIndex = start;
-+    SPACE.exec(script);
-+    NUMBER.lastIndex = SPACE.lastIndex;
-+    const found = NUMBER.exec(script);
-+    if (!found || Number(found[0]) !== value) return;
-+    knobs.push({
-+      start: found.index,
-+      end: found.index + found[0].length,
-+      shifted: (by) => (value - by >= 1 ? value - by : undefined),
-+      apply: (s, v) => ({ ...s, count: v }) as PathStatement,
-+    });
-+  };
-+  if (statement.op === 'insert' && statement.count > 1) {
-+    count(statement.index + 'insert'.length, statement.count);
-+  }
-+  if (statement.op === 'move') {
-+    if (statement.count > 1) {
-+      count(statement.path.index + statement.path.raw.length, statement.count);
-+    }
-+    const { anchor } = statement;
-+    if (anchor.segment.kind === 'index') {
-+      const value = anchor.segment.index;
-+      const span = bracketNumber(script, anchor.index);
-+      if (span) {
-+        knobs.push({
-+          start: span.start,
-+          end: span.end,
-+          shifted: (by) =>
-+            value < 0
-+              ? value + by <= -1
-+                ? value + by
-+                : undefined
-+              : value - by >= 0
-+                ? value - by
-+                : undefined,
-+          apply: (s, v) =>
-+            ({
-+              ...s,
-+              anchor: { ...anchor, segment: { kind: 'index', index: v } },
-+            }) as PathStatement,
-+        });
-+      }
-+    }
-+  }
-+  return knobs;
-+}
-+
-+// Every way to take up to `max` from each of `length` values, smallest first.
-+function shiftCombinations(length: number, max: number): number[][] {
-+  let combinations: number[][] = [[]];
-+  for (let i = 0; i < length; i++) {
-+    combinations = combinations.flatMap((head) =>
-+      Array.from({ length: max + 1 }, (_, by) => [...head, by])
-+    );
-+  }
-+  const total = (shifts: number[]) => shifts.reduce((a, b) => a + b, 0);
-+  return combinations.sort((a, b) => total(a) - total(b));
-+}
-+
-+// The number inside `[ n ]` at `open`, with where it sits in the script.
-+function bracketNumber(
-+  script: string,
-+  open: number
-+): { start: number; end: number; close: number } | undefined {
-+  if (script[open] !== '[') return undefined;
-+  SPACE.lastIndex = open + 1;
-+  SPACE.exec(script);
-+  NUMBER.lastIndex = SPACE.lastIndex;
-+  const found = NUMBER.exec(script);
-+  if (!found) return undefined;
-+  const end = found.index + found[0].length;
-+  SPACE.lastIndex = end;
-+  SPACE.exec(script);
-+  if (script[SPACE.lastIndex] !== ']') return undefined;
-+  return { start: found.index, end, close: SPACE.lastIndex + 1 };
-+}
-+
-+// Turns the statement in [start, end) into comment lines, leaving any other
-+// statement on the same line on a line of its own.
-+function commentOut(script: string, start: number, end: number): TextEdit {
-+  const body = script.slice(start, end).trimEnd();
-+  const bodyEnd = start + body.length;
-+  const lineStart = script.lastIndexOf('\n', start - 1) + 1;
-+  const ownLine = script.slice(lineStart, start).trim() === '';
-+  const nextBreak = script.indexOf('\n', bodyEnd);
-+  const rest = script
-+    .slice(bodyEnd, nextBreak === -1 ? script.length : nextBreak)
-+    .trim();
-+  const commented = body
-+    .split('\n')
-+    .map((line) => `# ${line}`)
-+    .join('\n');
-+  return {
-+    start,
-+    end: bodyEnd,
-+    text:
-+      (ownLine ? '' : '\n') +
-+      commented +
-+      (rest === '' || rest.startsWith('#') ? '' : '\n'),
-+  };
-+}
 diff --git a/packages/core/src/variants/runtime.ts b/packages/core/src/variants/runtime.ts
-index d4c676714..7dd01c702 100644
+index d4c676714..5b16d033b 100644
 --- a/packages/core/src/variants/runtime.ts
 +++ b/packages/core/src/variants/runtime.ts
-@@ -8,6 +8,10 @@ import type {
+@@ -8,6 +8,7 @@ import type {
  } from '../db/schemas.js';
  import { profileById } from '../utils/profiles.js';
  import { compileRegex } from '../utils/regex.js';
-+import {
-+  removeDanglingReferences,
-+  removeRetiredPresetsAfterVariants,
-+} from '../utils/retired-presets.js';
++import { removeDanglingReferences } from '../utils/retired-presets.js';
  import { RegexAccess } from '../utils/regex-access.js';
  import {
    VariantConditionEvaluator,
-@@ -212,8 +216,11 @@ export function applyVariants(
+@@ -212,8 +213,9 @@ export function applyVariants(
      applied.push(variant.id.toLowerCase());
    }
  
 -  result.activeVariants = applied;
 -  return { userData: result, applied, notes };
-+  const pruned = removeDanglingReferences(
-+    removeRetiredPresetsAfterVariants(result)
-+  );
++  const pruned = removeDanglingReferences(result);
 +  pruned.activeVariants = applied;
 +  return { userData: pruned, applied, notes };
  }
