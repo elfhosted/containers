@@ -1012,10 +1012,10 @@ index b27a3d8e3..315a11e2d 100644
  export * from './prowlarr/index.js';
  export * from './knaben/index.js';
 diff --git a/packages/core/src/config/schema/builtins.ts b/packages/core/src/config/schema/builtins.ts
-index 44d5fd759..f223f2c0e 100644
+index 86330211f..8cf56ce76 100644
 --- a/packages/core/src/config/schema/builtins.ts
 +++ b/packages/core/src/config/schema/builtins.ts
-@@ -790,6 +790,47 @@ export const builtinsSchema = {
+@@ -770,6 +770,47 @@ export const builtinsSchema = {
        secret: false,
      },
    },
@@ -1290,34 +1290,71 @@ index 000000000..ab7a2d579
 +  }
 +}
 diff --git a/packages/core/src/presets/presetManager.ts b/packages/core/src/presets/presetManager.ts
-index 862e04dd6..50b2fa22c 100644
+index 78ab1b0fc..4ae8e2066 100644
 --- a/packages/core/src/presets/presetManager.ts
 +++ b/packages/core/src/presets/presetManager.ts
-@@ -62,6 +62,7 @@ import { TorznabPreset } from './torznab.js';
+@@ -61,6 +61,7 @@ import { TorBoxSearchPreset } from './torboxSearch.js';
+ import { TorznabPreset } from './torznab.js';
  import { AStreamPreset } from './aStream.js';
  import { ZileanPreset } from './zilean.js';
- import { ElfCachePreset } from './elfcache.js';
 +import { ElfSymlinksPreset } from './elfsymlinks.js';
  import { AnimeToshoPreset } from './animetosho.js';
  import { AnimeToshoNewPreset } from './animeToshoNew.js';
  import { NewznabPreset } from './newznab.js';
-@@ -95,6 +96,7 @@ import { Preset } from './index.js';
+@@ -93,6 +94,7 @@ import { Preset } from './index.js';
+ 
  let PRESET_LIST: string[] = [
    'custom',
-   'elfcache',
 +  'elfsymlinks',
    'torznab',
    'newznab',
    'aiostreams',
-@@ -333,6 +335,8 @@ export class PresetManager {
+@@ -329,6 +331,8 @@ export class PresetManager {
+         return NewznabPreset;
+       case 'zilean':
          return ZileanPreset;
-       case 'elfcache':
-         return ElfCachePreset;
 +      case 'elfsymlinks':
 +        return ElfSymlinksPreset;
        case 'animetosho':
          return AnimeToshoPreset;
        case 'anime-tosho-new':
+diff --git a/packages/frontend/src/components/menu/save-install.tsx b/packages/frontend/src/components/menu/save-install.tsx
+index e1ef1357e..8c9f9015a 100644
+--- a/packages/frontend/src/components/menu/save-install.tsx
++++ b/packages/frontend/src/components/menu/save-install.tsx
+@@ -2,7 +2,11 @@ import React from 'react';
+ import { Button } from '@aiostreams/ui/button';
+ import { cn } from '@aiostreams/ui/core/styling';
+ import { TextInput } from '@aiostreams/ui/text-input';
+-import { applyMigrations, useUserData } from '@/context/userData';
++import {
++  applyMigrations,
++  removeInvalidPresetReferences,
++  useUserData,
++} from '@/context/userData';
+ import {
+   createUserConfig,
+   deleteUserConfig,
+@@ -2048,9 +2052,18 @@ export function useSaveInstall({ offerStremio = true } = {}) {
+ 
+   const handleExport = () => {
+     try {
+-      const exportData = filterCredentialsInExport
++      let exportData = filterCredentialsInExport
+         ? filterCredentials(userData)
+         : structuredClone(userData);
++      exportData.presets = exportData.presets?.filter(
++        (preset) => preset.type !== 'elfsymlinks'
++      );
++      exportData = removeInvalidPresetReferences(exportData);
++      if (exportData.groups?.groupings) {
++        exportData.groups.groupings = exportData.groups.groupings.filter(
++          (group) => (group.addons?.length ?? 0) > 0
++        );
++      }
+       const dataStr = JSON.stringify(exportData, null, 2);
+       const blob = new Blob([dataStr], { type: 'application/json' });
+       const url = URL.createObjectURL(blob);
 diff --git a/packages/server/src/app.ts b/packages/server/src/app.ts
 index 925217878..28df047ea 100644
 --- a/packages/server/src/app.ts

@@ -1,5 +1,5 @@
 diff --git a/packages/frontend/src/components/menu/save-install.tsx b/packages/frontend/src/components/menu/save-install.tsx
-index 9815d59dc..def4213a6 100644
+index 8c9f9015a..256d802ab 100644
 --- a/packages/frontend/src/components/menu/save-install.tsx
 +++ b/packages/frontend/src/components/menu/save-install.tsx
 @@ -918,7 +918,58 @@ export function OtherAppCards({

@@ -314,12 +314,12 @@ index 1ea4fd944..6993fa14f 100644
    private checkCacheKey(hash: string): string {
 diff --git a/packages/core/src/debrid/usenet-hosts.ts b/packages/core/src/debrid/usenet-hosts.ts
 new file mode 100644
-index 000000000..2c745f4e2
+index 000000000..699ddd3ae
 --- /dev/null
 +++ b/packages/core/src/debrid/usenet-hosts.ts
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,70 @@
 +import type { UserData } from '../db/schemas.js';
-+import { createLogger } from '../utils/index.js';
++import { createLogger, usesCapability } from '../utils/index.js';
 +import { getDebridService } from './index.js';
 +import { StremThruService } from './stremthru.js';
 +import { BuiltinAddonPreset } from '../presets/builtin.js';
@@ -330,8 +330,8 @@ index 000000000..2c745f4e2
 +
 +/**
 + * The Usenet provider hostnames behind this user's stream gateway accounts:
-+ * every enabled service whose store fetches Usenet articles for it and
-+ * reports the hosts it uses. Empty when there is none, when none reports
++ * every enabled service that is used for usenet, whose store fetches Usenet
++ * articles for it and reports the hosts it uses. Empty when there is none, when none reports
 + * hosts, or when the lookup does not finish within `timeoutMs`. Never throws.
 + */
 +export async function userGatewayUsenetHosts(
@@ -341,6 +341,9 @@ index 000000000..2c745f4e2
 +  const lookups: Promise<string[]>[] = [];
 +  for (const service of userData.services ?? []) {
 +    if (service.enabled === false) continue;
++    // A service the user does not use for usenet fetches no articles for
++    // them, whatever the service itself is capable of.
++    if (!usesCapability(service, 'usenet')) continue;
 +    let instance: unknown;
 +    try {
 +      // The same credential encoding the built-in addons use, so every
@@ -793,10 +796,10 @@ index 000000000..1da09292a
 +});
 diff --git a/packages/core/src/release-blocklist/subscription.test.ts b/packages/core/src/release-blocklist/subscription.test.ts
 new file mode 100644
-index 000000000..48bf52f3a
+index 000000000..e815a3ff0
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/subscription.test.ts
-@@ -0,0 +1,788 @@
+@@ -0,0 +1,848 @@
 +import assert from 'node:assert/strict';
 +import { after, before, beforeEach, describe, it, mock } from 'node:test';
 +import { mkdtempSync, rmSync } from 'node:fs';
@@ -1325,6 +1328,38 @@ index 000000000..48bf52f3a
 +    assert.equal(storeRequests, 1);
 +  });
 +
++  it('does not ask an account that is not used for usenet', async () => {
++    storeUser = { usenet_hosts: [EWEKA_HOST] };
++    for (const id of ['torbox', 'debridge']) {
++      const service = (key: string, usenet?: boolean) => ({
++        id,
++        enabled: true,
++        credentials: { apiKey: key },
++        ...(usenet === undefined ? {} : { capabilities: { usenet } }),
++      });
++      storeRequests = 0;
++      assert.deepEqual(
++        await userGatewayUsenetHosts({
++          services: [service(`k-off-${id}`, false)],
++        } as any),
++        [],
++        id
++      );
++      assert.equal(storeRequests, 0, id);
++      // Torrents turned off instead: still used for usenet.
++      assert.deepEqual(
++        await userGatewayUsenetHosts({
++          services: [
++            { ...service(`k-on-${id}`), capabilities: { torrents: false } },
++          ],
++        } as any),
++        [EWEKA_HOST],
++        id
++      );
++      assert.equal(storeRequests, 1, id);
++    }
++  });
++
 +  it('keeps hosts apart for the same token on two gateways', async () => {
 +    const other = createServer((req, res) => {
 +      res.writeHead(200, { 'content-type': 'application/json' });
@@ -1421,6 +1456,34 @@ index 000000000..48bf52f3a
 +      out.map((s: { releaseKey: string }) => s.releaseKey),
 +      [key(1), key(99)]
 +    );
++
++    // The same account with usenet turned off scopes nothing: the filter
++    // behaves as it does for a user with no gateway account.
++    const none = await new StreamFilterer({ services: [] }).filterBlocklisted([
++      usenetStream(key(1)),
++      usenetStream(key(2)),
++      usenetStream(key(99)),
++    ]);
++    storeRequests = 0;
++    const off = await new StreamFilterer({
++      services: [
++        {
++          id: 'torbox',
++          enabled: true,
++          credentials: { apiKey: 'k-filter-off' },
++          capabilities: { usenet: false },
++        },
++      ],
++    }).filterBlocklisted([
++      usenetStream(key(1)),
++      usenetStream(key(2)),
++      usenetStream(key(99)),
++    ]);
++    const keys = (streams: { releaseKey: string }[]) =>
++      streams.map((s) => s.releaseKey);
++    assert.deepEqual(keys(off), keys(none));
++    assert.notDeepEqual(keys(off), keys(out));
++    assert.equal(storeRequests, 0);
 +  });
 +});
 +
@@ -1807,7 +1870,7 @@ index 2968baa8b..acf3d1a0b 100644
    }
  
 diff --git a/packages/core/src/utils/http/private-addresses.ts b/packages/core/src/utils/http/private-addresses.ts
-index 13759dc15..8fc4ac328 100644
+index 780c695ab..b7fae7b9b 100644
 --- a/packages/core/src/utils/http/private-addresses.ts
 +++ b/packages/core/src/utils/http/private-addresses.ts
 @@ -1,4 +1,4 @@
@@ -1858,7 +1921,7 @@ index 13759dc15..8fc4ac328 100644
      exempt = next;
      exemptFor = current;
    }
-@@ -314,6 +340,22 @@ export function assertPathAllowed(url: URL): void {
+@@ -346,6 +372,22 @@ export function assertPathAllowed(url: URL): void {
    if (refused) throw refused;
  }
  

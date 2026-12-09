@@ -153,11 +153,12 @@ index 000000000..bdc7041d4
 +});
 diff --git a/packages/core/src/utils/http/private-addresses.test.ts b/packages/core/src/utils/http/private-addresses.test.ts
 new file mode 100644
-index 000000000..9ba1b8559
+index 000000000..adadbbcf8
 --- /dev/null
 +++ b/packages/core/src/utils/http/private-addresses.test.ts
-@@ -0,0 +1,294 @@
+@@ -0,0 +1,366 @@
 +import assert from 'node:assert/strict';
++import dns from 'node:dns';
 +import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 +import { createServer, type Server } from 'node:http';
 +import type { AddressInfo } from 'node:net';
@@ -238,7 +239,16 @@ index 000000000..9ba1b8559
 +  ...(ruledV6 ? { [ruledV6]: ['/dmm/'] } : {}),
 +});
 +// Configured bare too, so only the rule can narrow it.
-+if (ruledV6) process.env.BUILTIN_ELFCACHE_URL = ruledV6;
++if (ruledV6) process.env.BUILTIN_SEADEX_URL = ruledV6;
++// A name that resolves to a private address, configured and narrowed by a
++// rule. It shares a server with `unconfigured`, which no setting names.
++const namedPort = new URL(unconfigured).port;
++const named = `http://pinned-ruled.example.com:${namedPort}`;
++process.env.BUILTIN_NZBHYDRA_URL = named;
++process.env.PRIVATE_URL_PATH_RULES = JSON.stringify({
++  ...JSON.parse(process.env.PRIVATE_URL_PATH_RULES ?? '{}'),
++  [named]: ['/ok/'],
++});
 +// Configured with a path and no rule: that path is the allowance.
 +process.env.BUILTIN_HASH_REPORT_URL = `${pathed}/api/v1/batch`;
 +// Configured bare and no rule: every path.
@@ -254,11 +264,21 @@ index 000000000..9ba1b8559
 +  redactPath,
 +  ruleKey,
 +  PrivateAddressError,
++  PrivatePathError,
 +} = await import('./private-addresses.js');
 +
 +before(async () => {
 +  mock.method(SettingsRepository, 'getAll', async () => []);
 +  mock.method(SettingsRepository, 'getVersion', async () => 0);
++  // No real DNS for the route check below: `pinned*` names resolve to
++  // loopback there. Connections resolve for themselves, and would not find
++  // these names.
++  mock.method(dns.promises, 'lookup', async (name: string) => {
++    if (name.startsWith('pinned')) return [{ address: '127.0.0.1', family: 4 }];
++    throw Object.assign(new Error(`getaddrinfo ENOTFOUND ${name}`), {
++      code: 'ENOTFOUND',
++    });
++  });
 +  await settingsStore.initialise();
 +  installPrivateAddressGuard();
 +});
@@ -451,8 +471,60 @@ index 000000000..9ba1b8559
 +    assert.deepEqual(asked(), [`${ruled}/dmm/x`]);
 +  });
 +});
++
++describe('an indexer request connected to the addresses its name resolved to', () => {
++  // Set: such a request is then routed by those addresses (indexer-egress.ts).
++  before(() => {
++    process.env.INDEXER_EGRESS_PROXY = 'http://127.0.0.1:9';
++  });
++  after(() => delete process.env.INDEXER_EGRESS_PROXY);
++
++  const asked = () =>
++    existsSync(programAsked)
++      ? readFileSync(programAsked, 'utf8').split('\n').filter(Boolean)
++      : [];
++
++  it('is refused when the destination is not a configured one', async () => {
++    const { makeRequest } = await import('./request.js');
++    const url = `http://pinned-open.example.com:${namedPort}/api?t=caps`;
++    await assert.rejects(
++      makeRequest(url, { context: 'newznab', timeout: 5000 }),
++      (err: Error) => {
++        const cause = err instanceof PrivateAddressError ? err : err.cause;
++        assert.ok(cause instanceof PrivateAddressError, String(err));
++        assert.ok(!(cause instanceof PrivatePathError));
++        return true;
++      }
++    );
++    // The same before the impersonation program is handed it.
++    const before = asked();
++    await assert.rejects(
++      makeRequest(url, { context: 'nzb_grabs', timeout: 5000 }),
++      PrivateAddressError
++    );
++    assert.deepEqual(asked(), before);
++  });
++
++  it('keeps to the path rules of a configured one', async () => {
++    const { makeRequest } = await import('./request.js');
++    const res = await makeRequest(`${named}/ok/x`, {
++      context: 'newznab',
++      timeout: 5000,
++    });
++    assert.equal(res.status, 200);
++    assert.equal(await res.text(), '/ok/x');
++    await assert.rejects(
++      makeRequest(`${named}/admin`, { context: 'newznab', timeout: 5000 }),
++      (err: Error) => {
++        const cause = err instanceof PrivatePathError ? err : err.cause;
++        assert.ok(cause instanceof PrivatePathError, String(err));
++        return true;
++      }
++    );
++  });
++});
 diff --git a/packages/core/src/utils/http/private-addresses.ts b/packages/core/src/utils/http/private-addresses.ts
-index eafb0d13d..13759dc15 100644
+index 3278334fc..780c695ab 100644
 --- a/packages/core/src/utils/http/private-addresses.ts
 +++ b/packages/core/src/utils/http/private-addresses.ts
 @@ -1,13 +1,21 @@
@@ -494,8 +566,18 @@ index eafb0d13d..13759dc15 100644
  const bare = (host: string) => host.replace(/^\[|\]$/g, '').toLowerCase();
  const destination = (host: string, port: string) => `${bare(host)}:${port}`;
  
-@@ -119,11 +136,188 @@ const connect: buildConnector.connector = (options, callback) => {
- };
+@@ -135,7 +152,8 @@ export function pinnedDispatcher(lookup: LookupFunction): Dispatcher {
+     }
+     return pinnedConnect(options, callback);
+   };
+-  return new Agent({ connect: connectPinned });
++  // Path rules apply here as on the global dispatcher.
++  return new Agent({ connect: connectPinned }).compose(pathGuard);
+ }
+ 
+ /**
+@@ -150,11 +168,188 @@ export function assertPrivateAllowed(url: URL): void {
+ }
  
  let guarded = false;
 +/**
@@ -685,30 +767,25 @@ index eafb0d13d..13759dc15 100644
  
  /**
 diff --git a/packages/core/src/utils/http/request.ts b/packages/core/src/utils/http/request.ts
-index b5e729a79..6d75029ce 100644
+index 0119efb6e..2d132c41a 100644
 --- a/packages/core/src/utils/http/request.ts
 +++ b/packages/core/src/utils/http/request.ts
-@@ -13,7 +13,11 @@ import { resolveDispatcher } from './dispatcher.js';
- import { headersFor, RequestHeaders } from './headers.js';
+@@ -14,6 +14,7 @@ import { headersFor, RequestHeaders } from './headers.js';
  import { impersonates, impersonationHost } from './impersonation.js';
  import type { FetchContext } from './overrides.js';
--import { PrivateAddressError, vettedAddresses } from './private-addresses.js';
-+import {
-+  assertPathAllowed,
-+  PrivateAddressError,
-+  vettedAddresses,
-+} from './private-addresses.js';
  import {
-   getIndexerEgress,
-   indexerEgressFor,
-@@ -293,6 +297,10 @@ export async function makeRequest(url: string, options: RequestOptions) {
-     let data: Dispatcher.ResponseData;
++  assertPathAllowed,
+   assertPrivateAllowed,
+   PrivateAddressError,
+   vettedAddresses,
+@@ -305,7 +306,9 @@ export async function makeRequest(url: string, options: RequestOptions) {
      const sentAt = Date.now();
      try {
-+      // The impersonation program connects for itself, past the dispatcher
+       // The impersonation program connects for itself, past the dispatcher
+-      // that would refuse a private address here.
 +      // that applies private-address path rules; a proxied request is
 +      // exempt there as it is on the dispatcher.
 +      if (impersonation && !proxy) assertPathAllowed(urlObj);
+       if (impersonation && route.direct) assertPrivateAllowed(urlObj);
        data = impersonation
          ? await impersonation.request({
-             preset: preset!,

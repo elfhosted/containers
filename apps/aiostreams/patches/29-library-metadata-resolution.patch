@@ -323,7 +323,7 @@ index 000000000..495249d74
 +  return resolved;
 +}
 diff --git a/packages/core/src/config/schema/builtins.ts b/packages/core/src/config/schema/builtins.ts
-index f223f2c0e..ab30198ef 100644
+index 8cf56ce76..61f0c6d3c 100644
 --- a/packages/core/src/config/schema/builtins.ts
 +++ b/packages/core/src/config/schema/builtins.ts
 @@ -183,7 +183,7 @@ export const builtinsSchema = {

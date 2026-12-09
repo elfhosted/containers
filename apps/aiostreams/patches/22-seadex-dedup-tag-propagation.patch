@@ -1,5 +1,5 @@
 diff --git a/packages/core/src/streams/deduplicator.ts b/packages/core/src/streams/deduplicator.ts
-index ff0f92f36..1f7ec5a8f 100644
+index 7ff372d7b..9699bfe7b 100644
 --- a/packages/core/src/streams/deduplicator.ts
 +++ b/packages/core/src/streams/deduplicator.ts
 @@ -417,6 +417,16 @@ class StreamDeduplicator {

@@ -322,7 +322,7 @@ index 000000000..0c460425d
 +  });
 +};
 diff --git a/packages/core/src/config/schema/builtins.ts b/packages/core/src/config/schema/builtins.ts
-index ab30198ef..c3cb38c67 100644
+index 61f0c6d3c..cada0fe76 100644
 --- a/packages/core/src/config/schema/builtins.ts
 +++ b/packages/core/src/config/schema/builtins.ts
 @@ -701,6 +701,16 @@ export const builtinsSchema = {
