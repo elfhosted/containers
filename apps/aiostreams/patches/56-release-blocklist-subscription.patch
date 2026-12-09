@@ -1870,7 +1870,7 @@ index 2968baa8b..acf3d1a0b 100644
    }
  
 diff --git a/packages/core/src/utils/http/private-addresses.ts b/packages/core/src/utils/http/private-addresses.ts
-index 780c695ab..b7fae7b9b 100644
+index 071b566b7..67260fc21 100644
 --- a/packages/core/src/utils/http/private-addresses.ts
 +++ b/packages/core/src/utils/http/private-addresses.ts
 @@ -1,4 +1,4 @@
@@ -1921,7 +1921,7 @@ index 780c695ab..b7fae7b9b 100644
      exempt = next;
      exemptFor = current;
    }
-@@ -346,6 +372,22 @@ export function assertPathAllowed(url: URL): void {
+@@ -300,6 +326,22 @@ export function assertPathAllowed(url: URL): void {
    if (refused) throw refused;
  }
  

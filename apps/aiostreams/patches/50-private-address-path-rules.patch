@@ -69,10 +69,10 @@ index 5b9cd64db..9d696766f 100644
  } as const satisfies RuntimeConfigSection;
 diff --git a/packages/core/src/utils/http/private-addresses-log.test.ts b/packages/core/src/utils/http/private-addresses-log.test.ts
 new file mode 100644
-index 000000000..bdc7041d4
+index 000000000..ab3568be3
 --- /dev/null
 +++ b/packages/core/src/utils/http/private-addresses-log.test.ts
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,93 @@
 +import assert from 'node:assert/strict';
 +import { createServer } from 'node:http';
 +import type { AddressInfo } from 'node:net';
@@ -86,6 +86,9 @@ index 000000000..bdc7041d4
 +process.env.ALLOW_PRIVATE_URLS = 'false';
 +process.env.PRIVATE_URL_PATH_MODE = 'log';
 +process.env.BUILTIN_ZILEAN_URL = origin;
++// A configured URL whose path starts with a credential.
++const TOKEN = 'tok-5f1c9a7e3b2d48f6';
++process.env.BUILTIN_HASH_REPORT_URL = `${origin}/${TOKEN}/subscribe`;
 +process.env.PRIVATE_URL_PATH_RULES = JSON.stringify({
 +  [origin]: ['/dmm/'],
 +  // Route words for the log: only first segments written here are shown.
@@ -151,14 +154,25 @@ index 000000000..bdc7041d4
 +  assert.equal(lines.length, 1, lines.join('\n'));
 +  assert.ok(lines[0].includes('"path":"/*"'), lines[0]);
 +});
++
++it('does not show a path segment because a configured URL has it', async () => {
++  logRingBuffer.clear();
++  assert.equal((await fetch(`${origin}/${TOKEN}/subscribe`)).status, 200);
++  const logs = await logLines();
++  const lines = logs
++    .split('\n')
++    .filter((l) => l.includes('private address'));
++  assert.ok(!logs.includes(TOKEN), 'configured path segment reached the log');
++  // Reported, or already capped by the test above: either way without it.
++  for (const line of lines) assert.ok(!line.includes('subscribe'), line);
++});
 diff --git a/packages/core/src/utils/http/private-addresses.test.ts b/packages/core/src/utils/http/private-addresses.test.ts
 new file mode 100644
-index 000000000..adadbbcf8
+index 000000000..18374d5ee
 --- /dev/null
 +++ b/packages/core/src/utils/http/private-addresses.test.ts
-@@ -0,0 +1,366 @@
+@@ -0,0 +1,296 @@
 +import assert from 'node:assert/strict';
-+import dns from 'node:dns';
 +import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 +import { createServer, type Server } from 'node:http';
 +import type { AddressInfo } from 'node:net';
@@ -240,15 +254,6 @@ index 000000000..adadbbcf8
 +});
 +// Configured bare too, so only the rule can narrow it.
 +if (ruledV6) process.env.BUILTIN_SEADEX_URL = ruledV6;
-+// A name that resolves to a private address, configured and narrowed by a
-+// rule. It shares a server with `unconfigured`, which no setting names.
-+const namedPort = new URL(unconfigured).port;
-+const named = `http://pinned-ruled.example.com:${namedPort}`;
-+process.env.BUILTIN_NZBHYDRA_URL = named;
-+process.env.PRIVATE_URL_PATH_RULES = JSON.stringify({
-+  ...JSON.parse(process.env.PRIVATE_URL_PATH_RULES ?? '{}'),
-+  [named]: ['/ok/'],
-+});
 +// Configured with a path and no rule: that path is the allowance.
 +process.env.BUILTIN_HASH_REPORT_URL = `${pathed}/api/v1/batch`;
 +// Configured bare and no rule: every path.
@@ -264,21 +269,11 @@ index 000000000..adadbbcf8
 +  redactPath,
 +  ruleKey,
 +  PrivateAddressError,
-+  PrivatePathError,
 +} = await import('./private-addresses.js');
 +
 +before(async () => {
 +  mock.method(SettingsRepository, 'getAll', async () => []);
 +  mock.method(SettingsRepository, 'getVersion', async () => 0);
-+  // No real DNS for the route check below: `pinned*` names resolve to
-+  // loopback there. Connections resolve for themselves, and would not find
-+  // these names.
-+  mock.method(dns.promises, 'lookup', async (name: string) => {
-+    if (name.startsWith('pinned')) return [{ address: '127.0.0.1', family: 4 }];
-+    throw Object.assign(new Error(`getaddrinfo ENOTFOUND ${name}`), {
-+      code: 'ENOTFOUND',
-+    });
-+  });
 +  await settingsStore.initialise();
 +  installPrivateAddressGuard();
 +});
@@ -347,10 +342,12 @@ index 000000000..adadbbcf8
 +    assert.equal(redactPath('/', known), '/');
 +  });
 +
-+  it('learns route words from rules and configured URLs', () => {
-+    // From the rule prefixes and BUILTIN_* URLs set above.
++  it('learns route words from path rules only', () => {
 +    assert.equal(redactPath('/dmm/x'), '/dmm');
-+    assert.equal(redactPath('/api/x'), '/api');
++    assert.equal(redactPath('/torrents/other'), '/torrents');
++    // In a configured URL (BUILTIN_HASH_REPORT_URL above), not in a rule: a
++    // configured path can hold a credential.
++    assert.equal(redactPath('/api/x'), '/*');
 +    assert.equal(redactPath('/admin/x'), '/*');
 +  });
 +});
@@ -471,60 +468,8 @@ index 000000000..adadbbcf8
 +    assert.deepEqual(asked(), [`${ruled}/dmm/x`]);
 +  });
 +});
-+
-+describe('an indexer request connected to the addresses its name resolved to', () => {
-+  // Set: such a request is then routed by those addresses (indexer-egress.ts).
-+  before(() => {
-+    process.env.INDEXER_EGRESS_PROXY = 'http://127.0.0.1:9';
-+  });
-+  after(() => delete process.env.INDEXER_EGRESS_PROXY);
-+
-+  const asked = () =>
-+    existsSync(programAsked)
-+      ? readFileSync(programAsked, 'utf8').split('\n').filter(Boolean)
-+      : [];
-+
-+  it('is refused when the destination is not a configured one', async () => {
-+    const { makeRequest } = await import('./request.js');
-+    const url = `http://pinned-open.example.com:${namedPort}/api?t=caps`;
-+    await assert.rejects(
-+      makeRequest(url, { context: 'newznab', timeout: 5000 }),
-+      (err: Error) => {
-+        const cause = err instanceof PrivateAddressError ? err : err.cause;
-+        assert.ok(cause instanceof PrivateAddressError, String(err));
-+        assert.ok(!(cause instanceof PrivatePathError));
-+        return true;
-+      }
-+    );
-+    // The same before the impersonation program is handed it.
-+    const before = asked();
-+    await assert.rejects(
-+      makeRequest(url, { context: 'nzb_grabs', timeout: 5000 }),
-+      PrivateAddressError
-+    );
-+    assert.deepEqual(asked(), before);
-+  });
-+
-+  it('keeps to the path rules of a configured one', async () => {
-+    const { makeRequest } = await import('./request.js');
-+    const res = await makeRequest(`${named}/ok/x`, {
-+      context: 'newznab',
-+      timeout: 5000,
-+    });
-+    assert.equal(res.status, 200);
-+    assert.equal(await res.text(), '/ok/x');
-+    await assert.rejects(
-+      makeRequest(`${named}/admin`, { context: 'newznab', timeout: 5000 }),
-+      (err: Error) => {
-+        const cause = err instanceof PrivatePathError ? err : err.cause;
-+        assert.ok(cause instanceof PrivatePathError, String(err));
-+        return true;
-+      }
-+    );
-+  });
-+});
 diff --git a/packages/core/src/utils/http/private-addresses.ts b/packages/core/src/utils/http/private-addresses.ts
-index 3278334fc..780c695ab 100644
+index eafb0d13d..071b566b7 100644
 --- a/packages/core/src/utils/http/private-addresses.ts
 +++ b/packages/core/src/utils/http/private-addresses.ts
 @@ -1,13 +1,21 @@
@@ -566,18 +511,8 @@ index 3278334fc..780c695ab 100644
  const bare = (host: string) => host.replace(/^\[|\]$/g, '').toLowerCase();
  const destination = (host: string, port: string) => `${bare(host)}:${port}`;
  
-@@ -135,7 +152,8 @@ export function pinnedDispatcher(lookup: LookupFunction): Dispatcher {
-     }
-     return pinnedConnect(options, callback);
-   };
--  return new Agent({ connect: connectPinned });
-+  // Path rules apply here as on the global dispatcher.
-+  return new Agent({ connect: connectPinned }).compose(pathGuard);
- }
- 
- /**
-@@ -150,11 +168,188 @@ export function assertPrivateAllowed(url: URL): void {
- }
+@@ -119,11 +136,174 @@ const connect: buildConnector.connector = (options, callback) => {
+ };
  
  let guarded = false;
 +/**
@@ -627,31 +562,18 @@ index 3278334fc..780c695ab 100644
 +const firstSegment = (path: string) =>
 +  (path.split(/[?#]/, 1)[0] || '/').split('/')[1] ?? '';
 +
-+function addRouteWords(value: unknown, out: Set<string>, depth = 0): void {
-+  if (value == null || depth > 8) return;
-+  if (typeof value === 'string') {
-+    for (const part of value.split(/[\s,]+/)) {
-+      if (!/^https?:\/\//i.test(part) || !URL.canParse(part)) continue;
-+      const word = firstSegment(new URL(part).pathname);
-+      if (word) out.add(word);
-+    }
-+  } else if (typeof value === 'object') {
-+    for (const v of Object.values(value)) addRouteWords(v, out, depth + 1);
-+  }
-+}
-+
-+let wordsFor: unknown;
 +let wordsRulesFor: unknown;
 +let words = new Set<string>();
 +
-+/** First path segments the operator wrote: in a rule, or in a configured URL. */
++/**
++ * First path segments that are safe to show in a log: only the ones the
++ * operator wrote in a path rule. A configured URL is not a source: its path
++ * can hold a credential (`/<token>/subscribe`).
++ */
 +function routeWords(): Set<string> {
-+  const current = settingsStore.current;
 +  const rules = appConfig.http.privateUrlPathRules;
-+  if (current !== wordsFor || rules !== wordsRulesFor) {
++  if (rules !== wordsRulesFor) {
 +    const next = new Set<string>();
-+    addRouteWords(bootstrap, next);
-+    addRouteWords(current, next);
 +    for (const prefixes of Object.values(rules)) {
 +      for (const prefix of prefixes) {
 +        const word = firstSegment(prefix);
@@ -659,15 +581,14 @@ index 3278334fc..780c695ab 100644
 +      }
 +    }
 +    words = next;
-+    wordsFor = current;
 +    wordsRulesFor = rules;
 +  }
 +  return words;
 +}
 +
 +/**
-+ * Path shape for logs: the first segment only, and only when the operator
-+ * wrote it somewhere. Any other segment may be a credential.
++ * Path shape for logs: the first segment only, and only when it is one a
++ * path rule names. Any other segment may be a credential.
 + */
 +export function redactPath(path: string, known = routeWords()): string {
 +  const first = firstSegment(path);
@@ -767,25 +688,30 @@ index 3278334fc..780c695ab 100644
  
  /**
 diff --git a/packages/core/src/utils/http/request.ts b/packages/core/src/utils/http/request.ts
-index 0119efb6e..2d132c41a 100644
+index b5e729a79..6d75029ce 100644
 --- a/packages/core/src/utils/http/request.ts
 +++ b/packages/core/src/utils/http/request.ts
-@@ -14,6 +14,7 @@ import { headersFor, RequestHeaders } from './headers.js';
+@@ -13,7 +13,11 @@ import { resolveDispatcher } from './dispatcher.js';
+ import { headersFor, RequestHeaders } from './headers.js';
  import { impersonates, impersonationHost } from './impersonation.js';
  import type { FetchContext } from './overrides.js';
- import {
+-import { PrivateAddressError, vettedAddresses } from './private-addresses.js';
++import {
 +  assertPathAllowed,
-   assertPrivateAllowed,
-   PrivateAddressError,
-   vettedAddresses,
-@@ -305,7 +306,9 @@ export async function makeRequest(url: string, options: RequestOptions) {
++  PrivateAddressError,
++  vettedAddresses,
++} from './private-addresses.js';
+ import {
+   getIndexerEgress,
+   indexerEgressFor,
+@@ -293,6 +297,10 @@ export async function makeRequest(url: string, options: RequestOptions) {
+     let data: Dispatcher.ResponseData;
      const sentAt = Date.now();
      try {
-       // The impersonation program connects for itself, past the dispatcher
--      // that would refuse a private address here.
++      // The impersonation program connects for itself, past the dispatcher
 +      // that applies private-address path rules; a proxied request is
 +      // exempt there as it is on the dispatcher.
 +      if (impersonation && !proxy) assertPathAllowed(urlObj);
-       if (impersonation && route.direct) assertPrivateAllowed(urlObj);
        data = impersonation
          ? await impersonation.request({
+             preset: preset!,

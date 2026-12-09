@@ -1340,7 +1340,7 @@ index 65f1a7c9c..cbc028a45 100644
    // The canonical row may already exist: reuse its verdict before paying
    // for an inspect. The alias recorded above makes the next attempt for this
 diff --git a/packages/core/src/utils/http/private-addresses.ts b/packages/core/src/utils/http/private-addresses.ts
-index b7fae7b9b..265a1bae8 100644
+index 67260fc21..c37404de8 100644
 --- a/packages/core/src/utils/http/private-addresses.ts
 +++ b/packages/core/src/utils/http/private-addresses.ts
 @@ -67,6 +67,7 @@ function collect(value: unknown, out: Set<string>, depth = 0): void {
