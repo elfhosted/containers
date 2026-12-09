@@ -15,7 +15,9 @@ COPY apps/aiometadata/patches/ /patches/
 RUN set -e; cd /source; pn=0; for p in /patches/*.patch; do pn=$((pn+1)); echo "Applying patch $pn"; git apply "$p"; done
 
 
-FROM node:24-alpine AS builder
+# Held on Node 24.22: 24.23.0 crashes the server with ERR_INTERNAL_ASSERTION in
+# resOnFinish (nodejs/node ccafb303). Lift once a fixed 24.x ships.
+FROM node:24.22-alpine AS builder
 
 WORKDIR /app
 
@@ -36,7 +38,9 @@ RUN npm run build:backend
 COPY apps/aiometadata/ci/patch-smoke.cjs /patch-smoke.cjs
 RUN node /patch-smoke.cjs /app
 
-FROM node:24-alpine AS runner
+# Held on Node 24.22: 24.23.0 crashes the server with ERR_INTERNAL_ASSERTION in
+# resOnFinish (nodejs/node ccafb303). Lift once a fixed 24.x ships.
+FROM node:24.22-alpine AS runner
 
 WORKDIR /app
 
