@@ -1,8 +1,8 @@
 diff --git a/packages/core/src/config/schema/release-blocklist.ts b/packages/core/src/config/schema/release-blocklist.ts
-index 0070d5204..931e17fb2 100644
+index 0070d5204..519a64f3f 100644
 --- a/packages/core/src/config/schema/release-blocklist.ts
 +++ b/packages/core/src/config/schema/release-blocklist.ts
-@@ -107,6 +107,17 @@ export const releaseBlocklistSchema = {
+@@ -107,6 +107,39 @@ export const releaseBlocklistSchema = {
      secret: false,
      ui: SUBSCRIPTION_UI,
    },
@@ -11,8 +11,30 @@ index 0070d5204..931e17fb2 100644
 +    default: null as string | null,
 +    label: 'Release health report URL',
 +    description:
-+      'An http(s) endpoint that is told which release keys name the same Usenet post (a search result and the NZB it resolved to), and of an encrypted archive that came with no password. Release keys only: never a title, URL, NZB or provider. Unset sends nothing.',
++      'An http(s) endpoint that is told which release keys name the same Usenet post (a search result and the NZB it resolved to), of an encrypted archive that came with no password, and of a post the built-in Usenet engine found missing on every provider it asked (with those provider hostnames). Release keys and provider hostnames only: never a title, URL or NZB. Unset sends nothing.',
 +    env: 'RELEASE_HEALTH_REPORT_URL',
++    requiresRestart: false,
++    secret: false,
++    ui: SUBSCRIPTION_UI,
++  },
++  retentionRelayUrl: {
++    schema: optionalUrlString,
++    default: null as string | null,
++    label: 'Retention relay URL',
++    description:
++      'Base URL of a retention relay (`/check` and `/signal` are appended). When the built-in Usenet engine finds articles of a post missing on every provider it asked, and one of them is listed in **Retention relay hosts**, the post\'s message-ids are offered to the relay as a repair request for that host. Unset sends nothing.',
++    env: 'RETENTION_RELAY_URL',
++    requiresRestart: false,
++    secret: false,
++    ui: SUBSCRIPTION_UI,
++  },
++  retentionRelayHosts: {
++    schema: commaSeparatedList,
++    default: [],
++    label: 'Retention relay hosts',
++    description:
++      'Provider hostnames whose missing posts are offered to the retention relay. Empty sends nothing.',
++    env: 'RETENTION_RELAY_HOSTS',
 +    requiresRestart: false,
 +    secret: false,
 +    ui: SUBSCRIPTION_UI,
@@ -65,12 +87,28 @@ index 6993fa14f..20e7a8c81 100644
  
        logger.debug(`Usenet download added for ${makeUrlLogSafe(nzb)}`, {
          status: usenetDownload.status,
+diff --git a/packages/core/src/engine/program.ts b/packages/core/src/engine/program.ts
+index f8ea3e816..562bc822d 100644
+--- a/packages/core/src/engine/program.ts
++++ b/packages/core/src/engine/program.ts
+@@ -70,6 +70,11 @@ export function onEngineMessage(
+   messageListeners.add(listener);
+ }
+ 
++/** Test hook: hands the listeners a message as the program would send it. */
++export function deliverEngineMessageForTests(message: EngineMessage): void {
++  for (const listener of messageListeners) listener(message);
++}
++
+ export async function stopEngine(): Promise<void> {
+   const program = await current;
+   current = undefined;
 diff --git a/packages/core/src/release-blocklist/health-reports.test.ts b/packages/core/src/release-blocklist/health-reports.test.ts
 new file mode 100644
-index 000000000..ebd61184d
+index 000000000..11481b97e
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/health-reports.test.ts
-@@ -0,0 +1,283 @@
+@@ -0,0 +1,345 @@
 +import assert from 'node:assert/strict';
 +import { createHash } from 'node:crypto';
 +import { after, before, beforeEach, describe, it, mock } from 'node:test';
@@ -231,15 +269,77 @@ index 000000000..ebd61184d
 +    assert.deepEqual(observations(), []);
 +  });
 +
-+  it('never names a provider or judges availability', async () => {
++  it('a pairing or a defect never names a provider or judges availability', async () => {
 +    reports.reportPairingForPost([WD1, NH1], CANON);
 +    reports.reportEncrypted({ keys: [NH1], passwordSupplied: false, files: CANON });
++    await reports.sendObservation({
++      keys: [WD1],
++      outcome: 'defect',
++      reason: 'encrypted',
++      hosts: ['news.example'],
++    });
 +    await settle();
 +    for (const obs of observations()) {
 +      assert.ok(!('hosts' in obs));
 +      assert.notEqual(obs.outcome, 'missing');
 +    }
-+    assert.equal(observations().length, 2);
++    assert.equal(observations().length, 3);
++  });
++
++  it('missing names the hosts, sorted and lowercased, and needs at least one', async () => {
++    const OLD_POST = { files: CANON, postDates: { newest: 1_700_000_000, undated: false } };
++    assert.equal(
++      await reports.reportMissing({ keys: [WD1, NH1], missingOn: [], post: OLD_POST }),
++      false
++    );
++    assert.equal(
++      await reports.sendObservation({ keys: [NH1], outcome: 'missing', hosts: [' '] }),
++      false
++    );
++    await settle();
++    // With no host there is no verdict, only the pairing.
++    assert.deepEqual(observations(), [{ keys: [NH1, WD1] }]);
++    received = [];
++    assert.equal(
++      await reports.reportMissing({
++        keys: [WD1, NH1],
++        missingOn: ['News.B.example ', 'news.a.example', 'news.b.example'],
++        post: OLD_POST,
++      }),
++      true
++    );
++    assert.deepEqual(withoutAt(observations()), [
++      {
++        keys: [NH1, WD1],
++        outcome: 'missing',
++        hosts: ['news.a.example', 'news.b.example'],
++      },
++    ]);
++    // Other hosts are other evidence; the same ones are not sent again.
++    assert.equal(
++      await reports.reportMissing({ keys: [WD1, NH1], missingOn: ['news.a.example'], post: OLD_POST }),
++      true
++    );
++    assert.equal(
++      await reports.reportMissing({ keys: [WD1, NH1], missingOn: ['news.a.example'], post: OLD_POST }),
++      false
++    );
++  });
++
++  it('missing on a post that is young, undated or not canonical is no verdict', async () => {
++    const now = Math.floor(Date.now() / 1000);
++    const missingOn = ['news.a.example'];
++    for (const post of [
++      { files: CANON, postDates: { newest: now - reports.MIN_POST_AGE_SECONDS + 60, undated: false } },
++      { files: CANON, postDates: { newest: 1_700_000_000, undated: true } },
++      { files: CANON, postDates: { undated: false } },
++      { files: CANON },
++      { files: files('a b@c'), postDates: { newest: 1_700_000_000, undated: false } },
++    ]) {
++      assert.equal(await reports.reportMissing({ keys: [WD1, NH1], missingOn, post }), false);
++    }
++    await settle();
++    assert.deepEqual(observations(), [{ keys: [NH1, WD1] }]);
 +  });
 +
 +  it('encrypted with no password is a defect; with one it is not', async () => {
@@ -356,10 +456,10 @@ index 000000000..ebd61184d
 +});
 diff --git a/packages/core/src/release-blocklist/health-reports.ts b/packages/core/src/release-blocklist/health-reports.ts
 new file mode 100644
-index 000000000..4cf508b87
+index 000000000..f9eb1cad5
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/health-reports.ts
-@@ -0,0 +1,283 @@
+@@ -0,0 +1,352 @@
 +import { config } from '../config/index.js';
 +import { exactUrlDispatcher } from '../utils/http/private-addresses.js';
 +import { createLogger } from '../logging/logger.js';
@@ -370,28 +470,34 @@ index 000000000..4cf508b87
 +
 +/**
 + * Reports what this process learned first-hand about a Usenet release to the
-+ * endpoint in `releaseBlocklist.healthReportUrl`. Release keys only: never a
-+ * title, URL, NZB or provider.
++ * endpoint in `releaseBlocklist.healthReportUrl`. Release keys and provider
++ * hostnames only: never a title, URL or NZB.
 + *
 + * A false verdict hides a release from everyone who reads the shared list, so
-+ * the only verdict sent is `defect` (`encrypted`): an encrypted archive with
-+ * no password supplied. Everything else is sent as a pairing of the keys that
-+ * name one post, with no outcome: a search-time key and the content key of
-+ * the NZB it resolved to.
-+ *
-+ * Nothing here judges availability. The Usenet engine program reports a
-+ * release's damage as a whole, not which provider answered what for which
-+ * article, so there is no first-hand evidence to name providers with.
++ * a verdict is sent only with first-hand evidence:
++ * - `missing`: the Usenet engine program found articles of the post gone on
++ *   every provider it asked, in this run, and the release cannot play for
++ *   it, on a post at least two days old. The hosts named are the configured
++ *   providers the engine had a working connection to (see
++ *   `usenet/integration/missing-evidence.ts`);
++ * - `defect` (`encrypted`): an encrypted archive and no password supplied.
++ * Everything else is sent as a pairing of the keys that name one post, with
++ * no outcome: a search-time key and the content key of the NZB it resolved
++ * to.
 + */
 +
 +const POST_TIMEOUT_MS = 10_000;
 +const MAX_IN_FLIGHT = 32;
 +const SENT_MEMORY = 10_000;
-+type Outcome = 'defect';
++/** A post with missing articles younger than this may still be propagating. */
++export const MIN_POST_AGE_SECONDS = 48 * 3600;
++
++type Outcome = 'missing' | 'defect';
 +
 +export interface HealthObservation {
 +  keys: string[];
 +  outcome?: Outcome;
++  hosts?: string[];
 +  reason?: string;
 +  at?: number;
 +}
@@ -497,9 +603,16 @@ index 000000000..4cf508b87
 +  if (!url) return false;
 +  const keys = usenetKeys(obs.keys);
 +  if (obs.outcome ? keys.length === 0 : keys.length < 2) return false;
++  const hosts =
++    obs.outcome === 'missing'
++      ? [...new Set((obs.hosts ?? []).map((h) => h.trim().toLowerCase()))]
++          .filter(Boolean)
++          .sort()
++      : [];
++  if (obs.outcome === 'missing' && hosts.length === 0) return false;
 +  // Per endpoint: one that the setting now points to has received none of
 +  // what an earlier one accepted.
-+  const id = `${url}|${obs.outcome ?? 'pair'}|${keys.join(',')}|`;
++  const id = `${url}|${obs.outcome ?? 'pair'}|${keys.join(',')}|${hosts.join(',')}`;
 +  // A verdict carries the pairing too: it also marks the bare pairing of the
 +  // same keys (`pairId`) as sent, so that pairing is not sent again.
 +  const pairId = `${url}|pair|${keys.join(',')}|`;
@@ -507,6 +620,7 @@ index 000000000..4cf508b87
 +  if (inFlight >= MAX_IN_FLIGHT) return false;
 +  const observation: Record<string, unknown> = { keys };
 +  if (obs.outcome) observation.outcome = obs.outcome;
++  if (obs.outcome === 'missing') observation.hosts = hosts;
 +  if (obs.reason) observation.reason = obs.reason;
 +  if (obs.at) observation.at = obs.at;
 +  const ids = obs.outcome && keys.length > 1 ? [id, pairId] : [id];
@@ -555,6 +669,61 @@ index 000000000..4cf508b87
 +}
 +
 +/**
++ * When the post's newest `<file>` was posted (epoch seconds), so "at least
++ * two days old" holds for the whole post. Undefined when any file had no date
++ * or the dates were not recorded: the age is then unknown.
++ */
++export function postAgeFloor(post: {
++  postDates?: { newest?: number; undated: boolean };
++}): number | undefined {
++  const d = post.postDates;
++  if (!d || d.undated || d.newest === undefined || d.newest <= 0) {
++    return undefined;
++  }
++  return d.newest;
++}
++
++/** Whether every file of the post is dated and the newest is old enough. */
++export function postIsSettled(post: {
++  postDates?: { newest?: number; undated: boolean };
++}): boolean {
++  const newest = postAgeFloor(post);
++  return newest !== undefined && nowSeconds() - newest >= MIN_POST_AGE_SECONDS;
++}
++
++/**
++ * Articles of this post were found missing on `missingOn`, in this run. Sent
++ * only when every file of the post is dated and the newest is at least two
++ * days old, and its message-ids are canonical; otherwise only the keys are
++ * paired. Resolves true only when this call sent a `missing` verdict and it
++ * was accepted (2xx). Never rejects.
++ */
++export function reportMissing(input: {
++  keys: Array<string | null | undefined>;
++  missingOn: readonly string[] | undefined;
++  post: {
++    files: ReadonlyArray<{ segments: ReadonlyArray<{ messageId: string }> }>;
++    postDates?: { newest?: number; undated: boolean };
++  };
++}): Promise<boolean> {
++  if (!healthReportsEnabled()) return Promise.resolve(false);
++  const keys = input.keys.filter((k): k is string => !!k);
++  if (canonicalMessageIds(input.post.files) === null) {
++    return Promise.resolve(false);
++  }
++  if (!input.missingOn?.length || !postIsSettled(input.post)) {
++    void sendObservation({ keys });
++    return Promise.resolve(false);
++  }
++  return sendObservation({
++    keys,
++    outcome: 'missing',
++    hosts: [...input.missingOn],
++    at: nowSeconds(),
++  });
++}
++
++/**
 + * The post's archive is encrypted and no password was supplied with it: a
 + * defect of the release, wherever it is fetched.
 + */
@@ -583,7 +752,7 @@ index 000000000..4cf508b87
 + * engine identified it (`contentHash`), under the same hash. Otherwise
 + * undefined, and nothing is reported about it.
 + */
-+function namedPost(
++export function namedPost(
 +  xml: string | Buffer,
 +  contentHash: string | undefined
 +): NzbPost | undefined {
@@ -645,10 +814,10 @@ index 000000000..4cf508b87
 +}
 diff --git a/packages/core/src/release-blocklist/nzb-post.ts b/packages/core/src/release-blocklist/nzb-post.ts
 new file mode 100644
-index 000000000..1f4434a1e
+index 000000000..c8fda2a75
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/nzb-post.ts
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,67 @@
 +import { createHash } from 'node:crypto';
 +import { scanNzb } from './nzb-scan.js';
 +
@@ -661,6 +830,11 @@ index 000000000..1f4434a1e
 +  /** The content hash the engine knows the post by. */
 +  hash: string;
 +  files: Array<{ segments: Array<{ messageId: string }> }>;
++  /**
++   * The dates of the NZB's `<file>` elements as written: the newest one, and
++   * whether any had none.
++   */
++  postDates: { newest?: number; undated: boolean };
 +}
 +
 +/**
@@ -693,15 +867,23 @@ index 000000000..1f4434a1e
 +
 +/** Throws for anything that is not a well-formed NZB with segments. */
 +export function readNzbPost(xml: string | Buffer): NzbPost {
-+  const files = scanNzb(xml)
-+    .files.filter((f) => f.segments.length > 0)
-+    .map((f) => ({
-+      segments: f.segments.map((s) => ({ messageId: s.messageId })),
-+    }));
++  const scanned = scanNzb(xml).files.filter((f) => f.segments.length > 0);
++  const files = scanned.map((f) => ({
++    segments: f.segments.map((s) => ({ messageId: s.messageId })),
++  }));
 +  if (files.length === 0) {
 +    throw new Error('Invalid NZB: no files with segments found');
 +  }
-+  return { hash: nzbPostHash(files), files };
++  let newest: number | undefined;
++  let undated = false;
++  for (const f of scanned) {
++    if (!f.date || !(f.date > 0)) {
++      undated = true;
++      continue;
++    }
++    if (newest === undefined || f.date > newest) newest = f.date;
++  }
++  return { hash: nzbPostHash(files), files, postDates: { newest, undated } };
 +}
 diff --git a/packages/core/src/release-blocklist/nzb-scan.ts b/packages/core/src/release-blocklist/nzb-scan.ts
 new file mode 100644
@@ -1266,6 +1448,167 @@ index 000000000..539c3ebaa
 +  if (buf.length === 0) throw new NzbScanError('empty document');
 +  return new Scanner(buf).scan();
 +}
+diff --git a/packages/core/src/release-blocklist/retention-relay.ts b/packages/core/src/release-blocklist/retention-relay.ts
+new file mode 100644
+index 000000000..4f6b2814e
+--- /dev/null
++++ b/packages/core/src/release-blocklist/retention-relay.ts
+@@ -0,0 +1,155 @@
++import { config } from '../config/index.js';
++import { createLogger } from '../logging/logger.js';
++import {
++  canonicalMessageIds,
++  postIsSettled,
++  postJson,
++} from './health-reports.js';
++import { nzbContentKey } from './keys.js';
++import type { NzbPost } from './nzb-post.js';
++
++const logger = createLogger('retention-relay');
++
++/**
++ * Offers a post's message-ids to the retention relay in
++ * `releaseBlocklist.retentionRelayUrl` as a repair request, for providers
++ * listed in `retentionRelayHosts` only: when the Usenet engine program found
++ * articles of the post missing on every provider it asked, that provider
++ * among them, on a post at least two days old.
++ *
++ * The relay is asked first (`/check`); ids go out (`/signal`) only for a key
++ * it says it wants. Ids only: never a title, URL or NZB.
++ *
++ * The engine does not say which provider served which article, so there is
++ * no keep signal: nothing here can show that a listed provider holds every
++ * article of a post.
++ */
++
++const MAX_IDS_PER_POST = 250_000;
++/**
++ * After the relay answers a repair request for a host, ask again for that
++ * post and host no sooner than this; the relay paces actual repairs itself.
++ */
++const REPAIR_REASK_MS = 60 * 60 * 1000;
++const ASKED_MAX = 4096;
++
++/** `<relay>|<post>|<host>` to when the relay last answered (epoch ms). */
++const asked = new Map<string, number>();
++/** Requests on the wire right now, by the same key. */
++const inFlight = new Set<string>();
++
++function relayBase(): string | null {
++  const raw = config.releaseBlocklist.retentionRelayUrl;
++  if (!raw) return null;
++  try {
++    const { protocol } = new URL(raw);
++    if (protocol !== 'http:' && protocol !== 'https:') return null;
++  } catch {
++    return null;
++  }
++  return raw.replace(/\/+$/, '');
++}
++
++function relayHosts(): Set<string> {
++  return new Set(
++    (config.releaseBlocklist.retentionRelayHosts ?? [])
++      .map((h: string) => h.trim().toLowerCase())
++      .filter(Boolean)
++  );
++}
++
++/** Whether a relay and at least one host are configured. */
++export function relayActive(): boolean {
++  return relayBase() !== null && relayHosts().size > 0;
++}
++
++/**
++ * Articles of `post` were found missing on `hosts`, in this run. For each
++ * listed host among them, ask the relay to have that provider re-acquire the
++ * post. Sends nothing when the relay is off, the post is undated or younger
++ * than two days, its ids are not canonical, or it is too large. Resolves
++ * once every request has been answered or has failed. Never rejects.
++ */
++export async function requestRelayRepair(input: {
++  hosts: readonly string[];
++  post: NzbPost;
++}): Promise<void> {
++  const base = relayBase();
++  if (!base) return;
++  const listed = relayHosts();
++  const hosts = [
++    ...new Set(input.hosts.map((h) => h.trim().toLowerCase())),
++  ].filter((h) => listed.has(h));
++  if (hosts.length === 0) return;
++  const key = nzbContentKey(input.post.hash);
++  if (!key || !postIsSettled(input.post)) return;
++  const ids = canonicalMessageIds(input.post.files);
++  if (!ids || ids.length > MAX_IDS_PER_POST) return;
++  const now = Date.now();
++  await Promise.all(
++    hosts.map(async (host) => {
++      const flight = `${base}|${input.post.hash}|${host}`;
++      const answeredAt = asked.get(flight);
++      if (answeredAt !== undefined && now - answeredAt < REPAIR_REASK_MS) {
++        return;
++      }
++      if (inFlight.has(flight)) return;
++      inFlight.add(flight);
++      try {
++        if (!(await relay(base, host, key, ids))) return;
++        asked.delete(flight);
++        if (asked.size >= ASKED_MAX) {
++          const oldest = asked.keys().next().value;
++          if (oldest !== undefined) asked.delete(oldest);
++        }
++        asked.set(flight, Date.now());
++      } finally {
++        inFlight.delete(flight);
++      }
++    })
++  );
++}
++
++/**
++ * Check, then signal when wanted. Resolves true once the relay has answered
++ * conclusively with a 2xx: the key is not wanted (relay off, host not
++ * relayed, pending or fresh), or the ids were accepted. Any failure resolves
++ * false.
++ */
++async function relay(
++  base: string,
++  host: string,
++  key: string,
++  ids: string[]
++): Promise<boolean> {
++  const check = await postJson(`${base}/check`, {
++    host,
++    keys: [key],
++    repair: true,
++  });
++  const answer = check.json as
++    | { enabled?: unknown; wanted?: unknown }
++    | undefined;
++  if (!check.ok) return false;
++  if (
++    answer?.enabled !== true ||
++    !Array.isArray(answer.wanted) ||
++    !answer.wanted.includes(key)
++  ) {
++    return true;
++  }
++  const signal = await postJson(`${base}/signal`, {
++    host,
++    key,
++    msgids: ids,
++    repair: true,
++  });
++  logger.debug({ host, ok: signal.ok }, 'offered a post to the retention relay');
++  return signal.ok;
++}
++
++/** Test hook: forget what was asked. */
++export function resetRetentionRelayForTests(): void {
++  asked.clear();
++  inFlight.clear();
++}
 diff --git a/packages/core/src/release-blocklist/subscription-guard.test.ts b/packages/core/src/release-blocklist/subscription-guard.test.ts
 index 1da09292a..49ff105e4 100644
 --- a/packages/core/src/release-blocklist/subscription-guard.test.ts
@@ -1297,10 +1640,10 @@ index 1da09292a..49ff105e4 100644
 +  });
  });
 diff --git a/packages/core/src/usenet/integration/library.ts b/packages/core/src/usenet/integration/library.ts
-index 65f1a7c9c..cbc028a45 100644
+index 65f1a7c9c..7c79fff05 100644
 --- a/packages/core/src/usenet/integration/library.ts
 +++ b/packages/core/src/usenet/integration/library.ts
-@@ -37,6 +37,10 @@ import {
+@@ -37,7 +37,12 @@ import {
    retractRelease,
  } from '../../release-blocklist/feedback.js';
  import { nzbContentKey } from '../../release-blocklist/keys.js';
@@ -1309,9 +1652,25 @@ index 65f1a7c9c..cbc028a45 100644
 +  reportNzbPairing,
 +} from '../../release-blocklist/health-reports.js';
  import { blocklistEvalOptions } from '../../release-blocklist/filter.js';
++import { reportImportDamage } from './missing-evidence.js';
  import { ReleaseBlocklistRepository } from '../../db/repositories/release-blocklist.js';
  import {
-@@ -540,6 +544,14 @@ async function importNzb(
+   UsenetLibraryRepository,
+@@ -505,6 +510,13 @@ async function importNzb(
+         { nzbHash, sampled: release.dead?.[0], missing: release.dead?.[1] },
+         'nzb failed availability verification'
+       );
++      reportImportDamage({
++        nzbHash: nzb.hash,
++        releaseKey: spec.releaseKey,
++        release,
++        xml: spec.xml,
++        failed: true,
++      });
+       markReleaseDead(spec.releaseKey, nzbContentKey(nzbHash));
+       recordOnce('failed', { errorCode: availFail.code });
+       throw await failImport(nzbHash, name, availFail.reason, availFail.code, {
+@@ -540,6 +552,23 @@ async function importNzb(
          'no streamable files in nzb'
        );
        const { reason, code } = classifyNoStreamable(release);
@@ -1323,10 +1682,34 @@ index 65f1a7c9c..cbc028a45 100644
 +          passwordSupplied: !!extractNzbPassword(nzb.meta, name),
 +        });
 +      }
++      if (code === 'missing_on_providers') {
++        reportImportDamage({
++          nzbHash: nzb.hash,
++          releaseKey: spec.releaseKey,
++          release,
++          xml: spec.xml,
++          failed: true,
++        });
++      }
        // A provider-verified article miss is backbone-scoped; a compressed/
        // solid/unsupported archive is dead for everyone (global). Other codes
        // never feed the blocklist.
-@@ -737,6 +749,12 @@ export async function resolveFileList(
+@@ -582,6 +611,14 @@ async function importNzb(
+     // The release demonstrably exists (degraded still plays), so any dead
+     // verdict for it is wrong.
+     retractRelease(spec.releaseKey, nzbContentKey(nzbHash));
++    // Playable, but any article the import found missing can be repaired.
++    reportImportDamage({
++      nzbHash: nzb.hash,
++      releaseKey: spec.releaseKey,
++      release,
++      xml: spec.xml,
++      failed: false,
++    });
+     if (origin === 'sabnzbd') {
+       const row = await UsenetLibraryRepository.get(nzbHash);
+       if (row) onArrDownloadReady(row);
+@@ -737,6 +774,12 @@ export async function resolveFileList(
      nzb.hash,
      playbackInfo.nzb
    );
@@ -1339,15 +1722,1013 @@ index 65f1a7c9c..cbc028a45 100644
  
    // The canonical row may already exist: reuse its verdict before paying
    // for an inspect. The alias recorded above makes the next attempt for this
+diff --git a/packages/core/src/usenet/integration/missing-evidence.test.ts b/packages/core/src/usenet/integration/missing-evidence.test.ts
+new file mode 100644
+index 000000000..a48f3f659
+--- /dev/null
++++ b/packages/core/src/usenet/integration/missing-evidence.test.ts
+@@ -0,0 +1,661 @@
++import assert from 'node:assert/strict';
++import { createHash } from 'node:crypto';
++import { after, before, beforeEach, describe, it, mock } from 'node:test';
++import { createServer, type Server } from 'node:http';
++import type { AddressInfo } from 'node:net';
++
++// The release health endpoint and the retention relay, recording what they get.
++type Received = { path: string; body: any };
++let received: Received[] = [];
++let status = 200;
++let wanted = true;
++const hub: Server = createServer((req, res) => {
++  let raw = '';
++  req.on('data', (c) => (raw += c));
++  req.on('end', () => {
++    const body = raw ? JSON.parse(raw) : undefined;
++    received.push({ path: req.url ?? '', body });
++    res.writeHead(status, { 'content-type': 'application/json' });
++    res.end(
++      req.url === '/relay/check'
++        ? JSON.stringify({ enabled: true, wanted: wanted ? body.keys : [] })
++        : '{}'
++    );
++  });
++});
++await new Promise<void>((r) => hub.listen(0, '127.0.0.1', r));
++const HUB = `http://127.0.0.1:${(hub.address() as AddressInfo).port}`;
++
++const { settingsStore } = await import('../../config/index.js');
++const { SettingsRepository } = await import('../../db/repositories/settings.js');
++await import('../../index.js');
++const { UsenetLibraryRepository } = await import('../../db/index.js');
++const { deliverEngineMessageForTests } = await import('../../engine/program.js');
++const reports = await import('../../release-blocklist/health-reports.js');
++const relay = await import('../../release-blocklist/retention-relay.js');
++const evidence = await import('./missing-evidence.js');
++// Listens for the engine's standing messages.
++await import('./standing.js');
++
++const PROVIDERS = [
++  { id: 'a', host: 'News.A.example', port: 563, tls: true, maxConnections: 4, priority: 0 },
++  { id: 'b', host: 'news.b.example', port: 563, tls: true, maxConnections: 4, priority: 1 },
++  { id: 'c', host: 'news.c.example', port: 563, tls: true, maxConnections: 4, priority: 2, isBackup: true },
++];
++const ON = {
++  RELEASE_HEALTH_REPORT_URL: `${HUB}/obs`,
++  USENET_PROVIDERS: JSON.stringify(PROVIDERS),
++};
++const RELAY = {
++  RETENTION_RELAY_URL: `${HUB}/relay/`,
++  RETENTION_RELAY_HOSTS: 'news.b.example, news.z.example',
++};
++const GATES = [
++  'RELEASE_HEALTH_REPORT_URL',
++  'RETENTION_RELAY_URL',
++  'RETENTION_RELAY_HOSTS',
++  'USENET_PROVIDERS',
++];
++
++async function setEnv(values: Record<string, string>) {
++  for (const gate of GATES) delete process.env[gate];
++  Object.assign(process.env, values);
++  await settingsStore.reload();
++}
++
++const OLD = 1_700_000_000;
++const nzbXml = (ids: string[], dates: Array<number | undefined> = [OLD]) =>
++  Buffer.from(
++    `<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">` +
++      dates
++        .map(
++          (date, f) =>
++            `<file poster="p"${date === undefined ? '' : ` date="${date}"`} subject="x [${f + 1}/${dates.length}] &quot;a${f}.mkv&quot; yEnc (1/${ids.length})">` +
++            `<groups><group>a.b</group></groups><segments>` +
++            ids
++              .map((id, i) => `<segment bytes="10" number="${i + 1}">f${f}.${id}</segment>`)
++              .join('') +
++            `</segments></file>`
++        )
++        .join('') +
++      `</nzb>`
++  );
++/** Worked out here, not by the reader under test. */
++const hashOf = (ids: string[], files = 1) =>
++  createHash('sha1')
++    .update(
++      Array.from({ length: files }, (_, f) => ids.map((id) => `f${f}.${id}`))
++        .flat()
++        .sort()
++        .map((id) => `${id}\n`)
++        .join('')
++    )
++    .digest('hex');
++
++const IDS = ['one@example', 'two@example', 'three@example'];
++const XML = nzbXml(IDS);
++const HASH = hashOf(IDS);
++const NH1 = `nh1:${HASH}`;
++const WD1 = `wd1:${'1'.repeat(32)}`;
++
++// The engine as the reports see it: its providers' states and its kept NZBs.
++type ProviderState = { id: string; state: string; tripped: boolean };
++let providerStates: ProviderState[] | Error = [];
++let kept = new Map<string, Buffer>();
++let statsCalls = 0;
++const engine = {
++  stats: async () => {
++    statsCalls++;
++    if (providerStates instanceof Error) throw providerStates;
++    return { providers: providerStates } as any;
++  },
++  keptNzb: async (hash: string) => kept.get(hash),
++};
++const online = (...ids: string[]): ProviderState[] =>
++  ids.map((id) => ({ id, state: 'online', tripped: false }));
++
++// The library entry the engine's release belongs to.
++let entry: any;
++let failedWith: Array<{ hash: string; code?: string }> = [];
++
++const damage = (over: Record<string, unknown> = {}) => ({
++  verdict: null,
++  why: null,
++  holes: [],
++  lost: 0,
++  unplayable: [],
++  suspect: false,
++  zeroed: 0,
++  checking: false,
++  checked: null,
++  repair: null,
++  ...over,
++});
++/** A check the engine finished: `missing` of 40 articles gone, release unplayable. */
++const checkedFailed = (missing = 12) =>
++  damage({
++    verdict: 'failed',
++    why: 'missing on every provider',
++    holes: [[0, 0, missing]],
++    checked: { sampled: 40, total: 40, missing, complete: true, fallback: false },
++  });
++
++/** The engine's message, through the listeners its IPC channel feeds. */
++function standing(hash: string, d: Record<string, unknown>) {
++  deliverEngineMessageForTests({ type: 'usenet', release: hash, damage: d });
++}
++
++/**
++ * Let the message's handling and its fire-and-forget posts land: a fixed
++ * wait, then until nothing more has arrived for a while.
++ */
++async function settle() {
++  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
++  await wait(250);
++  for (let seen = -1; seen !== received.length; ) {
++    seen = received.length;
++    await wait(100);
++  }
++}
++const posted = (path: string) =>
++  received.filter((r) => r.path === path).map((r) => r.body);
++const observations = () => posted('/obs').flatMap((b) => b.observations);
++
++before(async () => {
++  mock.method(SettingsRepository, 'getAll', async () => []);
++  mock.method(SettingsRepository, 'getVersion', async () => 0);
++  await settingsStore.initialise();
++  mock.method(UsenetLibraryRepository, 'get', async () => entry);
++  mock.method(
++    UsenetLibraryRepository,
++    'markFailed',
++    async (hash: string, _reason: string, _name: string, code?: string) => {
++      failedWith.push({ hash, code });
++    }
++  );
++  mock.method(UsenetLibraryRepository, 'setStatus', async () => {});
++  mock.method(UsenetLibraryRepository, 'updateFileStreamable', async () => {});
++  evidence.setMissingEvidenceEngineForTests(() => engine);
++});
++
++beforeEach(async () => {
++  received = [];
++  status = 200;
++  wanted = true;
++  statsCalls = 0;
++  failedWith = [];
++  providerStates = online('a', 'b', 'c');
++  kept = new Map([[HASH, XML]]);
++  entry = {
++    nzbHash: HASH,
++    name: 'release',
++    status: 'available',
++    files: [],
++    releaseKey: WD1,
++  };
++  reports.resetHealthReportsForTests();
++  relay.resetRetentionRelayForTests();
++  evidence.resetMissingEvidenceForTests();
++  await setEnv(ON);
++});
++
++after(() => {
++  evidence.setMissingEvidenceEngineForTests(undefined);
++  hub.close();
++});
++
++describe('reading the dates of a post', () => {
++  it('keeps the newest file date, and whether any file had none', async () => {
++    const { readNzbPost } = await import('../../release-blocklist/nzb-post.js');
++    assert.deepEqual(readNzbPost(nzbXml(IDS, [OLD, OLD + 50, OLD - 9])).postDates, {
++      newest: OLD + 50,
++      undated: false,
++    });
++    assert.deepEqual(readNzbPost(nzbXml(IDS, [OLD, undefined])).postDates, {
++      newest: OLD,
++      undated: true,
++    });
++    assert.deepEqual(readNzbPost(nzbXml(IDS, [0])).postDates, {
++      newest: undefined,
++      undated: true,
++    });
++  });
++});
++
++describe('what the engine says of damage', () => {
++  it('counts the articles in its holes', () => {
++    assert.equal(evidence.holeTotal(null), 0);
++    assert.equal(evidence.holeTotal(damage()), 0);
++    assert.equal(
++      evidence.holeTotal(damage({ holes: [[0, 4, 3], [2, 0, 1]] })),
++      4
++    );
++  });
++
++  it('holes count as found now only once there are more than known', () => {
++    const d = (n: number) => damage({ holes: n ? [[0, 0, n]] : [] }) as any;
++    // First heard of: they may have been read back from disk.
++    assert.equal(evidence.noteHoles('h', d(5)), false);
++    assert.equal(evidence.noteHoles('h', d(5)), false);
++    assert.equal(evidence.noteHoles('h', d(6)), true);
++    // A rebuild filled them; found again later is new.
++    assert.equal(evidence.noteHoles('h', d(0)), false);
++    assert.equal(evidence.noteHoles('h', d(1)), true);
++    assert.equal(evidence.noteHoles('h', null), false);
++    evidence.forgetHoles('h');
++    assert.equal(evidence.noteHoles('h', d(9)), false);
++  });
++
++  it('a finished check with articles missing is found now, holes or not known', () => {
++    assert.equal(evidence.foundMissingNow('c', checkedFailed() as any), true);
++    // A check that found nothing missing says nothing of old holes.
++    assert.equal(
++      evidence.foundMissingNow(
++        'd',
++        damage({
++          holes: [[0, 0, 2]],
++          checked: { sampled: 9, total: 9, missing: 0, complete: true, fallback: false },
++        }) as any
++      ),
++      false
++    );
++    assert.equal(evidence.foundMissingNow('e', damage() as any), false);
++  });
++
++  it('failed as missing: a check found it so, or playback lost nothing another way', () => {
++    const f = (over: Record<string, unknown>) =>
++      evidence.failedAsMissing(damage({ verdict: 'failed', holes: [[0, 0, 3]], ...over }) as any);
++    assert.equal(f({}), true);
++    assert.equal(f({ why: 'too many articles missing in a row' }), true);
++    // Articles lost another way (unreadable, timed out) may be what failed it.
++    assert.equal(f({ lost: 2, why: 'too many articles missing' }), false);
++    assert.equal(evidence.failedAsMissing({ ...checkedFailed(), lost: 2 } as any), true);
++    assert.equal(f({ holes: [] }), false);
++    assert.equal(f({ verdict: 'degraded' }), false);
++    assert.equal(f({ verdict: null }), false);
++    assert.equal(f({ repair: { running: true } }), false);
++    assert.equal(f({ repair: { running: false } }), true);
++  });
++});
++
++describe('the providers named', () => {
++  it('are the configured hosts the engine is signed in to and not resting', async () => {
++    providerStates = [
++      { id: 'a', state: 'online', tripped: false },
++      { id: 'b', state: 'online', tripped: true },
++      { id: 'c', state: 'connecting', tripped: false },
++      { id: 'gone', state: 'online', tripped: false },
++    ];
++    assert.deepEqual(await evidence.askedHosts(engine), ['news.a.example']);
++    providerStates = online('c', 'a');
++    assert.deepEqual(await evidence.askedHosts(engine), [
++      'news.a.example',
++      'news.c.example',
++    ]);
++    providerStates = [
++      { id: 'a', state: 'offline', tripped: false },
++      { id: 'b', state: 'auth_failed', tripped: false },
++    ];
++    assert.deepEqual(await evidence.askedHosts(engine), []);
++  });
++
++  it('are none when the engine cannot say, or no provider is configured', async () => {
++    providerStates = new Error('engine stopped');
++    assert.deepEqual(await evidence.askedHosts(engine), []);
++    providerStates = online('a');
++    await setEnv({ RELEASE_HEALTH_REPORT_URL: `${HUB}/obs` });
++    assert.deepEqual(await evidence.askedHosts(engine), []);
++  });
++});
++
++describe('a standing message from the engine', () => {
++  it('a check that failed the release as missing is reported once, with the hosts asked', async () => {
++    const before = Math.floor(Date.now() / 1000);
++    standing(HASH, checkedFailed());
++    await settle();
++    const bodies = posted('/obs');
++    assert.equal(bodies.length, 1);
++    const [obs] = bodies[0].observations;
++    assert.deepEqual(Object.keys(bodies[0]), ['observations']);
++    assert.deepEqual(Object.keys(obs), ['keys', 'outcome', 'hosts', 'at']);
++    assert.deepEqual(obs.keys, [NH1, WD1].sort());
++    assert.equal(obs.outcome, 'missing');
++    assert.deepEqual(obs.hosts, ['news.a.example', 'news.b.example', 'news.c.example']);
++    assert.ok(obs.at >= before && obs.at <= before + 5);
++    // The library took the verdict as before.
++    assert.deepEqual(failedWith, [{ hash: HASH, code: 'missing_on_providers' }]);
++    // The same message again sends nothing more.
++    standing(HASH, checkedFailed());
++    await settle();
++    assert.equal(posted('/obs').length, 1);
++    assert.equal(statsCalls, 1);
++  });
++
++  it('names only the providers the engine was asking', async () => {
++    providerStates = [
++      { id: 'a', state: 'online', tripped: false },
++      { id: 'b', state: 'online', tripped: true },
++      { id: 'c', state: 'offline', tripped: false },
++    ];
++    standing(HASH, checkedFailed());
++    await settle();
++    assert.deepEqual(observations().map((o) => o.hosts), [['news.a.example']]);
++  });
++
++  it('sends nothing when no provider can be named', async () => {
++    providerStates = [{ id: 'a', state: 'connecting', tripped: false }];
++    standing(HASH, checkedFailed());
++    await settle();
++    providerStates = new Error('engine stopped');
++    evidence.resetMissingEvidenceForTests();
++    standing(HASH, checkedFailed());
++    await settle();
++    assert.deepEqual(received, []);
++  });
++
++  it('reports a release with no library entry under its content key alone', async () => {
++    entry = undefined;
++    standing(HASH, checkedFailed());
++    await settle();
++    assert.deepEqual(
++      observations().map(({ keys, outcome }) => ({ keys, outcome })),
++      [{ keys: [NH1], outcome: 'missing' }]
++    );
++  });
++
++  it('holes first heard of are not evidence; more of them, failing playback, are', async () => {
++    // Read back from disk and padded without asking: unplayable, but not news.
++    standing(
++      HASH,
++      damage({ verdict: 'failed', why: 'too many articles missing', holes: [[0, 0, 30]] })
++    );
++    await settle();
++    assert.deepEqual(received, []);
++    assert.equal(statsCalls, 0);
++    // Playback then met an article it had to ask for, and it was gone.
++    standing(
++      HASH,
++      damage({ verdict: 'failed', why: 'too many articles missing', holes: [[0, 0, 31]] })
++    );
++    await settle();
++    assert.deepEqual(
++      observations().map(({ keys, outcome, hosts }) => ({ keys, outcome, hosts })),
++      [
++        {
++          keys: [NH1, WD1].sort(),
++          outcome: 'missing',
++          hosts: ['news.a.example', 'news.b.example', 'news.c.example'],
++        },
++      ]
++    );
++  });
++
++  it('damage that still plays, or failed another way, is no verdict', async () => {
++    standing(HASH, damage({ holes: [[0, 0, 1]] }));
++    standing(HASH, damage({ verdict: 'degraded', holes: [[0, 0, 2]] }));
++    await settle();
++    // Articles unreadable or timed out too: missing may not be what failed it.
++    standing(
++      HASH,
++      damage({ verdict: 'failed', why: 'too many articles missing', holes: [[0, 0, 3]], lost: 9 })
++    );
++    await settle();
++    // No hole at all: unreadable on every provider.
++    standing(HASH, damage({ verdict: 'failed', lost: 40 }));
++    await settle();
++    assert.deepEqual(received, []);
++  });
++
++  it('waits for a rebuild that may change the verdict', async () => {
++    standing(HASH, {
++      ...checkedFailed(),
++      repair: { stage: 'reading', done: 0, total: 9, running: true, queued: false, rebuilt: null, tookMs: null, error: null },
++    });
++    await settle();
++    assert.deepEqual(received, []);
++    standing(HASH, {
++      ...checkedFailed(),
++      repair: { stage: 'reading', done: 9, total: 9, running: false, queued: false, rebuilt: null, tookMs: 5, error: 'not enough recovery data' },
++    });
++    await settle();
++    assert.deepEqual(observations().map((o) => o.outcome), ['missing']);
++  });
++
++  it('a post younger than two days, or with an undated file, only pairs its keys', async () => {
++    const now = Math.floor(Date.now() / 1000);
++    for (const [name, dates] of [
++      ['young', [now - 47 * 3600]],
++      ['mixed', [OLD, now - 3600]],
++      ['undated', [OLD, undefined]],
++    ] as Array<[string, Array<number | undefined>]>) {
++      const ids = IDS.map((id) => `${name}.${id}`);
++      const hash = hashOf(ids, dates.length);
++      kept.set(hash, nzbXml(ids, dates));
++      entry = { ...entry, nzbHash: hash };
++      standing(hash, checkedFailed());
++      await settle();
++      assert.deepEqual(observations().at(-1), { keys: [`nh1:${hash}`, WD1].sort() }, name);
++    }
++    assert.equal(observations().length, 3);
++  });
++
++  it('sends nothing for a post it cannot read under the engine’s hash', async () => {
++    // No kept copy.
++    kept.clear();
++    standing(HASH, checkedFailed());
++    await settle();
++    // A kept copy that is another post.
++    kept.set(HASH, nzbXml(['other@example']));
++    evidence.resetMissingEvidenceForTests();
++    standing(HASH, checkedFailed());
++    await settle();
++    // Not an NZB.
++    kept.set(HASH, Buffer.from('nope'));
++    evidence.resetMissingEvidenceForTests();
++    standing(HASH, checkedFailed());
++    await settle();
++    // A message-id that is not canonical.
++    const ids = ['ok@example', 'a b@example'];
++    const hash = hashOf(ids);
++    kept.set(hash, nzbXml(ids));
++    standing(hash, checkedFailed());
++    await settle();
++    assert.deepEqual(received, []);
++  });
++
++  it('sends nothing while the report URL is unset', async () => {
++    await setEnv({ USENET_PROVIDERS: JSON.stringify(PROVIDERS) });
++    standing(HASH, checkedFailed());
++    await settle();
++    assert.deepEqual(received, []);
++    assert.equal(statsCalls, 0);
++  });
++
++  it('a failed send is tried again by a later message with new evidence', async () => {
++    status = 503;
++    standing(HASH, checkedFailed(12));
++    await settle();
++    assert.equal(posted('/obs').length, 1);
++    status = 200;
++    standing(HASH, checkedFailed(13));
++    await settle();
++    assert.equal(posted('/obs').length, 2);
++    standing(HASH, checkedFailed(14));
++    await settle();
++    assert.equal(posted('/obs').length, 2, 'accepted once: not sent again');
++  });
++});
++
++describe('an import the engine answered', () => {
++  const release = (over: Record<string, unknown> = {}) =>
++    ({
++      hash: HASH,
++      importMs: 5,
++      kept: false,
++      streamable: false,
++      dead: null,
++      unavailable: null,
++      damage: damage(),
++      files: [],
++      ...over,
++    }) as any;
++  const imported = (over: Record<string, unknown>, failed = true) =>
++    evidence.reportImportDamage({
++      nzbHash: HASH,
++      releaseKey: WD1,
++      release: release(over),
++      xml: XML,
++      failed,
++    });
++
++  it('a post its check found dead is reported from the NZB in hand', async () => {
++    kept.clear();
++    imported({ dead: [16, 15] });
++    await settle();
++    assert.deepEqual(
++      observations().map(({ keys, outcome, hosts }) => ({ keys, outcome, hosts })),
++      [
++        {
++          keys: [NH1, WD1].sort(),
++          outcome: 'missing',
++          hosts: ['news.a.example', 'news.b.example', 'news.c.example'],
++        },
++      ]
++    );
++  });
++
++  it('articles the import found missing are reported when it was refused for them', async () => {
++    imported({ damage: damage({ holes: [[1, 0, 1]] }) });
++    await settle();
++    assert.deepEqual(observations().map((o) => o.outcome), ['missing']);
++  });
++
++  it('sends nothing for a release kept from before, or with no missing article', async () => {
++    imported({ kept: true, dead: [16, 15], damage: damage({ holes: [[0, 0, 15]] }) });
++    // Refused for a file whose archive lacks a volume: no provider said so.
++    imported({});
++    imported({ unavailable: 'no provider answered', dead: [16, 15] });
++    await settle();
++    assert.deepEqual(received, []);
++    assert.equal(statsCalls, 0);
++  });
++
++  it('a playable import with holes is no verdict', async () => {
++    imported({ streamable: true, damage: damage({ verdict: 'degraded', holes: [[0, 0, 1]] }) }, false);
++    await settle();
++    assert.deepEqual(received, []);
++  });
++});
++
++describe('the retention relay', () => {
++  beforeEach(async () => {
++    await setEnv({ ...ON, ...RELAY });
++  });
++
++  it('is asked to repair a listed provider that was asked, then given the ids it wants', async () => {
++    standing(HASH, checkedFailed());
++    await settle();
++    assert.deepEqual(posted('/relay/check'), [
++      { host: 'news.b.example', keys: [NH1], repair: true },
++    ]);
++    assert.deepEqual(posted('/relay/signal'), [
++      {
++        host: 'news.b.example',
++        key: NH1,
++        msgids: IDS.map((id) => `f0.${id}`).sort(),
++        repair: true,
++      },
++    ]);
++    assert.equal(observations().length, 1);
++  });
++
++  it('is asked for damage that still plays, with no verdict sent', async () => {
++    standing(HASH, damage({ holes: [] }));
++    standing(HASH, damage({ verdict: 'degraded', holes: [[0, 2, 1]] }));
++    await settle();
++    assert.equal(posted('/relay/check').length, 1);
++    assert.equal(posted('/relay/signal').length, 1);
++    assert.deepEqual(observations(), []);
++  });
++
++  it('gets no ids for a key it does not want, and is not asked again for an hour', async () => {
++    wanted = false;
++    standing(HASH, checkedFailed(12));
++    await settle();
++    wanted = true;
++    standing(HASH, checkedFailed(13));
++    await settle();
++    assert.equal(posted('/relay/check').length, 1);
++    assert.deepEqual(posted('/relay/signal'), []);
++    const clock = mock.method(Date, 'now', () => real() + 61 * 60 * 1000);
++    try {
++      standing(HASH, checkedFailed(14));
++      await settle();
++    } finally {
++      clock.mock.restore();
++    }
++    assert.equal(posted('/relay/check').length, 2);
++    assert.equal(posted('/relay/signal').length, 1);
++  });
++
++  it('is asked again after a request it did not answer', async () => {
++    status = 500;
++    standing(HASH, checkedFailed(12));
++    await settle();
++    status = 200;
++    standing(HASH, checkedFailed(13));
++    await settle();
++    assert.equal(posted('/relay/check').length, 2);
++    assert.equal(posted('/relay/signal').length, 1);
++  });
++
++  it('is not asked when the listed provider was not asked, or none is listed', async () => {
++    providerStates = [
++      { id: 'a', state: 'online', tripped: false },
++      { id: 'b', state: 'online', tripped: true },
++    ];
++    standing(HASH, checkedFailed());
++    await settle();
++    await setEnv({ ...ON, RETENTION_RELAY_URL: `${HUB}/relay` });
++    providerStates = online('a', 'b', 'c');
++    evidence.resetMissingEvidenceForTests();
++    standing(HASH, checkedFailed(13));
++    await settle();
++    assert.deepEqual(posted('/relay/check'), []);
++    assert.deepEqual(posted('/relay/signal'), []);
++  });
++
++  it('is not asked for a post younger than two days', async () => {
++    const ids = IDS.map((id) => `young.${id}`);
++    const hash = hashOf(ids);
++    kept.set(hash, nzbXml(ids, [Math.floor(Date.now() / 1000) - 3600]));
++    standing(hash, checkedFailed());
++    await settle();
++    assert.deepEqual(posted('/relay/check'), []);
++  });
++
++  it('works with the report URL unset, from an import too', async () => {
++    await setEnv({ USENET_PROVIDERS: JSON.stringify(PROVIDERS), ...RELAY });
++    evidence.reportImportDamage({
++      nzbHash: HASH,
++      releaseKey: WD1,
++      release: {
++        kept: false,
++        unavailable: null,
++        dead: null,
++        damage: damage({ verdict: 'degraded', holes: [[0, 0, 1]] }),
++      } as any,
++      xml: XML,
++      failed: false,
++    });
++    await settle();
++    assert.equal(posted('/relay/check').length, 1);
++    assert.equal(posted('/relay/signal').length, 1);
++    assert.deepEqual(observations(), []);
++  });
++});
++
++const realNow = Date.now.bind(Date);
++function real(): number {
++  return realNow();
++}
+diff --git a/packages/core/src/usenet/integration/missing-evidence.ts b/packages/core/src/usenet/integration/missing-evidence.ts
+new file mode 100644
+index 000000000..992977498
+--- /dev/null
++++ b/packages/core/src/usenet/integration/missing-evidence.ts
+@@ -0,0 +1,251 @@
++import { createLogger } from '../../logging/logger.js';
++import {
++  healthReportsEnabled,
++  namedPost,
++  reportMissing,
++} from '../../release-blocklist/health-reports.js';
++import { nzbContentKey } from '../../release-blocklist/keys.js';
++import {
++  relayActive,
++  requestRelayRepair,
++} from '../../release-blocklist/retention-relay.js';
++import {
++  runningUsenetEngine,
++  usenetEngineConfig,
++  type EngineDamage,
++  type EngineRelease,
++  type UsenetEngine,
++} from '../engine/index.js';
++
++const logger = createLogger('usenet/missing-evidence');
++
++/**
++ * Turns what the Usenet engine program says about a release's damage into a
++ * `missing` release health report and a retention relay repair request.
++ *
++ * The engine's `holes` are articles that every provider it asked answered as
++ * missing. It names no provider, and a release it reads back from disk
++ * carries the holes found before, which it then pads without asking again.
++ * So damage counts here only when it was found in this run:
++ * - by an import the engine ran now (not one it kept from before);
++ * - by a check of the release's articles that the running engine finished;
++ * - as more holes than this process had been told of for the release.
++ * The hosts named are those of the configured providers the engine holds a
++ * signed-in connection to and is not resting: the ones it asks for an
++ * article.
++ */
++
++type ReportEngine = Pick<UsenetEngine, 'stats' | 'keptNzb'>;
++
++const KNOWN_MAX = 4096;
++/** Per release, how many missing articles this process has been told of. */
++const known = new Map<string, number>();
++/** The same evidence for a release is not acted on again within this long. */
++const REPEAT_MS = 10 * 60 * 1000;
++/** Per release, the last evidence acted on and when (epoch ms). */
++const acted = new Map<string, { evidence: string; at: number }>();
++let engineForTests: (() => ReportEngine | undefined) | undefined;
++
++function remember<V>(map: Map<string, V>, key: string, value: V): void {
++  map.delete(key);
++  if (map.size >= KNOWN_MAX) {
++    const oldest = map.keys().next().value;
++    if (oldest !== undefined) map.delete(oldest);
++  }
++  map.set(key, value);
++}
++
++/** Articles the engine holds as missing on every provider. */
++export function holeTotal(
++  damage: Pick<EngineDamage, 'holes'> | null | undefined
++): number {
++  let total = 0;
++  for (const run of damage?.holes ?? []) total += run[2] ?? 0;
++  return total;
++}
++
++/**
++ * Records the holes the engine describes for a release. True when there are
++ * more than this process had been told of; false the first time it hears of
++ * the release, as those may have been read back from disk.
++ */
++export function noteHoles(
++  nzbHash: string,
++  damage: Pick<EngineDamage, 'holes'> | null | undefined
++): boolean {
++  if (!damage) return false;
++  const total = holeTotal(damage);
++  const before = known.get(nzbHash);
++  remember(known, nzbHash, total);
++  return before !== undefined && total > before;
++}
++
++/** A release going away: what was known of it goes too. */
++export function forgetHoles(nzbHash?: string): void {
++  if (nzbHash === undefined) {
++    known.clear();
++    acted.clear();
++  } else {
++    known.delete(nzbHash);
++    acted.delete(nzbHash);
++  }
++}
++
++/**
++ * Whether a standing message shows articles found missing in this run: more
++ * holes than known before, or a check the running engine finished with
++ * articles missing. Records the holes either way.
++ */
++export function foundMissingNow(nzbHash: string, damage: EngineDamage): boolean {
++  const more = noteHoles(nzbHash, damage);
++  if (holeTotal(damage) === 0) return false;
++  return more || (damage.checked?.missing ?? 0) > 0;
++}
++
++/**
++ * Whether the engine's verdict is that the release cannot play because of
++ * missing articles: a check found it so, or playback met nothing but missing
++ * articles. A rebuild still running may change the verdict.
++ */
++export function failedAsMissing(damage: EngineDamage): boolean {
++  if (damage.verdict !== 'failed' || damage.repair?.running) return false;
++  if (holeTotal(damage) === 0) return false;
++  const checked =
++    damage.why === 'missing on every provider' &&
++    (damage.checked?.missing ?? 0) > 0;
++  return checked || damage.lost === 0;
++}
++
++/**
++ * Hosts of the configured providers the engine is asking for articles now.
++ * Empty when the engine cannot say.
++ */
++export async function askedHosts(engine: ReportEngine): Promise<string[]> {
++  const providers = usenetEngineConfig().providers;
++  if (providers.length === 0) return [];
++  let asking: Set<string>;
++  try {
++    asking = new Set(
++      (await engine.stats()).providers
++        .filter((p) => p.state === 'online' && !p.tripped)
++        .map((p) => p.id)
++    );
++  } catch {
++    return [];
++  }
++  return [
++    ...new Set(
++      providers
++        .filter((p) => asking.has(p.id))
++        .map((p) => p.host.trim().toLowerCase())
++        .filter(Boolean)
++    ),
++  ].sort();
++}
++
++/**
++ * Articles of a release were found missing on every provider, in this run.
++ * With `failed`, the release cannot play for it: a `missing` report is sent.
++ * Either way a listed provider is offered to the retention relay for repair.
++ * The post is read from `xml`, or else from the engine's kept copy; nothing
++ * is sent when it cannot be read, or not under the release's hash. Never
++ * rejects.
++ */
++export async function reportMissingEvidence(input: {
++  nzbHash: string;
++  releaseKey?: string | null;
++  failed: boolean;
++  holes: number;
++  xml?: Buffer | string;
++}): Promise<void> {
++  try {
++    const health = input.failed && healthReportsEnabled();
++    const relay = relayActive();
++    if (!health && !relay) return;
++    const evidence = `${input.failed}|${input.holes}`;
++    const last = acted.get(input.nzbHash);
++    if (last?.evidence === evidence && Date.now() - last.at < REPEAT_MS) {
++      return;
++    }
++    const engine = engineForTests ? engineForTests() : runningUsenetEngine();
++    if (!engine) return;
++    const hosts = await askedHosts(engine);
++    if (hosts.length === 0) return;
++    const xml =
++      input.xml ?? (await engine.keptNzb(input.nzbHash).catch(() => undefined));
++    if (!xml) return;
++    const post = namedPost(xml, input.nzbHash);
++    if (!post) return;
++    remember(acted, input.nzbHash, { evidence, at: Date.now() });
++    const sends: Promise<unknown>[] = [];
++    if (health) {
++      sends.push(
++        reportMissing({
++          keys: [input.releaseKey, nzbContentKey(post.hash)],
++          missingOn: hosts,
++          post,
++        })
++      );
++    }
++    if (relay) sends.push(requestRelayRepair({ hosts, post }));
++    await Promise.all(sends);
++  } catch (err) {
++    logger.debug(`missing evidence not reported: ${err}`);
++  }
++}
++
++/**
++ * The engine's standing message for a release. Reports when it shows
++ * articles found missing in this run.
++ */
++export function reportStandingDamage(
++  nzbHash: string,
++  damage: EngineDamage,
++  releaseKey: string | null | undefined,
++  found: boolean
++): void {
++  if (!found) return;
++  void reportMissingEvidence({
++    nzbHash,
++    releaseKey,
++    failed: failedAsMissing(damage),
++    holes: holeTotal(damage),
++  });
++}
++
++/**
++ * The engine's answer to an import. Reports when the engine ran the import
++ * now and it found articles missing on every provider: holes, or a post its
++ * check found dead. `failed`: the import was refused as missing.
++ */
++export function reportImportDamage(input: {
++  nzbHash: string;
++  releaseKey?: string | null;
++  release: EngineRelease;
++  xml: Buffer | string;
++  failed: boolean;
++}): void {
++  const { release } = input;
++  if (release.kept || release.unavailable) return;
++  const holes = holeTotal(release.damage);
++  if (holes === 0 && !release.dead) return;
++  void reportMissingEvidence({
++    nzbHash: input.nzbHash,
++    releaseKey: input.releaseKey,
++    failed: input.failed,
++    holes,
++    xml: input.xml,
++  });
++}
++
++/** Test hooks. */
++export function setMissingEvidenceEngineForTests(
++  engine: (() => ReportEngine | undefined) | undefined
++): void {
++  engineForTests = engine;
++}
++
++export function resetMissingEvidenceForTests(): void {
++  known.clear();
++  acted.clear();
++}
+diff --git a/packages/core/src/usenet/integration/standing.ts b/packages/core/src/usenet/integration/standing.ts
+index 50c27ea25..d895b76dd 100644
+--- a/packages/core/src/usenet/integration/standing.ts
++++ b/packages/core/src/usenet/integration/standing.ts
+@@ -15,6 +15,12 @@ import {
+   type EngineDamage,
+ } from '../engine/index.js';
+ import { condemnArrDownload } from './arr-bridge.js';
++import {
++  forgetHoles,
++  foundMissingNow,
++  noteHoles,
++  reportStandingDamage,
++} from './missing-evidence.js';
+ import { noteRebuild } from './rebuild.js';
+ 
+ const logger = createLogger('usenet/standing');
+@@ -63,6 +69,7 @@ function busy(damage: EngineDamage | null): boolean {
+ 
+ /** Notes a check the engine started, from the damage it described. */
+ export function noteCheck(nzbHash: string, damage: EngineDamage | null): void {
++  noteHoles(nzbHash, damage);
+   if (busy(damage)) {
+     if (!checking.has(nzbHash)) checking.set(nzbHash, Date.now());
+   } else {
+@@ -95,6 +102,7 @@ export async function censusProgress(
+ export function forgetCensus(nzbHash?: string): void {
+   if (nzbHash === undefined) checking.clear();
+   else checking.delete(nzbHash);
++  forgetHoles(nzbHash);
+ }
+ 
+ /** Runs once a check that was running has reached its verdict. */
+@@ -181,9 +189,11 @@ async function applyStanding(
+   damage: EngineDamage
+ ): Promise<void> {
+   const wasChecking = checking.has(nzbHash);
++  const foundMissing = foundMissingNow(nzbHash, damage);
+   noteCheck(nzbHash, damage);
+   noteRebuild(nzbHash, damage.repair);
+   const entry = await UsenetLibraryRepository.get(nzbHash);
++  reportStandingDamage(nzbHash, damage, entry?.releaseKey, foundMissing);
+   if (!entry) return;
+   const outcome = await applyVerdict(entry, damage);
+   if (wasChecking && !busy(damage)) {
+diff --git a/packages/core/src/usenet/integration/stream-session.ts b/packages/core/src/usenet/integration/stream-session.ts
+index df5680865..5dc880e3b 100644
+--- a/packages/core/src/usenet/integration/stream-session.ts
++++ b/packages/core/src/usenet/integration/stream-session.ts
+@@ -23,6 +23,7 @@ import {
+   toDebridError,
+ } from './errors.js';
+ import { noteCheck } from './standing.js';
++import { reportImportDamage } from './missing-evidence.js';
+ import { condemnArrDownload } from './arr-bridge.js';
+ import { markReleaseDeadForCode } from '../../release-blocklist/feedback.js';
+ import { nzbContentKey } from '../../release-blocklist/keys.js';
+@@ -202,6 +203,15 @@ export function addToEngine(
+         entry?.name ?? decoded.filename,
+         code
+       ).catch(() => {});
++      if (code === 'missing_on_providers') {
++        reportImportDamage({
++          nzbHash: hash,
++          releaseKey: decoded.releaseKey,
++          release,
++          xml,
++          failed: true,
++        });
++      }
+       markReleaseDeadForCode(code, decoded.releaseKey, nzbContentKey(hash));
+       condemnArrDownload(hash, 'failed');
+       throw serviceError(reason, 404, 'NOT_FOUND');
 diff --git a/packages/core/src/utils/http/private-addresses.ts b/packages/core/src/utils/http/private-addresses.ts
-index 67260fc21..c37404de8 100644
+index 67260fc21..801928c54 100644
 --- a/packages/core/src/utils/http/private-addresses.ts
 +++ b/packages/core/src/utils/http/private-addresses.ts
-@@ -67,6 +67,7 @@ function collect(value: unknown, out: Set<string>, depth = 0): void {
+@@ -67,6 +67,8 @@ function collect(value: unknown, out: Set<string>, depth = 0): void {
   */
  const EXACT_URL_SETTINGS: ReadonlyArray<readonly [string, string]> = [
    ['releaseBlocklist', 'subscriptionUrl'],
 +  ['releaseBlocklist', 'healthReportUrl'],
++  ['releaseBlocklist', 'retentionRelayUrl'],
  ];
  
  function withoutExactUrlSettings(current: unknown): unknown {
