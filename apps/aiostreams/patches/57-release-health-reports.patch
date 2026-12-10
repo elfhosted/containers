@@ -2448,10 +2448,10 @@ index 65f1a7c9c..7fe30edbd 100644
  async function importedFiles(
 diff --git a/packages/core/src/usenet/integration/missing-evidence.test.ts b/packages/core/src/usenet/integration/missing-evidence.test.ts
 new file mode 100644
-index 000000000..7c54f7b1a
+index 000000000..387f70323
 --- /dev/null
 +++ b/packages/core/src/usenet/integration/missing-evidence.test.ts
-@@ -0,0 +1,1761 @@
+@@ -0,0 +1,1855 @@
 +import assert from 'node:assert/strict';
 +import { createHash } from 'node:crypto';
 +import { after, afterEach, before, beforeEach, describe, it, mock } from 'node:test';
@@ -3460,6 +3460,100 @@ index 000000000..7c54f7b1a
 +    assert.equal(verdicts().length, 1);
 +  });
 +
++  describe('after a check found every article missing', () => {
++    const all = { sampled: 9, total: 40, missing: 9, complete: false, fallback: false };
++    const gone = (holes: number, over: Record<string, unknown> = {}) =>
++      damage({
++        verdict: 'failed',
++        why: 'missing on every provider',
++        holes: [[0, 0, holes]],
++        checked: all,
++        ...over,
++      });
++    /** Checked and found gone, and reported so. */
++    beforeEach(async () => {
++      await standing(HASH, damage({ verdict: 'degraded', holes: [[0, 0, 3]] }));
++      await standing(HASH, damage({ verdict: 'degraded', holes: [[0, 0, 3]], checking: true }));
++      await standing(HASH, gone(20));
++      assert.equal(verdicts().length, 1);
++      reports.resetHealthReportsForTests();
++      relay.resetRetentionRelayForTests();
++      received = [];
++    });
++    /** The engine goes on showing the result of that check. */
++    const rebuilt = () => standing(HASH, damage({ verdict: 'clean', checked: all }));
++
++    it('and a rebuild worked, a hole and an article that would not decode are no verdict', async () => {
++      await rebuilt();
++      await standing(HASH, damage({
++        verdict: 'failed',
++        why: 'too many articles lost',
++        holes: [[0, 5, 1]],
++        lost: 1,
++        checked: all,
++      }));
++      await standing(HASH, damage({
++        verdict: 'failed',
++        why: 'too many articles lost',
++        holes: [[0, 5, 2]],
++        lost: 1,
++        checked: all,
++      }));
++      assert.deepEqual(verdicts(), []);
++      // The holes can still be repaired.
++      assert.equal(posted('/relay/check').length > 0, true);
++    });
++
++    it('and a rebuild worked, another check that finds every article missing is a verdict', async () => {
++      await rebuilt();
++      await standing(HASH, damage({ verdict: 'clean', checked: all, checking: true }));
++      // The same result as the check before the rebuild.
++      await standing(HASH, gone(21, { lost: 1 }));
++      assert.deepEqual(verdicts().map((v) => v.hosts), [HOST]);
++    });
++
++    it('and a rebuild worked, that check’s result shown with a new failure is no verdict', async () => {
++      await rebuilt();
++      await standing(HASH, gone(21, { lost: 1 }));
++      await standing(HASH, gone(22, { lost: 1 }));
++      assert.deepEqual(verdicts(), []);
++    });
++
++    it('and a rebuild restored some, the reason and result kept are no verdict when an article will not decode', async () => {
++      await standing(HASH, gone(10, { repair: REBUILD_FAILED }));
++      await standing(HASH, gone(11, { lost: 1, repair: REBUILD_FAILED }));
++      assert.deepEqual(verdicts(), []);
++    });
++
++    it('and a rebuild worked, another check that ends with the result of one before it and fails the release is a verdict', async () => {
++      evidence.resetMissingEvidenceForTests();
++      await standing(HASH, damage({ verdict: 'degraded', holes: [[0, 0, 3]], checking: true }));
++      await standing(HASH, checkedFailed());
++      await standing(HASH, damage({ verdict: 'clean', checked: checkedFailed().checked }));
++      await standing(HASH, damage({ verdict: 'clean', checked: checkedFailed().checked, checking: true }));
++      reports.resetHealthReportsForTests();
++      received = [];
++      await standing(HASH, { ...checkedFailed(), holes: [[0, 0, 13]], lost: 1 });
++      assert.deepEqual(verdicts().map((v) => v.hosts), [HOST]);
++    });
++
++    it('and an import then answers with fewer holes, an article that would not decode and the result kept: no verdict', async () => {
++      const { evidence: found } = await addNoted(HASH, async () =>
++        answers(release({ damage: gone(10, { lost: 1 }), files: [file(0, 'article_not_found')] }))
++      );
++      evidence.reportImportDamage({ evidence: found, releaseKey: WD1, xml: XML, failed: false });
++      await settle();
++      assert.deepEqual(verdicts(), []);
++    });
++
++    it('and a rebuild restored some, another check that finds every article missing is a verdict', async () => {
++      await standing(HASH, gone(10, { repair: REBUILD_FAILED }));
++      await standing(HASH, gone(10, { lost: 1, checking: true, repair: REBUILD_FAILED }));
++      await standing(HASH, gone(12, { lost: 1, repair: REBUILD_FAILED }));
++      assert.deepEqual(verdicts().map((v) => v.hosts), [HOST]);
++    });
++  });
++
 +  it('a rebuild that worked: the report is not sent', async () => {
 +    await failurePending();
 +    arrives(HASH, damage({ verdict: 'clean', holes: [[0, 0, 4]] }));
@@ -4215,10 +4309,10 @@ index 000000000..7c54f7b1a
 +});
 diff --git a/packages/core/src/usenet/integration/missing-evidence.ts b/packages/core/src/usenet/integration/missing-evidence.ts
 new file mode 100644
-index 000000000..200811ffc
+index 000000000..3451f3578
 --- /dev/null
 +++ b/packages/core/src/usenet/integration/missing-evidence.ts
-@@ -0,0 +1,701 @@
+@@ -0,0 +1,721 @@
 +import { onEngineMessage } from '../../engine/index.js';
 +import { createLogger } from '../../logging/logger.js';
 +import {
@@ -4325,8 +4419,17 @@ index 000000000..200811ffc
 +  host: string;
 +  /** The engine configuration it was heard under. */
 +  config: Configuration;
-+  /** Moves on when the release plays again. */
++  /**
++   * Moves on when the release plays again, or the engine takes back what it
++   * said. What a check found before then counts for nothing after.
++   */
 +  generation: number;
++  /**
++   * The check result the engine showed when the generation last moved on:
++   * it keeps showing it, and it proves nothing until a check is known to
++   * have ended since.
++   */
++  past?: string;
 +  /** How many words on the release there have been. */
 +  words: number;
 +  /** The latest word is "failed as missing". */
@@ -4436,12 +4539,14 @@ index 000000000..200811ffc
 +/**
 + * Whether the engine's verdict is that the release cannot play because of
 + * missing articles: a check found it so, or playback met nothing but missing
-+ * articles. A rebuild still running may change the verdict.
++ * articles. A rebuild still running may change the verdict. `byCheck`: the
++ * check result shown may be gone by.
 + */
-+export function failedAsMissing(damage: EngineDamage): boolean {
++export function failedAsMissing(damage: EngineDamage, byCheck = true): boolean {
 +  if (damage.verdict !== 'failed' || damage.repair?.running) return false;
 +  if (holeTotal(damage) === 0) return false;
 +  const checked =
++    byCheck &&
 +    damage.why === 'missing on every provider' &&
 +    (damage.checked?.missing ?? 0) > 0;
 +  return checked || damage.lost === 0;
@@ -4539,7 +4644,11 @@ index 000000000..200811ffc
 +  release.sure = release.checking;
 +  release.checked = result;
 +  release.said = failedNow;
-+  release.failed = !!damage && failedAsMissing(damage);
++  // The result shown when the generation moved on is of a check from before
++  // it, until a check known to have run ends.
++  if (known) release.past = undefined;
++  const current = result === undefined || result !== release.past;
++  release.failed = !!damage && failedAsMissing(damage, current);
 +  // "Failed" stays said whatever a later check finds. Heard not failed, a
 +  // failure since is this configuration's; a check that ends on a release
 +  // already failed leaves that failure unvouched for.
@@ -4555,10 +4664,15 @@ index 000000000..200811ffc
 +  release.plays = holes === 0 || damage?.verdict === 'clean';
 +  // A release that plays again, or of which the engine has taken back what
 +  // it said, has nothing left to prove: what was found before is dropped,
-+  // and reports of it still on their way are not sent.
++  // and reports of it still on their way are not sent. Nor does anything
++  // a check found before count from here on.
 +  if (release.plays || present || fewer || unfailed) {
 +    release.generation++;
 +    release.foundAt = undefined;
++    release.dead = undefined;
++    release.gone = false;
++    release.past = result;
++    release.failed = !!damage && failedAsMissing(damage, false);
 +    return { release, grew: false, completed: false };
 +  }
 +  return { release, grew, completed };
