@@ -73,5 +73,10 @@ Other behaviour the patches change, with no setting:
 - TMDB trending results and TVDB remote-id lookups are cached
   (`06-cache-trending-and-remoteid.patch`), and a `tv` type is treated as `series`
   (`08-normalize-tv-type.patch`).
+- A missing-poster placeholder that names another instance's host, which a meta
+  cache shared between instances can hold, is served as this instance's own: in
+  addon and dashboard responses, Jellyfin images, art fallback redirects and the
+  rating page
+  (`32-rehost-missing-poster.patch`).
 - `99-register-env-vars.patch` registers the variables above with upstream's
   environment-variable check.

@@ -1,0 +1,147 @@
+diff --git a/addon/index.ts b/addon/index.ts
+index d1d95c4..2f64db3 100644
+--- a/addon/index.ts
++++ b/addon/index.ts
+@@ -8,6 +8,9 @@ const crypto = require('crypto');
+ const stream = require('stream');
+ const v8 = require('v8');
+ const addon = express();
++// Another instance's missing-poster placeholder in a JSON response is re-hosted
++// here; see lib/missingPoster.
++addon.use(require('./lib/missingPoster').rehostMissingPostersInJson);
+ // Honor X-Forwarded-* headers from reverse proxies (e.g., Traefik) so req.protocol reflects HTTPS
+ //addon.set('trust proxy', true);
+ 
+@@ -379,6 +382,8 @@ const { serveStoreResult, servePassThrough, openArtStream } = require('./lib/pos
+ function POSTER_PROXY_PREFIX_URL() { return posterCacheConfig.getPosterProxyPrefix(); }
+ 
+ 
++const { rehostMissingPoster, rehostMissingPosters } = require('./lib/missingPoster');
++
+ function applyImageCachePrefix(data) {
+   const prefix = POSTER_PROXY_PREFIX_URL();
+   if (!prefix || !data) return;
+@@ -667,6 +672,7 @@ const respond = function (req, res, data, opts?) {
+   res.setHeader("Access-Control-Allow-Headers", "*");
+   res.setHeader("Content-Type", "application/json");
+ 
++  rehostMissingPosters(data);
+   applyImageCachePrefix(data);
+ 
+   stripReleaseAvailabilityForResponse(data);
+@@ -6812,7 +6818,7 @@ function warnRefusedOrigin(context, message) {
+ const handlePosterProxy = async function (req, res) {
+   const { type, id } = req.params;
+   const { fallback, lang, key, url: customUrl, sig } = req.query;
+-  const followable = followableFallback(fallback, req.query.fsig);
++  const followable = rehostMissingPoster(followableFallback(fallback, req.query.fsig));
+   const sendFallback = () => (followable ? res.redirect(302, followable) : res.status(404).end());
+   if (!key && !customUrl) {
+     return sendFallback();
+@@ -6881,7 +6887,7 @@ function streamArtWithFallback(assetName) {
+   return async function (req, res) {
+     const { id } = req.params;
+     const { url: customUrl, sig } = req.query;
+-    const followable = followableFallback(req.query.fallback, req.query.fsig);
++    const followable = rehostMissingPoster(followableFallback(req.query.fallback, req.query.fsig));
+     if (!customUrl) {
+       return followable ? res.redirect(302, followable) : res.status(404).end();
+     }
+@@ -7124,7 +7130,7 @@ addon.get("/stremio/:userUUID/rating", async function (req, res) {
+         if (metadataStr) {
+           const metadata = JSON.parse(metadataStr);
+           metaTitle = metadata.title || metadata.name || '';
+-          metaPoster = metadata.poster || '';
++          metaPoster = rehostMissingPoster(metadata.poster) || '';
+           metaDescription = metadata.description || '';
+         }
+       } catch (error) {
+diff --git a/addon/lib/jellyfin/index.ts b/addon/lib/jellyfin/index.ts
+index 7a1bcb7..141231a 100644
+--- a/addon/lib/jellyfin/index.ts
++++ b/addon/lib/jellyfin/index.ts
+@@ -4,6 +4,7 @@ import express from 'express';
+ import { LRUCache } from 'lru-cache';
+ import consola from 'consola';
+ import { envInt } from '../../utils/envNumber';
++import { rehostMissingPoster } from '../missingPoster';
+ import { tmdbBackdropSize, tmdbLandscapeSize, tmdbLogoSize, tmdbPosterSize } from '../../utils/tmdbImageSize';
+ import { mapWithConcurrency } from '../../utils/concurrency';
+ import { hasAgeRatingCap } from '../../utils/ageRating';
+@@ -3021,6 +3022,7 @@ export function createJellyfinRouter(options: { loginRateLimit?: any } = {}): an
+     if (named && (!url || imageTag(url) !== named)) {
+       url = (await recallArt(named)) ?? url;
+     }
++    url = rehostMissingPoster(url);
+ 
+     if (!url) {
+       res.status(404).end();
+diff --git a/addon/lib/missingPoster.ts b/addon/lib/missingPoster.ts
+new file mode 100644
+index 0000000..9b6a37a
+--- /dev/null
++++ b/addon/lib/missingPoster.ts
+@@ -0,0 +1,63 @@
++// SPDX-License-Identifier: AGPL-3.0-or-later WITH AdditionRef-AIOMetadata-FSL-linking
++// Copyright (C) 2021-2026 cedya77 and AIOMetadata contributors, see NOTICE
++//
++// The missing-poster placeholder is built from HOST_NAME when a meta is made, and
++// the meta, catalog and search caches are shared by every instance on the same
++// Redis without the host in their keys. A cached meta can therefore carry another
++// instance's placeholder URL, which sends this instance's users to that host for
++// the image. These helpers point any placeholder back at this instance before it
++// is served, as getCache does for missing_thumbnail.png.
++//
++// Only strings that are exactly a placeholder URL are rewritten. A signed
++// poster-proxy URL that embeds one as its fallback is left alone, since rewriting
++// it would break the signature; the art routes rehost the fallback when they
++// redirect to it instead.
++
++const PLACEHOLDER = /^https?:\/\/[^?#\s]+\/missing_poster\.png$/i;
++const MAX_DEPTH = 64;
++
++function ownPlaceholder(): string | null {
++  const raw = (process.env.HOST_NAME || '').trim().replace(/\/+$/, '');
++  if (!raw) return null;
++  return `${raw.startsWith('http') ? raw : `https://${raw}`}/missing_poster.png`;
++}
++
++/** This instance's placeholder in place of another host's; any other value unchanged. */
++export function rehostMissingPoster<T>(url: T): T {
++  if (typeof url !== 'string' || !PLACEHOLDER.test(url)) return url;
++  const own = ownPlaceholder();
++  return (own ?? url) as T;
++}
++
++/** Rewrites every placeholder string in a JSON-shaped value, in place. */
++export function rehostMissingPosters(data: any): void {
++  if (!data || typeof data !== 'object' || !ownPlaceholder()) return;
++  const walk = (node: any, depth: number): void => {
++    if (depth > MAX_DEPTH) return;
++    if (Array.isArray(node)) {
++      for (let i = 0; i < node.length; i++) {
++        const value = node[i];
++        if (typeof value === 'string') node[i] = rehostMissingPoster(value);
++        else if (value && typeof value === 'object') walk(value, depth + 1);
++      }
++      return;
++    }
++    if (Object.getPrototypeOf(node) !== Object.prototype && Object.getPrototypeOf(node) !== null) return;
++    for (const key of Object.keys(node)) {
++      const value = node[key];
++      if (typeof value === 'string') node[key] = rehostMissingPoster(value);
++      else if (value && typeof value === 'object') walk(value, depth + 1);
++    }
++  };
++  walk(data, 0);
++}
++
++/** Express middleware: rehosts placeholders in every JSON response (res.send of an object goes through res.json). */
++export function rehostMissingPostersInJson(_req: any, res: any, next: () => void): void {
++  const json = res.json;
++  res.json = function (body: any) {
++    rehostMissingPosters(body);
++    return json.call(this, body);
++  };
++  next();
++}

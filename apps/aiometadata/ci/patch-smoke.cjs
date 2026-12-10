@@ -249,6 +249,20 @@ expectAll('30', 'lib/movielensSync.js', ['movielens-sync:run-claim', 'claimSyncP
 // 31: proxy trust and the client address header are read from the environment.
 expectAll('31', 'index.js', ['process.env.TRUST_PROXY', 'process.env.CLIENT_IP_HEADER', "'trust proxy fn'"]);
 
+// 32: another instance's missing-poster placeholder is re-hosted before serving:
+// in every JSON response, ahead of the image-cache prefix, in the Jellyfin image
+// route, at the art routes' fallback redirects and on the rating page.
+expect('32', 'lib/missingPoster.js', 'missing_poster');
+expect('32', 'index.js', /addon\.use\(require\(['"]\.\/lib\/missingPoster['"]\)\.rehostMissingPostersInJson\)/, 'JSON middleware installed');
+expect('32', 'index.js', /rehostMissingPosters\)?\(data\);\s*applyImageCachePrefix\(data\)/, 'rewrite runs before applyImageCachePrefix');
+{
+  const src = read('index.js');
+  const n = src === null ? 0 : (src.match(/rehostMissingPoster\)?\(\(0, \w+\.followableFallback\)|rehostMissingPoster\(followableFallback\(/g) || []).length;
+  if (src !== null && n !== 2) failures.push(`[32] expected both art fallback redirects to be re-hosted, found ${n}`);
+}
+expect('32', 'lib/jellyfin/index.js', /rehostMissingPoster\)?\(url\)/);
+expect('32', 'index.js', /metaPoster = (?:\(0, \w+\.)?rehostMissingPoster\)?\(metadata\.poster\)/, 'rating page poster');
+
 if (failures.length) {
   console.error(`patch smoke FAILED (${failures.length} problem(s)):`);
   for (const f of failures) console.error(`  - ${f}`);
