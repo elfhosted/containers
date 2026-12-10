@@ -1,0 +1,466 @@
+diff --git a/packages/core/src/community/client.ts b/packages/core/src/community/client.ts
+index db75eb053..d98de4692 100644
+--- a/packages/core/src/community/client.ts
++++ b/packages/core/src/community/client.ts
+@@ -4,6 +4,13 @@ export function communityUrl(): string | null {
+   return appConfig.community.url;
+ }
+ 
++/** The site shared items are submitted to: the community site unless another is set. */
++export function communitySubmitUrl(): string | null {
++  const base = communityUrl();
++  if (!base) return null;
++  return appConfig.community.submitUrl ?? base;
++}
++
+ /** This build's release tag, which the site maps to a position on main; dev builds have none. */
+ export function communityTag(): string | null {
+   if (appConfig.bootstrap.channel === 'dev') return null;
+diff --git a/packages/core/src/community/submit-url.test.ts b/packages/core/src/community/submit-url.test.ts
+new file mode 100644
+index 000000000..627d242dc
+--- /dev/null
++++ b/packages/core/src/community/submit-url.test.ts
+@@ -0,0 +1,61 @@
++import assert from 'node:assert/strict';
++import { before, beforeEach, describe, it, mock } from 'node:test';
++
++const { config, settingsStore } = await import('../config/index.js');
++const { SettingsRepository } = await import('../db/repositories/settings.js');
++const { communitySubmitUrl, communityUrl, isCommunityUrl } =
++  await import('./client.js');
++
++const NAMES = ['COMMUNITY_URL', 'COMMUNITY_SUBMIT_URL'] as const;
++
++async function setEnv(values: Partial<Record<(typeof NAMES)[number], string>>) {
++  for (const name of NAMES) delete process.env[name];
++  Object.assign(process.env, values);
++  await settingsStore.reload();
++}
++
++before(async () => {
++  mock.method(SettingsRepository, 'getAll', async () => []);
++  mock.method(SettingsRepository, 'getVersion', async () => 0);
++  await settingsStore.initialise();
++});
++
++beforeEach(() => setEnv({}));
++
++describe('where shared items are submitted', () => {
++  it('is the community site when nothing else is set', async () => {
++    assert.equal(config.community.submitUrl, null);
++    assert.equal(communitySubmitUrl(), communityUrl());
++    await setEnv({ COMMUNITY_URL: 'https://mirror.example' });
++    assert.equal(communitySubmitUrl(), 'https://mirror.example');
++    await setEnv({
++      COMMUNITY_URL: 'https://mirror.example',
++      COMMUNITY_SUBMIT_URL: '  ',
++    });
++    assert.equal(communitySubmitUrl(), 'https://mirror.example');
++  });
++
++  it('can be another site, which changes nothing else', async () => {
++    await setEnv({
++      COMMUNITY_URL: 'https://mirror.example',
++      COMMUNITY_SUBMIT_URL: 'https://site.example',
++    });
++    assert.equal(communitySubmitUrl(), 'https://site.example');
++    assert.equal(communityUrl(), 'https://mirror.example');
++    assert.equal(isCommunityUrl('https://mirror.example/s/abc'), true);
++    assert.equal(isCommunityUrl('https://site.example/s/abc'), false);
++  });
++
++  it('is nowhere while the community site is off', async () => {
++    await setEnv({
++      COMMUNITY_URL: '',
++      COMMUNITY_SUBMIT_URL: 'https://site.example',
++    });
++    assert.equal(communityUrl(), null);
++    assert.equal(communitySubmitUrl(), null);
++  });
++
++  it('refuses a value that is not a URL', async () => {
++    await assert.rejects(setEnv({ COMMUNITY_SUBMIT_URL: 'not a url' }));
++  });
++});
+diff --git a/packages/core/src/config/schema/community.ts b/packages/core/src/config/schema/community.ts
+index dd65d0b92..94a16b05b 100644
+--- a/packages/core/src/config/schema/community.ts
++++ b/packages/core/src/config/schema/community.ts
+@@ -13,6 +13,16 @@ export const communitySchema = {
+     requiresRestart: false,
+     secret: false,
+   },
++  submitUrl: {
++    schema: optionalUrlString,
++    default: null as string | null,
++    label: 'Community site for sharing',
++    description:
++      'Where shared items are submitted, for instances whose community site is a mirror. Leave empty to share on the community site itself.',
++    env: 'COMMUNITY_SUBMIT_URL',
++    requiresRestart: false,
++    secret: false,
++  },
+   trust: {
+     schema: z.boolean(),
+     default: true,
+diff --git a/packages/core/src/db/schemas.ts b/packages/core/src/db/schemas.ts
+index fbf83e0d9..fc05f7b4f 100644
+--- a/packages/core/src/db/schemas.ts
++++ b/packages/core/src/db/schemas.ts
+@@ -1977,6 +1977,8 @@ const StatusResponseSchema = z.object({
+     protected: z.boolean(),
+     community: z.object({
+       url: z.string().nullable(),
++      /** The site shared items are submitted to; the community site when absent. */
++      submitUrl: z.string().nullable().optional(),
+     }),
+     /** Where release notes are loaded from; null for a source turned off. */
+     releaseNotes: z.object({
+diff --git a/packages/frontend/src/components/menu/filters/_components/community-lists.tsx b/packages/frontend/src/components/menu/filters/_components/community-lists.tsx
+index 2061edc40..2def39a4e 100644
+--- a/packages/frontend/src/components/menu/filters/_components/community-lists.tsx
++++ b/packages/frontend/src/components/menu/filters/_components/community-lists.tsx
+@@ -10,6 +10,7 @@ import {
+   communityOf,
+   countInstall,
+   itemPage,
++  submitPage,
+   syncUrl,
+ } from '@/lib/community';
+ 
+@@ -123,7 +124,7 @@ export function CommunityListsModal({
+         <p className="text-xs text-[--muted]">
+           Made your own?{' '}
+           <a
+-            href={`${community.base}/submit`}
++            href={submitPage(community)}
+             target="_blank"
+             rel="noopener noreferrer"
+             className="text-[--brand] hover:underline"
+diff --git a/packages/frontend/src/components/shared/templates/index.tsx b/packages/frontend/src/components/shared/templates/index.tsx
+index c2d7db7c0..cbfa4aed2 100644
+--- a/packages/frontend/src/components/shared/templates/index.tsx
++++ b/packages/frontend/src/components/shared/templates/index.tsx
+@@ -11,7 +11,7 @@ import { useStatus } from '@/context/status';
+ import { useMenu } from '@/context/menu';
+ import type { Template } from '@aiostreams/core';
+ import { APIError } from '@/lib/api';
+-import { communityOf, shareToCommunity } from '@/lib/community';
++import { communityOf, shareToCommunity, submitPage } from '@/lib/community';
+ import {
+   POPUP_BLOCKED,
+   SHARE_TEMPLATE_CONFIRMATION,
+@@ -317,7 +317,7 @@ export function ConfigTemplatesModal({
+               }}
+               totalTemplateCount={loader.templates.length}
+               communityItems={loader.communityItems}
+-              submitUrl={community ? `${community.base}/submit` : undefined}
++              submitUrl={community ? submitPage(community) : undefined}
+               onShare={
+                 community
+                   ? (t) => {
+diff --git a/packages/frontend/src/lib/__tests__/community-submit.test.ts b/packages/frontend/src/lib/__tests__/community-submit.test.ts
+new file mode 100644
+index 000000000..44a7bba1a
+--- /dev/null
++++ b/packages/frontend/src/lib/__tests__/community-submit.test.ts
+@@ -0,0 +1,130 @@
++import { afterEach, describe, expect, it, vi } from 'vitest';
++import { communityOf, shareToCommunity, submitPage } from '../community';
++
++const status = (community: unknown) =>
++  ({ settings: { community }, channel: 'stable', tag: 'v1.2.3' }) as never;
++
++/** A window whose popup records what it's sent, and that can be sent messages. */
++function page() {
++  const listeners = new Set<(event: MessageEvent) => void>();
++  const popup = { postMessage: vi.fn() };
++  const open = vi.fn((..._args: unknown[]) => popup as unknown);
++  vi.stubGlobal('window', {
++    open,
++    addEventListener: (_type: string, listener: (e: MessageEvent) => void) =>
++      listeners.add(listener),
++    removeEventListener: (_type: string, listener: (e: MessageEvent) => void) =>
++      listeners.delete(listener),
++  });
++  const say = (origin: string, data: unknown, source: unknown = popup) =>
++    [...listeners].forEach((listener) =>
++      listener({ origin, data, source } as MessageEvent)
++    );
++  return { open, popup, say, listeners };
++}
++
++const SHARE = { kind: 'formatter' as const, payload: { name: 'n' } };
++const READY = { type: 'community:ready' };
++
++afterEach(() => {
++  vi.unstubAllGlobals();
++});
++
++describe('where shared items are submitted', () => {
++  it('is the community site when the instance set nothing else', () => {
++    for (const settings of [
++      { url: 'https://mirror.example' },
++      { url: 'https://mirror.example', submitUrl: null },
++      { url: 'https://mirror.example', submitUrl: '' },
++    ]) {
++      const community = communityOf(status(settings))!;
++      expect(community.submit).toBe('https://mirror.example');
++      expect(submitPage(community)).toBe('https://mirror.example/submit');
++    }
++  });
++
++  it('is the other site when the instance set one', () => {
++    const community = communityOf(
++      status({
++        url: 'https://mirror.example',
++        submitUrl: 'https://site.example',
++      })
++    )!;
++    expect(community.base).toBe('https://mirror.example');
++    expect(submitPage(community)).toBe('https://site.example/submit');
++  });
++
++  it('is nowhere while the community site is off', () => {
++    expect(
++      communityOf(status({ url: null, submitUrl: 'https://site.example' }))
++    ).toBeNull();
++  });
++});
++
++describe('sharing an item', () => {
++  it('opens the community site and answers it alone, by default', () => {
++    const { open, popup, say, listeners } = page();
++    const community = communityOf(status({ url: 'https://mirror.example' }))!;
++    expect(shareToCommunity(community, SHARE)).toBe(true);
++    expect(open.mock.calls[0][0]).toBe('https://mirror.example/submit');
++
++    say('https://site.example', READY);
++    expect(popup.postMessage).not.toHaveBeenCalled();
++
++    say('https://mirror.example', READY);
++    expect(popup.postMessage).toHaveBeenCalledTimes(1);
++    expect(popup.postMessage).toHaveBeenCalledWith(
++      { type: 'aiostreams:share', ...SHARE, build: 'v1.2.3' },
++      'https://mirror.example'
++    );
++    expect(listeners.size).toBe(0);
++  });
++
++  it('opens the submit site and answers it alone, when one is set', () => {
++    const { open, popup, say, listeners } = page();
++    const community = communityOf(
++      status({
++        url: 'https://mirror.example',
++        submitUrl: 'https://site.example',
++      })
++    )!;
++    expect(shareToCommunity(community, SHARE)).toBe(true);
++    expect(open.mock.calls[0][0]).toBe('https://site.example/submit');
++
++    // The community site itself is not the page that was opened.
++    say('https://mirror.example', READY);
++    expect(popup.postMessage).not.toHaveBeenCalled();
++    expect(listeners.size).toBe(1);
++
++    say('https://site.example', READY);
++    expect(popup.postMessage).toHaveBeenCalledTimes(1);
++    expect(popup.postMessage).toHaveBeenCalledWith(
++      { type: 'aiostreams:share', ...SHARE, build: 'v1.2.3' },
++      'https://site.example'
++    );
++    expect(listeners.size).toBe(0);
++  });
++
++  it('answers only the page it opened, and only when that page is ready', () => {
++    const { popup, say } = page();
++    const community = communityOf(
++      status({
++        url: 'https://mirror.example',
++        submitUrl: 'https://site.example',
++      })
++    )!;
++    shareToCommunity(community, SHARE);
++    say('https://site.example', READY, {});
++    say('https://site.example', { type: 'something else' });
++    say('https://site.example', null);
++    expect(popup.postMessage).not.toHaveBeenCalled();
++  });
++
++  it('says so when the page could not be opened', () => {
++    const { open, listeners } = page();
++    open.mockReturnValueOnce(null);
++    const community = communityOf(status({ url: 'https://mirror.example' }))!;
++    expect(shareToCommunity(community, SHARE)).toBe(false);
++    expect(listeners.size).toBe(0);
++  });
++});
+diff --git a/packages/frontend/src/lib/community.ts b/packages/frontend/src/lib/community.ts
+index 36b2e55e1..96f1c458a 100644
+--- a/packages/frontend/src/lib/community.ts
++++ b/packages/frontend/src/lib/community.ts
+@@ -31,7 +31,12 @@ export interface CheckResult {
+ export function communityOf(status: StatusResponse | null) {
+   const base = status?.settings.community?.url;
+   if (!base) return null;
+-  return { base, tag: status.channel === 'dev' ? null : status.tag || null };
++  return {
++    base,
++    /** The site shared items are submitted to. */
++    submit: status.settings.community?.submitUrl || base,
++    tag: status.channel === 'dev' ? null : status.tag || null,
++  };
+ }
+ 
+ export type Community = NonNullable<ReturnType<typeof communityOf>>;
+@@ -47,6 +52,10 @@ export const itemPage = (
+   item: { id: string; slug?: string }
+ ) => `${community.base}/i/${item.id}${item.slug ? `/${item.slug}` : ''}`;
+ 
++/** The page shared items are submitted on. */
++export const submitPage = (community: Community) =>
++  `${community.submit}/submit`;
++
+ export const syncUrl = (community: Community, id: string) =>
+   `${community.base}/s/${id}`;
+ 
+@@ -152,9 +161,9 @@ export function shareToCommunity(
+     summary?: string;
+   }
+ ): boolean {
+-  const origin = new URL(community.base).origin;
++  const origin = new URL(community.submit).origin;
+   const popup = window.open(
+-    `${community.base}/submit`,
++    submitPage(community),
+     'aiostreams-share',
+     'popup,width=900,height=900'
+   );
+diff --git a/packages/server/src/routes/api/status.ts b/packages/server/src/routes/api/status.ts
+index c27bda430..7902fe44b 100644
+--- a/packages/server/src/routes/api/status.ts
++++ b/packages/server/src/routes/api/status.ts
+@@ -11,7 +11,7 @@ import {
+   UserRepository,
+ } from '@aiostreams/core';
+ import { StatusResponse } from '@aiostreams/core';
+-import { encryptString } from '@aiostreams/core';
++import { communitySubmitUrl, encryptString } from '@aiostreams/core';
+ import {
+   RegexAccess,
+   FeatureControl,
+@@ -82,6 +82,7 @@ const statusInfo = async (): Promise<StatusResponse> => {
+       },
+       community: {
+         url: appConfig.community.url,
++        submitUrl: communitySubmitUrl(),
+       },
+       releaseNotes: {
+         changelogUrl: appConfig.branding.changelogUrl,
+diff --git a/packages/server/src/routes/jellyfin/system.ts b/packages/server/src/routes/jellyfin/system.ts
+index af61309fa..9cb1c291d 100644
+--- a/packages/server/src/routes/jellyfin/system.ts
++++ b/packages/server/src/routes/jellyfin/system.ts
+@@ -1,6 +1,7 @@
+ import { Router, type Request } from 'express';
+ import {
+   appReportsForward,
++  communitySubmitUrl,
+   config as appConfig,
+   isConfigUuid,
+   isEncrypted,
+@@ -77,6 +78,7 @@ export async function publicInfo(req: Request) {
+       // Not Branding's CustomCss, which stock clients apply too.
+       css: appConfig.branding.appCustomCss || null,
+       community: appConfig.community.url,
++      communitySubmit: communitySubmitUrl(),
+       reports:
+         appConfig.appReports.accept === 'off'
+           ? null
+diff --git a/packages/web/src/features/community/browser.tsx b/packages/web/src/features/community/browser.tsx
+index 65fe4fe83..1ef809b9e 100644
+--- a/packages/web/src/features/community/browser.tsx
++++ b/packages/web/src/features/community/browser.tsx
+@@ -33,7 +33,7 @@ export function CommunityBrowser({
+   added: (id: string) => boolean;
+   onAdd: (card: CommunityCard) => void | Promise<void>;
+ }) {
+-  const { base, tag } = useCommunity();
++  const { base, submit, tag } = useCommunity();
+   const [typed, setTyped] = React.useState('');
+   const [search, setSearch] = React.useState('');
+   const list = useQuery({
+@@ -140,7 +140,7 @@ export function CommunityBrowser({
+         )}
+         {!currentHost().tv && (
+           <Anchor
+-            href={`${base}/submit`}
++            href={`${submit ?? base}/submit`}
+             target="_blank"
+             rel="noreferrer"
+             className="block text-sm text-[--muted] hover:text-white hover:underline"
+diff --git a/packages/web/src/lib/community/index.ts b/packages/web/src/lib/community/index.ts
+index e87392476..4164bde9f 100644
+--- a/packages/web/src/lib/community/index.ts
++++ b/packages/web/src/lib/community/index.ts
+@@ -41,9 +41,17 @@ export function appTag(serverTag: string | null): string | null {
+ }
+ 
+ /** The server's community site, if it has one, and this app's release on it. */
+-export function useCommunity(): { base: string | null; tag: string | null } {
++export function useCommunity(): {
++  base: string | null;
++  submit: string | null;
++  tag: string | null;
++} {
+   const server = useServerInfo();
+-  return { base: server.community, tag: appTag(server.tag) };
++  return {
++    base: server.community,
++    submit: server.communitySubmit,
++    tag: appTag(server.tag),
++  };
+ }
+ 
+ /** The item a link on the community site points at: its sync URL or its page. */
+diff --git a/packages/web/src/lib/jellyfin/server-info.ts b/packages/web/src/lib/jellyfin/server-info.ts
+index e371201ac..82c9ef811 100644
+--- a/packages/web/src/lib/jellyfin/server-info.ts
++++ b/packages/web/src/lib/jellyfin/server-info.ts
+@@ -38,6 +38,8 @@ export interface ServerInfo extends Branding {
+   /** CSS for everyone on the server, under each person's own. */
+   css: string | null;
+   community: string | null;
++  /** The site shared items are submitted to. */
++  communitySubmit: string | null;
+   /** Who its party relay admits besides its users, and the relay it suggests for the rest. */
+   parties: { relay: PartyRelayMode; defaultRelay: string | null } | null;
+   /** Whether the server keeps reports from the apps, and can pass them on to the developer. */
+@@ -56,6 +58,7 @@ export const NO_SERVER_INFO: ServerInfo = {
+   tag: null,
+   css: null,
+   community: null,
++  communitySubmit: null,
+   parties: null,
+   reports: null,
+ };
+@@ -70,6 +73,7 @@ interface PublicSystemInfo {
+     features?: ServerInfo['features'];
+     css?: string | null;
+     community?: string | null;
++    communitySubmit?: string | null;
+     parties?: ServerInfo['parties'];
+     reports?: ServerInfo['reports'];
+     version?: { tag?: string; channel?: string; commit?: string };
+@@ -123,6 +127,10 @@ export function useServerInfoQuery(client: JellyfinClient) {
+             : data.aiostreams?.version?.tag || null,
+         css: data.aiostreams?.css || null,
+         community: data.aiostreams?.community || null,
++        communitySubmit:
++          data.aiostreams?.communitySubmit ||
++          data.aiostreams?.community ||
++          null,
+         parties: data.aiostreams?.parties ?? null,
+         reports: data.aiostreams?.reports ?? null,
+       };
