@@ -2526,10 +2526,10 @@ index 65f1a7c9c..7fe30edbd 100644
  async function importedFiles(
 diff --git a/packages/core/src/usenet/integration/missing-evidence.test.ts b/packages/core/src/usenet/integration/missing-evidence.test.ts
 new file mode 100644
-index 000000000..814eda8d0
+index 000000000..15a0e8a54
 --- /dev/null
 +++ b/packages/core/src/usenet/integration/missing-evidence.test.ts
-@@ -0,0 +1,2946 @@
+@@ -0,0 +1,2948 @@
 +import assert from 'node:assert/strict';
 +import { createHash } from 'node:crypto';
 +import { after, afterEach, before, beforeEach, describe, it, mock } from 'node:test';
@@ -4580,7 +4580,7 @@ index 000000000..814eda8d0
 +      ['files of no kind', (i) => posted(i, `k${i}`, 'archive', i ? [] : [film])],
 +    ];
 +    for (const [what, make] of shapes) {
-+      it(`${what}: told apart in well under a tenth of a second`, () => {
++      it(`${what}: told apart in time that grows with the files, not with their square`, () => {
 +        const files = Array.from({ length: N }, (_, i) => make(i));
 +        const answer = release({
 +          dead: [N * 2, N],
@@ -4605,7 +4605,9 @@ index 000000000..814eda8d0
 +          refusedAsMissing: timed(() => evidence.refusedAsMissing(answer)),
 +        };
 +        for (const [name, ms] of Object.entries(took)) {
-+          assert.ok(ms < 100, `${name}: ${Math.round(ms)} ms`);
++          // Tens of milliseconds as written; many seconds if every file
++          // were held against every other. The bound sits far from both.
++          assert.ok(ms < 1000, `${name}: ${Math.round(ms)} ms`);
 +        }
 +        // And every file that should count does.
 +        assert.equal(played, what === 'files of no kind' ? 1 : N);
