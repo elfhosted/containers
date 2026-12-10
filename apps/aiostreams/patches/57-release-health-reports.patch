@@ -2448,10 +2448,10 @@ index 65f1a7c9c..7fe30edbd 100644
  async function importedFiles(
 diff --git a/packages/core/src/usenet/integration/missing-evidence.test.ts b/packages/core/src/usenet/integration/missing-evidence.test.ts
 new file mode 100644
-index 000000000..b9ce26e5d
+index 000000000..7c54f7b1a
 --- /dev/null
 +++ b/packages/core/src/usenet/integration/missing-evidence.test.ts
-@@ -0,0 +1,1573 @@
+@@ -0,0 +1,1761 @@
 +import assert from 'node:assert/strict';
 +import { createHash } from 'node:crypto';
 +import { after, afterEach, before, beforeEach, describe, it, mock } from 'node:test';
@@ -3109,13 +3109,18 @@ index 000000000..b9ce26e5d
 + * `serve/usenet/files.rs`). `error`: the file's first article failed for
 + * good, missing or undecodable alike.
 + */
-+const file = (index: number, error: string | null = null) => ({
++const file = (
++  index: number,
++  error: string | null = null,
++  name = `a${index}.mkv`,
++  category = 'video'
++) => ({
 +  index,
-+  name: `a${index}.mkv`,
++  name,
 +  size: 30,
 +  exact: false,
-+  category: 'video',
-+  format: 'mkv',
++  category,
++  format: name.split('.').pop(),
 +  streamable: !error,
 +  error,
 +  selector: error ? null : String(index),
@@ -3139,7 +3144,11 @@ index 000000000..b9ce26e5d
 + * The engine's holes hold only those a provider said were not there: here
 + * all 15.
 + */
-+const DEAD = { dead: [16, 15], damage: damage({ holes: [[0, 0, 15]] }) };
++const DEAD = {
++  dead: [16, 15],
++  damage: damage({ holes: [[0, 0, 15]] }),
++  files: [file(0, 'article_not_found')],
++};
 +
 +describe('an import the engine answered', () => {
 +  /** As the import sites do: hand over the NZB, then report the answer. */
@@ -3216,9 +3225,11 @@ index 000000000..b9ce26e5d
 +  it('holds what the engine calls gone against its holes', () => {
 +    const r = (over: Record<string, unknown>) => evidence.refusedAsMissing(release(over));
 +    assert.equal(r(DEAD), true);
-+    assert.equal(r({ dead: [16, 15], damage: damage({ holes: [[0, 0, 14]] }) }), false);
-+    assert.equal(r({ dead: [16, 15] }), false);
-+    assert.equal(r({ dead: [16, 15], damage: null }), false);
++    assert.equal(r({ ...DEAD, damage: damage({ holes: [[0, 0, 14]] }) }), false);
++    assert.equal(r({ ...DEAD, damage: damage() }), false);
++    assert.equal(r({ ...DEAD, damage: null }), false);
++    // No file known to carry content.
++    assert.equal(r({ ...DEAD, files: [] }), false);
 +    assert.equal(r({ damage: damage({ holes: [[0, 0, 2]] }), files: [file(0, 'article_not_found')] }), true);
 +    assert.equal(r({ damage: damage({ holes: [[0, 1, 2]] }), files: [file(0, 'article_not_found')] }), false);
 +    assert.equal(r({ damage: damage({ holes: [[0, 0, 2]] }), files: [file(0, 'article_not_found'), file(1, 'article_not_found')] }), false);
@@ -3395,6 +3406,162 @@ index 000000000..b9ce26e5d
 +    // The holes it found are not found again by the next word on it.
 +    await standing(HASH, playFailed(2));
 +    assert.deepEqual(verdicts().map((v) => v.hosts), [HOST]);
++  });
++});
++
++describe('what the engine takes back', () => {
++  const full = (missing: number) => ({ sampled: 40, total: 40, missing, complete: true, fallback: false });
++  /** The release fails with B alone; its report waits on the NZB. */
++  async function failurePending() {
++    await standing(HASH, damage({ verdict: 'degraded', holes: [[0, 0, 3]] }));
++    keptHeld = [];
++    arrives(HASH, playFailed(4));
++    await until(() => keptHeld!.length === 1);
++  }
++
++  beforeEach(async () => {
++    await setEnv({ ...ON, ...RELAY });
++  });
++
++  it('nothing taken back: the report is sent', async () => {
++    await failurePending();
++    await releaseKept();
++    assert.equal(verdicts().length, 1);
++    assert.equal(posted('/relay/check').length, 1);
++  });
++
++  it('a full check that then finds every article there: the report is not sent, though the engine still says failed', async () => {
++    await failurePending();
++    // The post is back. The engine keeps its holes and its verdict.
++    arrives(HASH, playFailed(4, { checking: true }));
++    arrives(HASH, playFailed(4, { checked: full(0) }));
++    await releaseKept();
++    assert.deepEqual(received, []);
++    // Nor is what it goes on saying a verdict afterwards.
++    await standing(HASH, playFailed(4, { checked: full(0), unplayable: ['0'] }));
++    await standing(HASH, playFailed(5, { checked: full(0) }));
++    assert.deepEqual(verdicts(), []);
++  });
++
++  it('a sample that finds nothing missing takes nothing back', async () => {
++    await failurePending();
++    arrives(HASH, playFailed(4, { checking: true }));
++    arrives(HASH, playFailed(4, { checked: { ...full(0), sampled: 10, complete: false } }));
++    await releaseKept();
++    assert.deepEqual(posted('/relay/check').length, 1);
++  });
++
++  it('a result with nothing missing, shown from before a check was asked for, takes nothing back', async () => {
++    await standing(HASH, damage({ verdict: 'degraded', holes: [[0, 0, 3]], checked: full(0) }));
++    keptHeld = [];
++    arrives(HASH, playFailed(4, { checked: full(0) }));
++    await until(() => keptHeld!.length === 1);
++    await releaseKept();
++    assert.equal(verdicts().length, 1);
++  });
++
++  it('a rebuild that worked: the report is not sent', async () => {
++    await failurePending();
++    arrives(HASH, damage({ verdict: 'clean', holes: [[0, 0, 4]] }));
++    await releaseKept();
++    assert.deepEqual(received, []);
++  });
++
++  it('fewer holes than before, still failed: the report is not sent', async () => {
++    await failurePending();
++    arrives(HASH, playFailed(2));
++    await releaseKept();
++    assert.deepEqual(received, []);
++  });
++
++  it('no longer said to have failed: the report is not sent, nor is the old evidence used later', async () => {
++    await failurePending();
++    arrives(HASH, damage({ verdict: 'degraded', holes: [[0, 0, 4]] }));
++    await releaseKept();
++    assert.deepEqual(received, []);
++    await standing(HASH, playFailed(4));
++    assert.deepEqual(received, []);
++  });
++
++  it('a later check that ends with some missing: no verdict from the failure before it, the repair still asked for', async () => {
++    await failurePending();
++    arrives(HASH, playFailed(4, { checking: true }));
++    arrives(HASH, playFailed(5, { checked: full(1) }));
++    await releaseKept();
++    assert.deepEqual(verdicts(), []);
++    assert.equal(posted('/relay/check').length, 1);
++  });
++});
++
++describe('holes in files that carry no content', () => {
++  const nfo = (error: string | null = null) => file(1, error, 'release.nfo', 'other');
++  const rar = (error: string | null = null) => file(0, error, 'release.part01.rar', 'archive');
++  async function imported(over: Record<string, unknown>) {
++    const { evidence: found } = await addNoted(HASH, async () => answers(release(over)));
++    evidence.reportImportDamage({ evidence: found, releaseKey: WD1, xml: XML, failed: true });
++    await settle();
++  }
++
++  beforeEach(async () => {
++    await setEnv({ ...ON, ...RELAY });
++  });
++
++  it('a whole compressed archive with its .nfo missing: no verdict, the .nfo can be repaired', async () => {
++    await imported({
++      damage: damage({ holes: [[1, 0, 1]] }),
++      files: [{ ...rar(), streamable: false }, nfo('article_not_found')],
++    });
++    assert.deepEqual(verdicts(), []);
++    assert.equal(posted('/relay/check').length, 1);
++  });
++
++  it('an archive volume whose first article is missing, beside it: a verdict', async () => {
++    await imported({
++      damage: damage({ holes: [[0, 0, 1], [1, 0, 1]] }),
++      files: [rar('article_not_found'), nfo('article_not_found')],
++    });
++    assert.equal(verdicts().length, 1);
++  });
++
++  it('a dead post by its small files alone, the video untouched: no verdict', async () => {
++    await imported({
++      dead: [10, 9],
++      damage: damage({ holes: [[1, 0, 9]] }),
++      files: [file(0), nfo('article_not_found')],
++    });
++    assert.deepEqual(verdicts(), []);
++  });
++
++  it('a dead post with one of two volumes untouched: no verdict', async () => {
++    await imported({
++      dead: [10, 9],
++      damage: damage({ holes: [[0, 0, 9]] }),
++      files: [rar('article_not_found'), file(1, null, 'release.part02.rar', 'archive')],
++    });
++    assert.deepEqual(verdicts(), []);
++  });
++
++  it('a missing sample beside a whole video: no verdict', async () => {
++    await imported({
++      damage: damage({ holes: [[1, 0, 1]] }),
++      files: [file(0), file(1, 'article_not_found', 'release-sample.mkv')],
++    });
++    assert.deepEqual(verdicts(), []);
++  });
++
++  it('knows content by the engine’s type for the file, samples apart', () => {
++    const is = (name: string, category: string) => evidence.carriesContent(file(0, null, name, category) as any);
++    assert.equal(is('a.mkv', 'video'), true);
++    assert.equal(is('a.flac', 'audio'), true);
++    assert.equal(is('a.part01.rar', 'archive'), true);
++    assert.equal(is('a.vol00+01.par2', 'par2'), false);
++    assert.equal(is('a.srt', 'subtitle'), false);
++    assert.equal(is('a.nfo', 'other'), false);
++    assert.equal(is('a.sfv', 'other'), false);
++    assert.equal(is('Sample/a.mkv', 'video'), false);
++    assert.equal(is('a.sample.mkv', 'video'), false);
++    assert.equal(is('resampled.mkv', 'video'), true);
++    assert.equal(evidence.carriesContent({ ...file(0), name: null } as any), true);
 +  });
 +});
 +
@@ -3620,10 +3787,17 @@ index 000000000..b9ce26e5d
 +      ]);
 +    });
 +
-+    it('nor a check that finds many missing but not all, or was cut short', async () => {
++    it('nor a check that finds many missing but not all, or too few to go by', async () => {
 +      await recheck(retained({ holes: [[0, 0, 30]], checked: result(30) }));
-+      await recheck(retained({ holes: [[0, 0, 31]], checked: { ...result(31, 31), complete: false } }));
++      // Cut short after seven answers, all missing; then one with no answer.
++      await recheck(retained({ holes: [[0, 0, 31]], checked: { ...result(7, 7), complete: false } }));
++      await recheck(retained({ holes: [[0, 0, 32]], checked: { ...result(0, 0), complete: false } }));
 +      assert.deepEqual(verdicts(), []);
++    });
++
++    it('a check that stopped early, as one that fails a release does, with every answer missing is a verdict', async () => {
++      await recheck(retained({ holes: [[0, 0, 20]], checked: { ...result(9, 9), complete: false } }));
++      assert.deepEqual(verdicts().map((v) => v.hosts), [HOST]);
 +    });
 +
 +    it('every article missing is no verdict while a rebuild runs, and is one when it fails', async () => {
@@ -3675,6 +3849,20 @@ index 000000000..b9ce26e5d
 +      await standing(HASH, retained({ holes: [[0, 0, 13]], checked: result(1) }));
 +      assert.deepEqual(verdicts(), []);
 +    });
++  });
++
++  it('a result with nothing missing, shown again before the check asked for has started, takes nothing back', async () => {
++    const clean = { sampled: 40, total: 40, missing: 0, complete: true, fallback: false };
++    await standing(HASH, damage({ verdict: 'degraded', holes: [[0, 0, 3]], checked: clean }));
++    keptHeld = [];
++    arrives(HASH, playFailed(4, { checked: clean }));
++    await until(() => keptHeld!.length === 1);
++    says = playFailed(4, { checked: clean });
++    // Asked for a check; a message from before it starts shows the old result.
++    const engine = rechecking(playFailed(4, { checked: clean, unplayable: ['0'] }), { early: true });
++    await recheckEntry(row(), { engine, depth: 'full' });
++    await releaseKept();
++    assert.equal(verdicts().length, 1);
 +  });
 +
 +  it('a check the engine refused proves nothing by what is heard next', async () => {
@@ -4027,10 +4215,10 @@ index 000000000..b9ce26e5d
 +});
 diff --git a/packages/core/src/usenet/integration/missing-evidence.ts b/packages/core/src/usenet/integration/missing-evidence.ts
 new file mode 100644
-index 000000000..f4bb2f3cc
+index 000000000..200811ffc
 --- /dev/null
 +++ b/packages/core/src/usenet/integration/missing-evidence.ts
-@@ -0,0 +1,646 @@
+@@ -0,0 +1,701 @@
 +import { onEngineMessage } from '../../engine/index.js';
 +import { createLogger } from '../../logging/logger.js';
 +import {
@@ -4098,10 +4286,25 @@ index 000000000..f4bb2f3cc
 + * result. So a failed verdict is taken as this provider's only when
 + * - the engine was heard, under this configuration, to say the release was
 + *   not failed, and says since that it is; or
-+ * - a check known to have ended under this configuration was complete and
-+ *   found every article it asked for missing.
++ * - a check known to have ended under this configuration found every
++ *   article it got an answer for missing, eight at least (a check that
++ *   fails a release stops early, so it need not be complete).
 + * A failed verdict already there at the first word, with neither, is never
-+ * reported.
++ * reported; nor one still said after a later check has ended, unless that
++ * check is such a one.
++ *
++ * Taken back. What was found is dropped, and a report of it still being
++ * prepared is not sent, when the engine says the release plays (no holes,
++ * or rebuilt), when a check got an answer for every article with none
++ * missing, when it shows fewer holes than before, or when a release it
++ * said had failed is no longer said to.
++ *
++ * Which files. The engine fails a release by the files a player reads, so
++ * its failed verdict is about content. An import's answer is not: a
++ * refusal is a verdict only for missing articles in files that carry
++ * content (video, audio and archive files, samples apart). Holes in other
++ * files (par2, subtitles, text) can be asked to be repaired and are never a
++ * verdict.
 + *
 + * Order. Everything kept about a release is set the moment the engine's
 + * word on it arrives, with nothing waited for. The answer to an import and
@@ -4135,9 +4338,11 @@ index 000000000..f4bb2f3cc
 +  clear: boolean;
 +  /**
 +   * The result of a check known to have ended under this configuration that
-+   * was complete and found every article it asked for missing.
++   * found every article it got an answer for missing, and enough of them.
 +   */
 +  dead?: string;
++  /** The engine's verdict at the last word was "failed". */
++  said: boolean;
 +  /**
 +   * The latest word is "failed", with no rebuild running, and still shows
 +   * that check's result.
@@ -4169,6 +4374,13 @@ index 000000000..f4bb2f3cc
 +const FOUND_TTL_MS = 6 * 3600_000;
 +/** The same report for a release is not made again within this long. */
 +const REPEAT_MS = 10 * 60 * 1000;
++
++/**
++ * Articles a check must have found missing, with none found present, for
++ * the post to be taken as gone: the engine's own least count for a dead
++ * post.
++ */
++const DEAD_MIN = 8;
 +
 +const releases = new Map<string, Release>();
 +/** Counts standing messages as they come. */
@@ -4260,6 +4472,7 @@ index 000000000..f4bb2f3cc
 +        words: 0,
 +        failed: false,
 +        clear: false,
++        said: false,
 +        gone: false,
 +        plays: false,
 +        sure: false,
@@ -4297,39 +4510,53 @@ index 000000000..f4bb2f3cc
 +  const { release, before } = found;
 +  const holes = holeTotal(damage);
 +  const result = checkResult(damage);
++  const c = damage?.checked;
++  const missing = c?.missing ?? 0;
++  const failedNow = damage?.verdict === 'failed';
++  const failedBefore = release.said;
 +  // A check that was running at the last word, or asked for since, is no
-+  // longer, and the engine shows a check result with articles missing.
-+  const ended =
-+    before &&
-+    release.checking &&
-+    !damage?.checking &&
-+    (damage?.checked?.missing ?? 0) > 0;
++  // longer, and the engine shows a check's result.
++  const over = before && release.checking && !damage?.checking && !!c;
 +  // The engine keeps showing the result of its last check: one seen before
 +  // is not new, and is this check's only if the check is known to have run.
-+  const fresh = ended && result !== release.checked;
-+  const completed = ended && (release.sure || fresh);
++  const fresh = over && result !== release.checked;
++  const known = over && (release.sure || fresh);
++  const completed = known && missing > 0;
 +  // More holes than at the last word, or a check's new result.
-+  const grew = before && (holes > release.holes || fresh);
++  const grew = before && (holes > release.holes || (fresh && missing > 0));
++  // Words that take back what was found before:
++  // - a check that got an answer for every article, none missing;
++  // - fewer holes than before (rebuilt, or imported again);
++  // - a release said to have failed that is no longer said to.
++  const present =
++    known && !!c && missing === 0 && c.total > 0 && c.sampled >= c.total;
++  const fewer =
++    before && Number.isFinite(release.holes) && holes < release.holes;
++  const unfailed = before && failedBefore && !failedNow;
 +  release.words++;
 +  release.holes = holes;
 +  release.checking = !!damage?.checking;
 +  release.sure = release.checking;
 +  release.checked = result;
++  release.said = failedNow;
 +  release.failed = !!damage && failedAsMissing(damage);
-+  if (damage?.verdict !== 'failed') release.clear = true;
-+  const c = damage?.checked;
-+  if (completed && c?.complete && c.missing === c.sampled) {
++  // "Failed" stays said whatever a later check finds. Heard not failed, a
++  // failure since is this configuration's; a check that ends on a release
++  // already failed leaves that failure unvouched for.
++  if (!failedNow) release.clear = true;
++  else if (known && failedBefore) release.clear = false;
++  if (completed && !!c && missing === c.sampled && missing >= DEAD_MIN) {
 +    release.dead = result;
 +  } else if (release.dead !== result) {
 +    release.dead = undefined;
 +  }
 +  release.gone =
-+    release.dead !== undefined &&
-+    damage?.verdict === 'failed' &&
-+    !damage.repair?.running;
++    release.dead !== undefined && failedNow && !damage?.repair?.running;
 +  release.plays = holes === 0 || damage?.verdict === 'clean';
-+  // A release that plays again has nothing left to prove.
-+  if (release.plays) {
++  // A release that plays again, or of which the engine has taken back what
++  // it said, has nothing left to prove: what was found before is dropped,
++  // and reports of it still on their way are not sent.
++  if (release.plays || present || fewer || unfailed) {
 +    release.generation++;
 +    release.foundAt = undefined;
 +    return { release, grew: false, completed: false };
@@ -4505,21 +4732,37 @@ index 000000000..f4bb2f3cc
 + * articles that arrived and could not be decoded, so each is held against
 + * the holes, which do not: a dead post only when it has as many holes as
 + * articles counted gone, a file only when its first article is a hole.
++ * Only files that carry content count: see {@link carriesContent}.
 + */
 +export function refusedAsMissing(answer: EngineRelease): boolean {
 +  const runs = answer.damage?.holes ?? [];
-+  const holes = holeTotal(answer.damage);
-+  if (holes === 0) return false;
-+  if (answer.dead) return holes >= answer.dead[1];
-+  const gone = answer.files.filter((f) => f.error === 'article_not_found');
-+  return (
-+    gone.length > 0 &&
-+    gone.every((f) =>
-+      runs.some(
-+        ([file, start, count]) => file === f.index && start === 0 && count > 0
-+      )
-+    )
-+  );
++  const content = answer.files.filter(carriesContent);
++  if (content.length === 0) return false;
++  const holed = (index: number, first: boolean) =>
++    runs.some(
++      ([file, start, count]) =>
++        file === index && count > 0 && (!first || start === 0)
++    );
++  // Dead: every article counted gone is a hole, and no content file is
++  // without one.
++  if (answer.dead) {
++    return (
++      holeTotal(answer.damage) >= answer.dead[1] &&
++      content.every((f) => holed(f.index, false))
++    );
++  }
++  const gone = content.filter((f) => f.error === 'article_not_found');
++  return gone.length > 0 && gone.every((f) => holed(f.index, true));
++}
++
++/**
++ * Whether a posted file carries what a player would read: a video or audio
++ * file, or an archive volume, as the engine typed it. Not a sample, and
++ * not par2, subtitle or any other file.
++ */
++export function carriesContent(file: EngineRelease['files'][number]): boolean {
++  if (!['video', 'audio', 'archive'].includes(file.category)) return false;
++  return !/(^|[^a-z0-9])sample([^a-z0-9]|$)/i.test(file.name ?? '');
 +}
 +
 +/** Where things stood when the engine was asked to describe a release. */
