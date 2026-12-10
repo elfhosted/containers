@@ -2526,10 +2526,10 @@ index 65f1a7c9c..7fe30edbd 100644
  async function importedFiles(
 diff --git a/packages/core/src/usenet/integration/missing-evidence.test.ts b/packages/core/src/usenet/integration/missing-evidence.test.ts
 new file mode 100644
-index 000000000..656f5c997
+index 000000000..271220759
 --- /dev/null
 +++ b/packages/core/src/usenet/integration/missing-evidence.test.ts
-@@ -0,0 +1,2544 @@
+@@ -0,0 +1,2610 @@
 +import assert from 'node:assert/strict';
 +import { createHash } from 'node:crypto';
 +import { after, afterEach, before, beforeEach, describe, it, mock } from 'node:test';
@@ -4368,14 +4368,80 @@ index 000000000..656f5c997
 +    });
 +  });
 +
-+  it('a file posted in pieces, listed by the whole, with a hole in its first piece: a verdict', async () => {
-+    listed = [
-+      { ...file(0, null, 'film.mkv.001', 'other'), size: 20_000, streamable: false, selector: null, inner: [{ path: 'film.mkv', size: 40_000, category: 'video', format: 'matroska', streamable: true, reason: null, selector: 'film.mkv' }] },
-+      { ...file(1, null, 'film.mkv.002', 'other'), size: 20_000, streamable: false, selector: null },
++  describe('a file posted in pieces, listed by the whole under its first piece', () => {
++    const whole = (path: string, size: number) =>
++      ({ path, size, category: 'video', format: 'matroska', streamable: true, reason: null, selector: path });
++    const piece = (index: number, name: string, size = 20_000, inner: any[] = []) =>
++      ({ ...file(index, null, name, 'other'), size, streamable: false, selector: null, inner });
++    /** film.mkv in three pieces, then whatever else was posted. */
++    const film = (...others: any[]) => [
++      piece(0, 'film.mkv.001', 20_000, [whole('film.mkv', 60_000)]),
++      piece(1, 'film.mkv.002'),
++      piece(2, 'film.mkv.003'),
++      ...others,
 +    ];
-+    await standing(HASH, damage({ verdict: 'degraded', holes: [[0, 0, 1]] }));
-+    await standing(HASH, playFailed(0, { holes: [[0, 0, 3]] }));
-+    assert.equal(verdicts().length, 1);
++    /** The release fails with holes only in the posted file `at`. */
++    async function failsAt(at: number) {
++      await standing(HASH, damage({ verdict: 'degraded', holes: [[at, 0, 1]] }));
++      await standing(HASH, playFailed(0, { holes: [[at, 0, 3]] }));
++    }
++
++    for (const at of [0, 1, 2]) {
++      it(`a hole only in piece ${at + 1}: a verdict`, async () => {
++        listed = film();
++        await failsAt(at);
++        assert.equal(verdicts().length, 1);
++      });
++    }
++
++    it('a hole only in a piece of a split clip the library would not offer: none', async () => {
++      listed = film(
++        piece(3, 'sample.mkv.001', 100, [whole('sample.mkv', 300)]),
++        piece(4, 'sample.mkv.002', 100),
++        piece(5, 'sample.mkv.003', 100)
++      );
++      await failsAt(4);
++      assert.deepEqual(verdicts(), []);
++    });
++
++    it('a hole only in a file named much like a piece: none', async () => {
++      const others = ['film.mkv.002.txt', 'film2.mkv.002', 'Film.mkv.004', 'film.mkv.nfo', 'film.mkv.00004', 'xfilm.mkv.004'];
++      listed = film(...others.map((name, i) => piece(3 + i, name)));
++      for (let at = 3; at < 3 + others.length; at++) {
++        evidence.forgetRelease(HASH);
++        await failsAt(at);
++      }
++      assert.deepEqual(verdicts(), []);
++    });
++
++    it('takes for pieces only what the engine would have joined', () => {
++      const pieces = (names: string[], first = 0) =>
++        evidence.joinedPieces(release({ files: names.map((name, i) => piece(i, name)) }), first, 'film.mkv');
++      assert.deepEqual(pieces(['film.mkv.001', 'film.mkv.002', 'film.mkv.003']), [0, 1, 2]);
++      // From 0 as well, in whatever order they were posted, with more digits.
++      assert.deepEqual(pieces(['film.mkv.0002', 'film.mkv.0000', 'film.mkv.0001'], 1), [1, 2, 0]);
++      // Fewer than three, a number skipped, one twice, a start past 1.
++      assert.deepEqual(pieces(['film.mkv.001', 'film.mkv.002']), []);
++      assert.deepEqual(pieces(['film.mkv.001', 'film.mkv.002', 'film.mkv.004']), []);
++      assert.deepEqual(pieces(['film.mkv.001', 'film.mkv.002', 'film.mkv.003', 'film.mkv.0002']), []);
++      assert.deepEqual(pieces(['film.mkv.002', 'film.mkv.003', 'film.mkv.004']), []);
++      // Listed under a file that is not the first piece.
++      assert.deepEqual(pieces(['film.mkv.001', 'film.mkv.002', 'film.mkv.003'], 1), []);
++      // One digit, five digits, another name.
++      assert.deepEqual(pieces(['film.mkv.1', 'film.mkv.2', 'film.mkv.3']), []);
++      assert.deepEqual(pieces(['film.mkv.00001', 'film.mkv.00002', 'film.mkv.00003']), []);
++      assert.deepEqual(pieces(['film.mp4.001', 'film.mp4.002', 'film.mp4.003']), []);
++    });
++
++    it('a disc image’s titles bring in no other posted file', () => {
++      const files = [
++        { ...file(0, null, 'film.iso', 'video'), size: 60_000, streamable: false, selector: null, inner: [whole('film.iso', 60_000)] },
++        piece(1, 'film.iso.001'),
++        piece(2, 'film.iso.002'),
++        piece(3, 'film.iso.003'),
++      ];
++      assert.deepEqual([...evidence.playedFiles(release({ files }))], [0]);
++    });
 +  });
 +
 +  it('knows the files that would be played', () => {
@@ -5076,10 +5142,10 @@ index 000000000..656f5c997
 +});
 diff --git a/packages/core/src/usenet/integration/missing-evidence.ts b/packages/core/src/usenet/integration/missing-evidence.ts
 new file mode 100644
-index 000000000..85b15872a
+index 000000000..81ba8ac76
 --- /dev/null
 +++ b/packages/core/src/usenet/integration/missing-evidence.ts
-@@ -0,0 +1,910 @@
+@@ -0,0 +1,955 @@
 +import { onEngineMessage } from '../../engine/index.js';
 +import { createLogger } from '../../logging/logger.js';
 +import {
@@ -5754,7 +5820,8 @@ index 000000000..85b15872a
 + * - a posted file that is not an archive and that the engine lists by what
 + *   is in it (a disc image by its titles, the first piece of a split
 + *   file by the whole), when one of those is a streamable video or audio
-+ *   file that is eligible;
++ *   file that is eligible; and with the first piece of such a split file,
++ *   its other pieces ({@link joinedPieces});
 + * - the volumes of an archive holding a streamable video or audio file
 + *   that is eligible;
 + * - where the engine could not open an archive because a volume's first
@@ -5767,14 +5834,15 @@ index 000000000..85b15872a
 +  const size = release.files.reduce((n, f) => n + Math.max(0, f.size), 0);
 +  const eligible = (name: string | undefined, bytes: number) =>
 +    isEligibleTarget(name, bytes, size);
-+  /** Whether one of the files the engine lists in `f` would be played. */
-+  const holds = (f: EngineRelease['files'][number]) =>
-+    f.inner.some(
++  /** The files the engine lists in `f` that would be played. */
++  const held = (f: EngineRelease['files'][number]) =>
++    f.inner.filter(
 +      (i) =>
 +        i.streamable &&
 +        isMediaCategory(i.category) &&
 +        eligible(i.path, i.size)
 +    );
++  const holds = (f: EngineRelease['files'][number]) => held(f).length > 0;
 +  const streamed = release.files.some(
 +    (f) => f.category === 'archive' && holds(f)
 +  );
@@ -5798,8 +5866,51 @@ index 000000000..85b15872a
 +          ? holds(f)
 +          : isMediaCategory(f.category) && eligible(name, f.size);
 +    if (is) played.add(f.index);
++    // The other pieces of a file posted in pieces and listed under this,
++    // its first piece.
++    if (f.category !== 'archive') {
++      for (const whole of held(f)) {
++        for (const piece of joinedPieces(release, f.index, whole.path)) {
++          played.add(piece);
++        }
++      }
++    }
 +  }
 +  return played;
++}
++
++/** A piece of a file posted in pieces: the whole's name, then its number. */
++const PIECE = /^(.+)\.(\d{2,4})$/;
++
++/**
++ * The posted files joined into `whole`, a file the engine lists under the
++ * posted file `first`. The engine's description names the whole only under
++ * its first piece, so the pieces are found as the engine finds them: every
++ * posted file named `whole` plus a number of two to four digits; at least
++ * three of them; numbered from 0 or 1 with none skipped and none twice.
++ * Empty unless all of that holds and `first` is the lowest: a file with a
++ * name like a piece's is then not taken for one.
++ */
++export function joinedPieces(
++  release: EngineRelease,
++  first: number,
++  whole: string
++): number[] {
++  const pieces = release.files
++    .flatMap((f) => {
++      const named = f.name ? PIECE.exec(f.name) : null;
++      return named && named[1] === whole
++        ? [{ index: f.index, number: Number(named[2]) }]
++        : [];
++    })
++    .sort((a, b) => a.number - b.number);
++  const start = pieces[0]?.number;
++  const joined =
++    pieces.length >= 3 &&
++    pieces[0].index === first &&
++    start <= 1 &&
++    pieces.every((p, i) => p.number === start + i);
++  return joined ? pieces.map((p) => p.index) : [];
 +}
 +
 +/** Whether a file that would be played from the release has a hole. */
