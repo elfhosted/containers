@@ -2526,10 +2526,10 @@ index 65f1a7c9c..7fe30edbd 100644
  async function importedFiles(
 diff --git a/packages/core/src/usenet/integration/missing-evidence.test.ts b/packages/core/src/usenet/integration/missing-evidence.test.ts
 new file mode 100644
-index 000000000..9d74d5fcf
+index 000000000..656f5c997
 --- /dev/null
 +++ b/packages/core/src/usenet/integration/missing-evidence.test.ts
-@@ -0,0 +1,2400 @@
+@@ -0,0 +1,2544 @@
 +import assert from 'node:assert/strict';
 +import { createHash } from 'node:crypto';
 +import { after, afterEach, before, beforeEach, describe, it, mock } from 'node:test';
@@ -2647,6 +2647,8 @@ index 000000000..9d74d5fcf
 +/** The damage the engine last told of for each release, and its files. */
 +let told = new Map<string, any>();
 +let listed: any[] | undefined;
++/** Releases the engine refused as dead posts: it goes on saying so. */
++let deadPosts = new Map<string, any>();
 +let gets = 0;
 +/** Releases the engine has told of in a message: later than any answer here. */
 +let messaged = new Set<string>();
@@ -2658,7 +2660,7 @@ index 000000000..9d74d5fcf
 +  get: async (hash: string) => {
 +    gets++;
 +    return told.has(hash) && !lost
-+      ? release({ hash, damage: told.get(hash), files: listed ?? [file(0)] })
++      ? release({ hash, dead: deadPosts.get(hash) ?? null, damage: told.get(hash), files: listed ?? [file(0)] })
 +      : undefined;
 +  },
 +  keptNzb: async (hash: string) => {
@@ -2757,6 +2759,7 @@ index 000000000..9d74d5fcf
 +  described.set(release.hash, (described.get(release.hash) ?? 0) + 1);
 +  if (!messaged.has(release.hash)) told.set(release.hash, (release as any).damage);
 +  if ((release as any).files?.length) listed = (release as any).files;
++  if ((release as any).dead) deadPosts.set(release.hash, (release as any).dead);
 +  return release;
 +}
 +
@@ -2806,6 +2809,7 @@ index 000000000..9d74d5fcf
 +  applied = [B];
 +  described = new Map();
 +  told = new Map();
++  deadPosts = new Map();
 +  messaged = new Set();
 +  lost = false;
 +  listed = undefined;
@@ -3573,6 +3577,82 @@ index 000000000..9d74d5fcf
 +  });
 +});
 +
++describe('an encrypted archive met when a stream token puts its release back', () => {
++  const token = () => ({ hash: HASH, nzb: 'https://indexer.example/get/1', filename: 'release', releaseKey: WD1 });
++  const sealed = () =>
++    release({
++      streamable: false,
++      damage: null,
++      files: [
++        {
++          ...file(0, null, 'a.rar', 'archive'),
++          streamable: false,
++          selector: null,
++          inner: [{ path: 'a.mkv', size: 30, category: 'video', format: 'matroska', streamable: false, reason: 'archive_encrypted', selector: null }],
++        },
++      ],
++    });
++  /** What the engine was given as the password. */
++  let given: unknown[] = [];
++  const adding = () =>
++    ({
++      add: async (_xml: unknown, password: unknown) => {
++        given.push(password);
++        return answers(sealed());
++      },
++    }) as any;
++  const defects = () => observations().filter((o) => o.outcome === 'defect');
++  beforeEach(() => {
++    given = [];
++  });
++
++  it('is reported once as a defect of the post when the engine was given no password', async () => {
++    await assert.rejects(addIdentified(adding(), token(), XML, { hash: HASH, meta: {} }));
++    await settle();
++    assert.deepEqual(given, [undefined]);
++    assert.deepEqual(
++      defects().map(({ keys, outcome, reason }) => ({ keys, outcome, reason })),
++      [{ keys: [NH1, WD1].sort(), outcome: 'defect', reason: 'encrypted' }]
++    );
++    assert.deepEqual(verdicts().filter((v) => v.outcome === 'missing'), []);
++  });
++
++  it('and without a search-time key, under the post’s own', async () => {
++    await assert.rejects(addIdentified(adding(), { ...token(), releaseKey: undefined }, XML, { hash: HASH, meta: {} }));
++    await settle();
++    assert.deepEqual(defects().map((o) => o.keys), [[NH1]]);
++  });
++
++  for (const [what, meta, name, password] of [
++    ['kept with the library entry', {}, 'release', 'kept'],
++    ['in the NZB', { password: 'inside' }, 'release', undefined],
++    ['in the name', {}, 'release {{named}}', undefined],
++  ] as const) {
++    it(`is no defect when the engine was given a password: ${what}`, async () => {
++      entry = { ...entry, password } as any;
++      await assert.rejects(addIdentified(adding(), { ...token(), filename: name }, XML, { hash: HASH, meta }));
++      await settle();
++      assert.equal(typeof given[0], 'string');
++      assert.deepEqual(defects(), []);
++    });
++  }
++
++  it('is not reported while reports are off', async () => {
++    await setEnv({});
++    await assert.rejects(addIdentified(adding(), token(), XML, { hash: HASH, meta: {} }));
++    await settle();
++    assert.deepEqual(received, []);
++  });
++
++  it('nor is another refusal reported as one', async () => {
++    const compressed = sealed();
++    (compressed.files[0] as any).inner[0].reason = 'archive_compressed';
++    await assert.rejects(addIdentified({ add: async () => answers(compressed) } as any, token(), XML, { hash: HASH, meta: {} }));
++    await settle();
++    assert.deepEqual(defects(), []);
++  });
++});
++
 +describe('an import answered while the engine is rebuilding the release', () => {
 +  const RUNNING = { ...REBUILDING };
 +  const WAITING = { ...REBUILDING, queued: true };
@@ -3867,6 +3947,70 @@ index 000000000..9d74d5fcf
 +    await standing(HASH, playFailed(2));
 +    assert.deepEqual(verdicts().map((v) => v.hosts), [HOST]);
 +  });
++});
++
++describe('the release as the engine describes it when a verdict is about to be sent', () => {
++  /** A word arrives while the engine, asked, already describes the release as `shown`. */
++  async function heardWhile(d: Record<string, unknown>, shown: Record<string, unknown>) {
++    told.set(HASH, shown);
++    messaged.add(HASH);
++    deliverEngineMessageForTests({ type: 'usenet', release: HASH, damage: d });
++    await settle();
++  }
++  beforeEach(async () => {
++    await setEnv({ ...ON });
++    await standing(HASH, damage({ verdict: 'degraded', holes: [[0, 0, 3]] }));
++  });
++
++  it('shows the same failure: the verdict is sent', async () => {
++    await heardWhile(playFailed(4), playFailed(4));
++    assert.deepEqual(verdicts().map((v) => v.hosts), [HOST]);
++  });
++
++  it('shows a rebuild running, not yet told of: nothing is sent', async () => {
++    await heardWhile(playFailed(4), playFailed(4, { repair: REBUILDING }));
++    assert.deepEqual(received, []);
++  });
++
++  it('shows a rebuild running: the repair is still asked for, without a verdict', async () => {
++    await setEnv({ ...ON, ...RELAY });
++    await heardWhile(playFailed(4), playFailed(4, { repair: REBUILDING }));
++    assert.deepEqual(verdicts(), []);
++    assert.equal(posted('/relay/check').length, 1);
++  });
++
++  it('no longer shows it failed: nothing is sent', async () => {
++    await heardWhile(playFailed(4), damage({ verdict: 'degraded', holes: [[0, 0, 4]] }));
++    assert.deepEqual(received, []);
++  });
++
++  it('shows articles that could not be decoded as well: nothing is sent', async () => {
++    await heardWhile(playFailed(4), playFailed(4, { lost: 1 }));
++    assert.deepEqual(received, []);
++  });
++
++  it('shows no damage at all: nothing is sent', async () => {
++    await heardWhile(playFailed(4), null as any);
++    assert.deepEqual(received, []);
++  });
++
++  for (const [what, shown, sent] of [
++    ['still describes as it answered: the verdict is sent', DEAD.damage, 1],
++    ['has begun to rebuild by then: nothing is sent', { ...DEAD.damage, repair: REBUILDING }, 0],
++  ] as const) {
++    it(`a refused import the engine ${what}`, async () => {
++      evidence.forgetRelease(HASH);
++      const { evidence: found } = await addNoted(HASH, async () => {
++        const answer = answers(release({ ...DEAD }));
++        told.set(HASH, shown);
++        return answer;
++      });
++      evidence.reportImportDamage({ evidence: found, releaseKey: WD1, xml: XML, failed: true });
++      await settle();
++      assert.equal(verdicts().length, sent);
++      if (!sent) assert.deepEqual(received, []);
++    });
++  }
 +});
 +
 +describe('what the engine takes back', () => {
@@ -4932,10 +5076,10 @@ index 000000000..9d74d5fcf
 +});
 diff --git a/packages/core/src/usenet/integration/missing-evidence.ts b/packages/core/src/usenet/integration/missing-evidence.ts
 new file mode 100644
-index 000000000..96224b0b6
+index 000000000..85b15872a
 --- /dev/null
 +++ b/packages/core/src/usenet/integration/missing-evidence.ts
-@@ -0,0 +1,889 @@
+@@ -0,0 +1,910 @@
 +import { onEngineMessage } from '../../engine/index.js';
 +import { createLogger } from '../../logging/logger.js';
 +import {
@@ -5026,6 +5170,11 @@ index 000000000..96224b0b6
 + * release when the report is made. Holes in other files (a sample or proof
 + * clip, par2, subtitles, text) can be asked to be repaired and are never a
 + * verdict.
++ *
++ * At the last moment. Before a verdict is sent the engine is asked for the
++ * release as it stands, and the verdict goes only if that description
++ * agrees by itself: see {@link standsFailed}. A rebuild begun, or anything
++ * else changed, that no message has told of yet is seen there.
 + *
 + * Rebuilding. While the engine is rebuilding a release, or is about to,
 + * nothing is a verdict: not its own, and not an import's refusal, which is
@@ -5452,12 +5601,13 @@ index 000000000..96224b0b6
 +  const live = () =>
 +    !superseded(nzbHash, since, release) &&
 +    reported()?.config === release.config;
-+  // Whether a file that would be played has a hole, once the engine has
-+  // been asked for the release as it stands.
-+  let played: boolean | undefined;
++  // Whether the engine, asked for the release as it stands, still shows
++  // it failed for missing articles, with a hole in a file that would be
++  // played.
++  let stands: boolean | undefined;
 +  const health = () =>
 +    input.failed &&
-+    played !== false &&
++    stands !== false &&
 +    verdict(release) &&
 +    healthReportsEnabled();
 +  const relay = input.repair && relayActive();
@@ -5472,11 +5622,11 @@ index 000000000..96224b0b6
 +    ) {
 +      return;
 +    }
-+    if (health() && played === undefined) {
++    if (health() && stands === undefined) {
 +      const now = await reportEngine()
 +        ?.get(nzbHash)
 +        .catch(() => undefined);
-+      played = !!now && playedFilesHoled(now);
++      stands = !!now && standsFailed(now);
 +      if (!live() || (!health() && !relay)) return;
 +    }
 +    const releaseKey = await Promise.resolve(input.releaseKey).catch(
@@ -5657,6 +5807,21 @@ index 000000000..96224b0b6
 +  const played = playedFiles(release);
 +  return (release.damage?.holes ?? []).some(
 +    ([file, , count]) => count > 0 && played.has(file)
++  );
++}
++
++/**
++ * Whether the engine's description of a release shows, by itself, that it
++ * cannot play for its missing articles: no rebuild is running, the release
++ * failed as missing or its import was refused as missing, and a file that
++ * would be played has a hole.
++ */
++export function standsFailed(release: EngineRelease): boolean {
++  const { damage } = release;
++  if (!damage || damage.repair?.running) return false;
++  return (
++    (failedAsMissing(damage) || refusedAsMissing(release)) &&
++    playedFilesHoled(release)
 +  );
 +}
 +
@@ -5973,7 +6138,7 @@ index 50c27ea25..ceee4991c 100644
    const outcome = await applyVerdict(entry, damage);
    if (wasChecking && !busy(damage)) {
 diff --git a/packages/core/src/usenet/integration/stream-session.ts b/packages/core/src/usenet/integration/stream-session.ts
-index df5680865..2cdb22a15 100644
+index df5680865..bcd79848a 100644
 --- a/packages/core/src/usenet/integration/stream-session.ts
 +++ b/packages/core/src/usenet/integration/stream-session.ts
 @@ -13,6 +13,7 @@ import {
@@ -5984,18 +6149,21 @@ index df5680865..2cdb22a15 100644
    type UsenetEngine,
  } from '../engine/index.js';
  import { type UsenetStreamToken, decodeUsenetStreamToken } from './tokens.js';
-@@ -22,7 +23,9 @@ import {
+@@ -22,7 +23,12 @@ import {
    noEngine,
    toDebridError,
  } from './errors.js';
 -import { noteCheck } from './standing.js';
 +import { addNoted } from './standing.js';
 +import { reportImportDamage } from './missing-evidence.js';
-+import { reportNzbPairing } from '../../release-blocklist/health-reports.js';
++import {
++  reportEncryptedNzb,
++  reportNzbPairing,
++} from '../../release-blocklist/health-reports.js';
  import { condemnArrDownload } from './arr-bridge.js';
  import { markReleaseDeadForCode } from '../../release-blocklist/feedback.js';
  import { nzbContentKey } from '../../release-blocklist/keys.js';
-@@ -173,46 +176,76 @@ export function addToEngine(
+@@ -173,46 +179,85 @@ export function addToEngine(
        xml,
        indexerLabelFor(decoded.indexer, decoded.nzb)
      );
@@ -6081,6 +6249,15 @@ index df5680865..2cdb22a15 100644
 +      entry?.name ?? decoded.filename,
 +      code
 +    ).catch(() => {});
++    if (code === 'archive_encrypted') {
++      // As a first import does, by the password the engine was given.
++      void reportEncryptedNzb({
++        xml,
++        releaseKey: decoded.releaseKey,
++        contentHash: parsed.hash,
++        passwordSupplied: !!password,
++      });
++    }
 +    if (code === 'missing_on_providers') {
 +      reportImportDamage({
 +        evidence,
