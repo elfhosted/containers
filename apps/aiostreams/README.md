@@ -43,6 +43,7 @@ constructed in code, so no deployment-specific URLs appear in the source.
 | `RETENTION_RELAY_HOSTS` | Comma-separated provider hostnames that `missing` observations and retention relay requests may be about. Either is sent only while one of these is the only Usenet provider configured. Empty sends neither. |
 | `CHANGELOG_URL` | Where the configuration page and the dashboard load the changelog from (a JSON list of entries, newest first). Defaults to the project's own. Empty shows no changelog. Also a setting in the dashboard. See `patches/61-release-notes-url.patch`. |
 | `RELEASES_URL` | The GitHub releases feed the configuration page and the dashboard read to list releases and tell when a newer one is out. Defaults to the project's own. Empty lists none and skips the check. Also a setting in the dashboard. |
+| `COMMUNITY_SUBMIT_URL` | Where shared items are submitted, for instances whose community site (`COMMUNITY_URL`) is a mirror: the share button opens `/submit` on this site and hands the item to it alone, and the "share yours" links go there. Empty (the default) uses the community site itself. Browsing, update checks and synced lists keep using `COMMUNITY_URL`. Also a setting in the dashboard. See `patches/62-community-submit-url.patch`. |
 
 `SECRET_KEY` in the Dockerfile is a placeholder to let the smoke test start the
 app. **It is not a usable key.** Any deployment must supply its own — it encrypts
