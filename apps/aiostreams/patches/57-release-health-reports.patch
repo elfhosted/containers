@@ -1949,10 +1949,10 @@ index 000000000..539c3ebaa
 +}
 diff --git a/packages/core/src/release-blocklist/retention-relay.ts b/packages/core/src/release-blocklist/retention-relay.ts
 new file mode 100644
-index 000000000..4115f30e7
+index 000000000..a2f0f3a90
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/retention-relay.ts
-@@ -0,0 +1,159 @@
+@@ -0,0 +1,163 @@
 +import { config } from '../config/index.js';
 +import { createLogger } from '../logging/logger.js';
 +import { postIsSettled, postJson } from './health-reports.js';
@@ -2079,7 +2079,11 @@ index 000000000..4115f30e7
 +  ids: string[],
 +  live: () => boolean
 +): Promise<boolean> {
-+  if (!live()) return false;
++  // Looked at before each request: the finding, and the settings as they
++  // are now.
++  const allowed = () =>
++    live() && relayBase() === base && relayHosts().has(host);
++  if (!allowed()) return false;
 +  const check = await postJson(`${base}/check`, {
 +    host,
 +    keys: [key],
@@ -2096,7 +2100,7 @@ index 000000000..4115f30e7
 +  ) {
 +    return true;
 +  }
-+  if (!live()) return false;
++  if (!allowed()) return false;
 +  const signal = await postJson(`${base}/signal`, {
 +    host,
 +    key,
@@ -2443,13 +2447,13 @@ index 65f1a7c9c..7fe30edbd 100644
  async function importedFiles(
 diff --git a/packages/core/src/usenet/integration/missing-evidence.test.ts b/packages/core/src/usenet/integration/missing-evidence.test.ts
 new file mode 100644
-index 000000000..86672be12
+index 000000000..ccf67ad60
 --- /dev/null
 +++ b/packages/core/src/usenet/integration/missing-evidence.test.ts
-@@ -0,0 +1,1187 @@
+@@ -0,0 +1,1328 @@
 +import assert from 'node:assert/strict';
 +import { createHash } from 'node:crypto';
-+import { after, before, beforeEach, describe, it, mock } from 'node:test';
++import { after, afterEach, before, beforeEach, describe, it, mock } from 'node:test';
 +import { createServer, type Server } from 'node:http';
 +import { readdir, readFile } from 'node:fs/promises';
 +import type { AddressInfo } from 'node:net';
@@ -3506,6 +3510,54 @@ index 000000000..86672be12
 +    assert.deepEqual(received, []);
 +  });
 +
++  describe('that ends with the result of the one before', () => {
++    const HOUR = 3600_000;
++    beforeEach(async () => {
++      await setEnv({ ...ON, ...RELAY });
++      mock.timers.enable({ apis: ['Date'], now: Date.now() });
++    });
++    afterEach(() => mock.timers.reset());
++    const recheck = async () => {
++      await recheckEntry(row(), { engine: rechecking(checkedFailed()), depth: 'full' });
++      await settle();
++    };
++
++    it('asks for the repair again after a request the relay did not take', async () => {
++      status = 503;
++      await recheck();
++      assert.equal(posted('/relay/check').length, 1);
++      assert.deepEqual(posted('/relay/signal'), []);
++      status = 200;
++      mock.timers.tick(61 * 60_000);
++      // The same counts and the same holes: nothing new, but the check ran.
++      await recheck();
++      assert.equal(posted('/relay/check').length, 2);
++      assert.equal(posted('/relay/signal').length, 1);
++    });
++
++    it('asks again no sooner than an hour after a request the relay answered', async () => {
++      await recheck();
++      assert.equal(posted('/relay/check').length, 1);
++      mock.timers.tick(30 * 60_000);
++      await recheck();
++      assert.equal(posted('/relay/check').length, 1);
++      mock.timers.tick(31 * 60_000);
++      await recheck();
++      assert.equal(posted('/relay/check').length, 2);
++    });
++
++    it('is not new evidence: no verdict once the evidence found before has aged out', async () => {
++      await recheck();
++      assert.equal(verdicts().length, 1);
++      reports.resetHealthReportsForTests();
++      received = [];
++      mock.timers.tick(7 * HOUR);
++      await recheck();
++      assert.deepEqual(verdicts(), []);
++      assert.equal(posted('/relay/check').length, 1);
++    });
++  });
++
 +  it('a result the engine showed before the check was asked for is not the check’s', async () => {
 +    await setEnv({ ...ON, ...RELAY });
 +    const sampled = { sampled: 40, total: 40, missing: 2, complete: true, fallback: false };
@@ -3521,6 +3573,99 @@ index 000000000..86672be12
 +    // The earlier evidence makes it a verdict; nothing new to repair.
 +    assert.equal(verdicts().length, 1);
 +    assert.equal(posted('/relay/check').length, 1);
++  });
++});
++
++describe('settings changed while a report is on its way', () => {
++  const NO_HOSTS = { RELEASE_HEALTH_REPORT_URL: ON.RELEASE_HEALTH_REPORT_URL, ...RELAY };
++  const NO_RELAY = ON;
++  const NO_HUB = { RETENTION_RELAY_HOSTS: ON.RETENTION_RELAY_HOSTS, ...RELAY };
++
++  beforeEach(async () => {
++    await setEnv({ ...ON, ...RELAY });
++    await standing(HASH, CHECKING);
++  });
++
++  /** A failure arrives; its post is still being read when `change` is made. */
++  async function whileReading(change: () => Promise<void> | void) {
++    keptHeld = [];
++    arrives(HASH, checkedFailed());
++    await until(() => keptHeld!.length === 1);
++    await change();
++    await releaseKept();
++  }
++
++  /** A failure arrives; the relay has not answered `/check` when `change` is made. */
++  async function whileChecking(change: () => Promise<void> | void) {
++    checksHeld = [];
++    arrives(HASH, checkedFailed());
++    await until(() => checksHeld!.length === 1);
++    await change();
++    const held = checksHeld!;
++    checksHeld = undefined;
++    for (const go of held) go();
++    await settle();
++  }
++
++  it('sends everything when nothing changes', async () => {
++    await whileReading(() => {});
++    assert.equal(verdicts().length, 1);
++    assert.equal(posted('/relay/signal').length, 1);
++  });
++
++  it('the hosts cleared while the post is read: nothing is sent', async () => {
++    await whileReading(() => setEnv(NO_HOSTS));
++    assert.deepEqual(received, []);
++  });
++
++  it('the provider no longer the only one while the post is read: nothing is sent', async () => {
++    await whileReading(() => {
++      applied = [A, B];
++    });
++    assert.deepEqual(received, []);
++  });
++
++  it('the report URL cleared while the post is read: no report, the relay still asked', async () => {
++    await whileReading(() => setEnv(NO_HUB));
++    assert.deepEqual(posted('/obs'), []);
++    assert.equal(posted('/relay/check').length, 1);
++  });
++
++  it('the relay URL cleared while the post is read: the relay is not asked', async () => {
++    await whileReading(() => setEnv(NO_RELAY));
++    assert.equal(verdicts().length, 1);
++    assert.deepEqual(posted('/relay/check'), []);
++  });
++
++  it('the relay URL cleared while it is asked: no ids are sent', async () => {
++    await whileChecking(() => setEnv(NO_RELAY));
++    assert.equal(posted('/relay/check').length, 1);
++    assert.deepEqual(posted('/relay/signal'), []);
++  });
++
++  it('the hosts cleared while the relay is asked: no ids are sent', async () => {
++    await whileChecking(() => setEnv(NO_HOSTS));
++    assert.deepEqual(posted('/relay/signal'), []);
++  });
++
++  it('the relay itself looks again at its settings before sending ids', async () => {
++    const post = await reports.readNamedPost(XML, HASH, true);
++    const ask = async (change: Record<string, string>) => {
++      checksHeld = [];
++      const asking = relay.requestRelayRepair({ hosts: HOST, post: post! });
++      await until(() => checksHeld!.length === 1);
++      await setEnv(change);
++      const held = checksHeld!;
++      checksHeld = undefined;
++      for (const go of held) go();
++      await asking;
++    };
++    await ask(NO_HOSTS);
++    relay.resetRetentionRelayForTests();
++    await setEnv({ ...ON, ...RELAY });
++    await ask({ ...ON, RETENTION_RELAY_URL: `${HUB}/other/` });
++    assert.equal(posted('/relay/check').length, 2);
++    assert.deepEqual(received.filter((r) => r.path.endsWith('/signal')), []);
 +  });
 +});
 +
@@ -3636,10 +3781,10 @@ index 000000000..86672be12
 +});
 diff --git a/packages/core/src/usenet/integration/missing-evidence.ts b/packages/core/src/usenet/integration/missing-evidence.ts
 new file mode 100644
-index 000000000..442085a13
+index 000000000..54eab0394
 --- /dev/null
 +++ b/packages/core/src/usenet/integration/missing-evidence.ts
-@@ -0,0 +1,498 @@
+@@ -0,0 +1,532 @@
 +import { onEngineMessage } from '../../engine/index.js';
 +import { createLogger } from '../../logging/logger.js';
 +import {
@@ -3694,6 +3839,9 @@ index 000000000..442085a13
 + *   before, after the check was asked for here or the engine said it was
 + *   running;
 + * - as more holes than at the last word on the release.
++ * A check known to have run (the engine said so, or took the request for
++ * it) that ends with articles missing and the result of the one before is
++ * no new evidence, but the repair may be asked for again.
 + *
 + * Order. Everything kept about a release is set the moment the engine's
 + * word on it arrives, with nothing waited for. The answer to an import and
@@ -3702,8 +3850,9 @@ index 000000000..442085a13
 + * does not replace what that message said. Reading the post and sending
 + * take time; they change nothing here, and before each request they look
 + * again at the release's generation, which moves on when it plays again, is
-+ * forgotten, or the engine program exits, and at whether its latest word is
-+ * still that it failed as missing.
++ * forgotten, or the engine program exits, at whether its latest word is
++ * still that it failed as missing, and at the settings: the provider must
++ * still be the one reported about and the destination still set.
 + */
 +
 +type ReportEngine = Pick<UsenetEngine, 'keptNzb' | 'timesDescribed'>;
@@ -3724,6 +3873,8 @@ index 000000000..442085a13
 +  holes: number;
 +  /** A check was running at the last word, or has been asked for since. */
 +  checking: boolean;
++  /** That check is known to run: the engine said so, or took the request. */
++  sure: boolean;
 +  /** The check result the engine showed at the last word. */
 +  checked?: string;
 +  /** The last word was that the release plays with nothing missing to act on. */
@@ -3815,7 +3966,15 @@ index 000000000..442085a13
 +  const before = known?.host === host;
 +  const release = before
 +    ? known
-+    : { host, generation: 0, words: 0, failed: false, plays: false, ...fresh };
++    : {
++        host,
++        generation: 0,
++        words: 0,
++        failed: false,
++        plays: false,
++        sure: false,
++        ...fresh,
++      };
 +  if (releases.size >= RELEASES_MAX) {
 +    const oldest = releases.keys().next().value;
 +    if (oldest !== undefined) releases.delete(oldest);
@@ -3835,31 +3994,36 @@ index 000000000..442085a13
 +/**
 + * A word on a release has arrived (a standing message, or the answer to an
 + * import): everything kept about the release is brought up to date. `grew`:
-+ * the word shows missing articles found since the last one. Undefined, with
-+ * nothing kept, while there is no provider to report about.
++ * the word shows missing articles found since the last one. `completed`: it
++ * ends a check that found articles missing, new result or not. Undefined,
++ * with nothing kept, while there is no provider to report about.
 + */
 +function word(
 +  nzbHash: string,
 +  damage: EngineDamage | null
-+): { release: Release; grew: boolean } | undefined {
++): { release: Release; grew: boolean; completed: boolean } | undefined {
 +  const found = kept(nzbHash, { holes: 0, checking: false });
 +  if (!found) return undefined;
 +  const { release, before } = found;
 +  const holes = holeTotal(damage);
 +  const result = checkResult(damage);
-+  // More holes than at the last word, or a check that was running then, or
-+  // asked for since, and has ended with articles missing. The engine keeps
-+  // showing the result of its last check; one seen before is not this one's.
-+  const grew =
++  // A check that was running at the last word, or asked for since, is no
++  // longer, and the engine shows a check result with articles missing.
++  const ended =
 +    before &&
-+    (holes > release.holes ||
-+      (release.checking &&
-+        !damage?.checking &&
-+        (damage?.checked?.missing ?? 0) > 0 &&
-+        result !== release.checked));
++    release.checking &&
++    !damage?.checking &&
++    (damage?.checked?.missing ?? 0) > 0;
++  // The engine keeps showing the result of its last check: one seen before
++  // is not new, and is this check's only if the check is known to have run.
++  const fresh = ended && result !== release.checked;
++  const completed = ended && (release.sure || fresh);
++  // More holes than at the last word, or a check's new result.
++  const grew = before && (holes > release.holes || fresh);
 +  release.words++;
 +  release.holes = holes;
 +  release.checking = !!damage?.checking;
++  release.sure = release.checking;
 +  release.checked = result;
 +  release.failed = !!damage && failedAsMissing(damage);
 +  release.plays = holes === 0 || damage?.verdict === 'clean';
@@ -3867,9 +4031,9 @@ index 000000000..442085a13
 +  if (release.plays) {
 +    release.generation++;
 +    release.foundAt = undefined;
-+    return { release, grew: false };
++    return { release, grew: false, completed: false };
 +  }
-+  return { release, grew };
++  return { release, grew, completed };
 +}
 +
 +/**
@@ -3882,7 +4046,17 @@ index 000000000..442085a13
 +    holes: Number.POSITIVE_INFINITY,
 +    checking: true,
 +  });
-+  if (found) found.release.checking = true;
++  if (!found) return;
++  const { release } = found;
++  // One already known to run stays so: only it can end until the engine
++  // takes this request.
++  release.checking = true;
++}
++
++/** The engine took the request for a check: it runs until a word says not. */
++export function noteCheckAccepted(nzbHash: string): void {
++  const release = releases.get(nzbHash);
++  if (release?.checking && release.host === reportedHost()) release.sure = true;
 +}
 +
 +/** A release going away, or all of them: what was known goes too. */
@@ -3919,7 +4093,9 @@ index 000000000..442085a13
 +  generation = release.generation
 +): void {
 +  const live = () =>
-+    releases.get(nzbHash) === release && release.generation === generation;
++    releases.get(nzbHash) === release &&
++    release.generation === generation &&
++    reportedHost() === release.host;
 +  const health = () =>
 +    input.failed && release.failed && healthReportsEnabled();
 +  const relay = input.repair && relayActive();
@@ -3977,19 +4153,22 @@ index 000000000..442085a13
 +  const heard = word(nzbHash, damage);
 +  standings++;
 +  if (!heard) return;
-+  const { release, grew } = heard;
++  const { release, grew, completed } = heard;
 +  release.standingAt = standings;
 +  if (grew) release.foundAt = Date.now();
 +  const found =
 +    release.foundAt !== undefined &&
 +    Date.now() - release.foundAt < FOUND_TTL_MS;
-+  // New evidence, or evidence found earlier for a release that has now
-+  // failed.
-+  if (!found || (!grew && !release.failed)) return;
++  // A verdict needs evidence, new or found earlier, for a release that has
++  // failed. A repair is asked for on new evidence, and again when a check
++  // ends with articles still missing.
++  const failed = found && release.failed;
++  const repair = grew || completed;
++  if (!failed && !repair) return;
 +  send(nzbHash, release, {
 +    releaseKey,
-+    failed: release.failed,
-+    repair: grew,
++    failed,
++    repair,
 +    holes: release.holes,
 +  });
 +}
@@ -4151,10 +4330,10 @@ index e12f3c097..2be245e41 100644
        opts.depth === 'sample'
          ? appConfig.usenet.recheck.sampleSegments
 diff --git a/packages/core/src/usenet/integration/standing.ts b/packages/core/src/usenet/integration/standing.ts
-index 50c27ea25..fb326388f 100644
+index 50c27ea25..a17130bb4 100644
 --- a/packages/core/src/usenet/integration/standing.ts
 +++ b/packages/core/src/usenet/integration/standing.ts
-@@ -13,8 +13,17 @@ import {
+@@ -13,8 +13,18 @@ import {
    onReleaseStanding,
    usenetEngine,
    type EngineDamage,
@@ -4166,13 +4345,14 @@ index 50c27ea25..fb326388f 100644
 +  forgetRelease,
 +  importWithEvidence,
 +  type ImportEvidence,
++  noteCheckAccepted,
 +  noteCheckAsked,
 +  observeStanding,
 +} from './missing-evidence.js';
  import { noteRebuild } from './rebuild.js';
  
  const logger = createLogger('usenet/standing');
-@@ -61,8 +70,22 @@ function busy(damage: EngineDamage | null): boolean {
+@@ -61,8 +71,22 @@ function busy(damage: EngineDamage | null): boolean {
    return !!damage?.checking || !!damage?.repair?.running;
  }
  
@@ -4197,7 +4377,7 @@ index 50c27ea25..fb326388f 100644
    if (busy(damage)) {
      if (!checking.has(nzbHash)) checking.set(nzbHash, Date.now());
    } else {
-@@ -95,6 +118,7 @@ export async function censusProgress(
+@@ -95,6 +119,7 @@ export async function censusProgress(
  export function forgetCensus(nzbHash?: string): void {
    if (nzbHash === undefined) checking.clear();
    else checking.delete(nzbHash);
@@ -4205,7 +4385,7 @@ index 50c27ea25..fb326388f 100644
  }
  
  /** Runs once a check that was running has reached its verdict. */
-@@ -110,13 +134,14 @@ export function onCensusSettled(
+@@ -110,13 +135,14 @@ export function onCensusSettled(
  
  /**
   * Asks the engine to check the entry's articles again, all or `samples` of
@@ -4223,7 +4403,7 @@ index 50c27ea25..fb326388f 100644
    if (!engine) return undefined;
    let resolve!: (settled: {
      outcome: CensusOutcome;
-@@ -131,6 +156,7 @@ export async function checkRelease(
+@@ -131,9 +157,11 @@ export async function checkRelease(
    forHash.add(resolve);
    // Marked before asking, as the verdict can come back before the answer does.
    checking.set(nzbHash, Date.now());
@@ -4231,7 +4411,11 @@ index 50c27ea25..fb326388f 100644
    let timer: NodeJS.Timeout | undefined;
    try {
      await engine.check(nzbHash, opts.samples);
-@@ -142,6 +168,8 @@ export async function checkRelease(
++    noteCheckAccepted(nzbHash);
+     return await Promise.race([
+       settled,
+       new Promise<undefined>((r) => {
+@@ -142,6 +170,8 @@ export async function checkRelease(
      ]);
    } catch (err) {
      checking.delete(nzbHash);
@@ -4240,7 +4424,7 @@ index 50c27ea25..fb326388f 100644
      throw err;
    } finally {
      clearTimeout(timer);
-@@ -181,9 +209,18 @@ async function applyStanding(
+@@ -181,9 +211,18 @@ async function applyStanding(
    damage: EngineDamage
  ): Promise<void> {
    const wasChecking = checking.has(nzbHash);
