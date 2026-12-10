@@ -2526,10 +2526,10 @@ index 65f1a7c9c..7fe30edbd 100644
  async function importedFiles(
 diff --git a/packages/core/src/usenet/integration/missing-evidence.test.ts b/packages/core/src/usenet/integration/missing-evidence.test.ts
 new file mode 100644
-index 000000000..ec497507c
+index 000000000..9d74d5fcf
 --- /dev/null
 +++ b/packages/core/src/usenet/integration/missing-evidence.test.ts
-@@ -0,0 +1,2265 @@
+@@ -0,0 +1,2400 @@
 +import assert from 'node:assert/strict';
 +import { createHash } from 'node:crypto';
 +import { after, afterEach, before, beforeEach, describe, it, mock } from 'node:test';
@@ -2745,7 +2745,11 @@ index 000000000..ec497507c
 +
 +/** Waits for something that happens over the network or in a worker. */
 +async function until(what: () => boolean) {
-+  while (!what()) await new Promise((r) => setTimeout(r, 2));
++  const ends = Date.now() + 5_000;
++  while (!what()) {
++    assert.ok(Date.now() < ends, 'waited for in vain');
++    await new Promise((r) => setTimeout(r, 2));
++  }
 +}
 +
 +/** The engine describes a release in answer to a request, and counts it. */
@@ -3644,6 +3648,126 @@ index 000000000..ec497507c
 +  });
 +});
 +
++describe('an answer that comes after what it tells of was taken back', () => {
++  const full = (missing: number) => ({ sampled: 40, total: 40, missing, complete: true, fallback: false });
++  const refusal = () => release({ ...DEAD });
++  /** An import of a release nothing had named, with `during` heard before its answer. */
++  async function imported(r: any, during: () => void | Promise<void>, failed = true) {
++    const { evidence: found } = await addNoted(HASH, async () => {
++      await during();
++      return answers(r);
++    });
++    evidence.reportImportDamage({ evidence: found, releaseKey: WD1, xml: XML, failed });
++    await settle();
++  }
++  /** Failed, then checked in full with every article there. */
++  const foundWhole = () => {
++    arrives(HASH, playFailed(4));
++    arrives(HASH, playFailed(4, { checking: true }));
++    arrives(HASH, playFailed(4, { checked: full(0) }));
++  };
++
++  it('a first import’s refusal, after a full check found nothing missing: nothing is sent', async () => {
++    await setEnv({ ...ON, ...RELAY });
++    await imported(refusal(), foundWhole);
++    assert.deepEqual(received, []);
++    // Nor does the import vouch for what the engine goes on saying.
++    await standing(HASH, playFailed(4, { checked: full(0), unplayable: ['0'] }));
++    assert.deepEqual(verdicts(), []);
++  });
++
++  it('nor for a first import the engine had already failed', async () => {
++    await imported(release({ damage: checkedFailed(), files: [file(0, 'article_not_found')] }), foundWhole);
++    assert.deepEqual(received, []);
++  });
++
++  it('nor when the check is heard of in a description of the release', async () => {
++    await setEnv({ ...ON, ...RELAY });
++    await imported(refusal(), async () => {
++      arrives(HASH, playFailed(4));
++      await evidence.describedBefore(async () =>
++        answers(release({ kept: true, damage: playFailed(4, { checked: full(0) }), files: [file(0)] }))
++      );
++    });
++    assert.deepEqual(received, []);
++    await standing(HASH, playFailed(4, { checked: full(0), unplayable: ['0'] }));
++    assert.deepEqual(verdicts(), []);
++  });
++
++  it('a description from before such a check does not vouch for the failure it kept', async () => {
++    await evidence.describedBefore(async () => {
++      foundWhole();
++      return answers(release({ kept: true, streamable: true, damage: damage({ verdict: 'degraded', holes: [[0, 0, 3]] }), files: [file(0)] }));
++    });
++    // More found missing afterwards: the failure is still not this configuration's.
++    await standing(HASH, playFailed(5, { checked: full(0) }));
++    assert.deepEqual(verdicts(), []);
++  });
++
++  it('an answer from before a check that left a failure unvouched for does not vouch for it: no verdict, the repair is asked', async () => {
++    await setEnv({ ...ON, ...RELAY });
++    await imported(refusal(), () => {
++      arrives(HASH, damage({ verdict: 'degraded', holes: [[0, 0, 3]] }));
++      arrives(HASH, playFailed(4));
++      arrives(HASH, playFailed(4, { checking: true }));
++      arrives(HASH, playFailed(5, { checked: full(1) }));
++    });
++    assert.deepEqual(verdicts(), []);
++    assert.equal(posted('/relay/check').length > 0, true);
++  });
++
++  it('nor an answer for a release forgotten meanwhile', async () => {
++    await imported(refusal(), () => evidence.forgetRelease(HASH));
++    assert.deepEqual(received, []);
++  });
++
++  it('an answer asked under one configuration leaves what was heard under the next: a report waiting on its NZB is still sent', async () => {
++    const { evidence: found } = await addNoted(HASH, async () => {
++      // The engine is given another configuration, and then tells of the release.
++      applied = [{ ...B }];
++      arrives(HASH, damage({ verdict: 'degraded', holes: [[0, 0, 3]] }));
++      keptHeld = [];
++      arrives(HASH, playFailed(4));
++      return answers(refusal());
++    });
++    evidence.reportImportDamage({ evidence: found, releaseKey: WD1, xml: XML, failed: false });
++    // The report of what was heard is still waiting on the kept NZB.
++    await until(() => keptHeld!.length === 1);
++    await releaseKept();
++    assert.deepEqual(verdicts().map((v) => v.hosts), [HOST]);
++  });
++
++  it('and takes with it what was kept under its own', async () => {
++    await standing(HASH, damage({ verdict: 'degraded', holes: [[0, 0, 3]] }));
++    await evidence.describedBefore(async () => {
++      applied = [{ ...B }];
++      return answers(release({ kept: true, damage: damage({ verdict: 'degraded', holes: [[0, 0, 3]] }) }));
++    });
++    // Nothing is known of it under the new configuration: a failure there
++    // from the first word is not vouched for.
++    await standing(HASH, playFailed(4));
++    await standing(HASH, playFailed(5));
++    assert.deepEqual(verdicts(), []);
++  });
++
++  it('a check taken by the engine under one configuration is not the one asked for under the next', async () => {
++    const all = { sampled: 40, total: 40, missing: 40, complete: true, fallback: false };
++    const dead = { ...checkedFailed(), holes: [[0, 0, 40]], checked: all };
++    const first = evidence.noteCheckAsked(HASH);
++    applied = [{ ...B }];
++    // Under the new one the engine shows what it kept, and a check is asked for.
++    // It still shows the result of a check from before.
++    await evidence.describedBefore(async () =>
++      answers(release({ kept: true, damage: { ...dead, holes: [[0, 0, 30]] }, files: [file(0)] }))
++    );
++    evidence.noteCheckAsked(HASH);
++    // The answer to the first request, from the engine as it was.
++    evidence.noteCheckAccepted(HASH, first);
++    await standing(HASH, dead);
++    assert.deepEqual(verdicts(), []);
++  });
++});
++
 +describe('how often the engine has described a release', () => {
 +  it('is counted per release, over `add` and `get`, until the release is removed', async () => {
 +    const { UsenetEngine } = await import('../engine/index.js');
@@ -3764,6 +3888,17 @@ index 000000000..ec497507c
 +    await releaseKept();
 +    assert.equal(verdicts().length, 1);
 +    assert.equal(posted('/relay/check').length, 1);
++  });
++
++  it('reports turned off and on again: a report from before is not sent for what is kept since', async () => {
++    await failurePending();
++    await setEnv({});
++    arrives(HASH, playFailed(4));
++    await setEnv({ ...ON, ...RELAY });
++    // Known anew, as failed from the first word.
++    arrives(HASH, playFailed(4));
++    await releaseKept();
++    assert.deepEqual(received, []);
 +  });
 +
 +  it('a full check that then finds every article there: the report is not sent, though the engine still says failed', async () => {
@@ -4797,10 +4932,10 @@ index 000000000..ec497507c
 +});
 diff --git a/packages/core/src/usenet/integration/missing-evidence.ts b/packages/core/src/usenet/integration/missing-evidence.ts
 new file mode 100644
-index 000000000..45d057d48
+index 000000000..96224b0b6
 --- /dev/null
 +++ b/packages/core/src/usenet/integration/missing-evidence.ts
-@@ -0,0 +1,832 @@
+@@ -0,0 +1,889 @@
 +import { onEngineMessage } from '../../engine/index.js';
 +import { createLogger } from '../../logging/logger.js';
 +import {
@@ -4900,10 +5035,14 @@ index 000000000..45d057d48
 + * word on it arrives, with nothing waited for. The answer to an import and
 + * the engine's standing messages come separately, in either order: an
 + * answer that arrives after a standing message heard since the import began
-+ * does not replace what that message said. Reading the post and sending
-+ * take time; they change nothing here, and before each request they look
-+ * again at the release's generation, which moves on when it plays again, is
-+ * forgotten, or the engine program exits, at whether its latest word is
++ * does not replace what that message said. Whatever is waited for (the
++ * engine's answer to an import, a description or a check, the post being
++ * read, a request being sent) is begun at a mark, and writes nothing about
++ * the release afterwards if {@link superseded} says the mark has been
++ * passed: the engine has another configuration, the release was forgotten,
++ * or what was known of it has been taken back since. Reading the post and
++ * sending take time; they change nothing here, and before each request they
++ * look again at that, at whether its latest word is
 + * still that it failed as missing, and at the settings: the provider must
 + * still be the one reported about and the destination still set.
 + */
@@ -4916,10 +5055,18 @@ index 000000000..45d057d48
 +  /** The engine configuration it was heard under. */
 +  config: Configuration;
 +  /**
-+   * Moves on when the release plays again, or the engine takes back what it
-+   * said. What a check found before then counts for nothing after.
++   * When, by the clock here, something known of the release was last taken
++   * back: it plays again, or the engine takes back what it said. Nothing
++   * begun before then may write to it, and what a check found before then
++   * counts for nothing after.
 +   */
 +  generation: number;
++  /**
++   * When a check last ended on the release already failed, leaving that
++   * failure unvouched for: an answer asked for before then does not vouch
++   * for it again.
++   */
++  unvouched?: number;
 +  /**
 +   * The check result the engine showed when the generation last moved on:
 +   * it keeps showing it, and it proves nothing until a check is known to
@@ -4987,8 +5134,14 @@ index 000000000..45d057d48
 +const DEAD_MIN = 8;
 +
 +const releases = new Map<string, Release>();
-+/** Counts standing messages as they come. */
-+let standings = 0;
++/**
++ * Counts what happens here, in the order it happens: standing messages,
++ * and each time something is taken back or forgotten.
++ */
++let clock = 0;
++/** When each release was last forgotten, and when all of them were. */
++const forgotten = new Map<string, number>();
++let forgotAll = 0;
 +/** Sends started and not yet finished, for the test hook that waits on them. */
 +const working = new Set<Promise<unknown>>();
 +let engineForTests: (() => ReportEngine | undefined) | undefined;
@@ -5087,7 +5240,7 @@ index 000000000..45d057d48
 +      };
 +  if (releases.size >= RELEASES_MAX) {
 +    const oldest = releases.keys().next().value;
-+    if (oldest !== undefined) releases.delete(oldest);
++    if (oldest !== undefined) forgetRelease(oldest);
 +  }
 +  releases.set(nzbHash, release);
 +  return { release, before };
@@ -5155,7 +5308,10 @@ index 000000000..45d057d48
 +  // failure since is this configuration's; a check that ends on a release
 +  // already failed leaves that failure unvouched for.
 +  if (!failedNow) release.clear = true;
-+  else if (known && failedBefore) release.clear = false;
++  else if (known && failedBefore) {
++    release.clear = false;
++    release.unvouched = ++clock;
++  }
 +  if (completed && !!c && missing === c.sampled && missing >= DEAD_MIN) {
 +    release.dead = result;
 +  } else if (release.dead !== result) {
@@ -5169,7 +5325,7 @@ index 000000000..45d057d48
 +  // and reports of it still on their way are not sent. Nor does anything
 +  // a check found before count from here on.
 +  if (release.plays || present || fewer || unfailed) {
-+    release.generation++;
++    release.generation = ++clock;
 +    release.foundAt = undefined;
 +    release.dead = undefined;
 +    release.gone = false;
@@ -5192,22 +5348,56 @@ index 000000000..45d057d48
 + * which says nothing when one starts: only that it ended. Called before
 + * asking, as the end can be heard of before the request returns.
 + */
-+export function noteCheckAsked(nzbHash: string): void {
++export function noteCheckAsked(nzbHash: string): Mark {
++  const asked = mark();
 +  const found = kept(nzbHash, {
 +    holes: Number.POSITIVE_INFINITY,
 +    checking: true,
 +  });
-+  if (!found) return;
++  if (!found) return asked;
 +  const { release } = found;
 +  // One already known to run stays so: only it can end until the engine
 +  // takes this request.
 +  release.checking = true;
++  return asked;
 +}
 +
-+/** The engine took the request for a check: it runs until a word says not. */
-+export function noteCheckAccepted(nzbHash: string): void {
++/**
++ * The engine took the request for a check, asked at `asked`: it runs until
++ * a word says not.
++ */
++export function noteCheckAccepted(nzbHash: string, asked: Mark): void {
++  if (superseded(nzbHash, asked)) return;
 +  const release = releases.get(nzbHash);
 +  if (release?.checking) release.sure = true;
++}
++
++/** A moment here, and the configuration the engine had at it. */
++export interface Mark {
++  at: number;
++  config: Configuration | undefined;
++}
++
++function mark(): Mark {
++  return { at: clock, config: configuration() };
++}
++
++/**
++ * Whether something begun at `since` and waited for has been overtaken,
++ * so that it may write nothing about the release and send nothing: the
++ * engine has another configuration now, the release was forgotten (or,
++ * given `release`, that is no longer what is kept for it), or something
++ * known of it has been taken back. Everything here that writes or sends
++ * after waiting asks this first.
++ */
++function superseded(hash: string, since: Mark, release?: Release): boolean {
++  if (configuration() !== since.config) return true;
++  if (forgotAll > since.at || (forgotten.get(hash) ?? 0) > since.at) {
++    return true;
++  }
++  const known = releases.get(hash);
++  if (release && known !== release) return true;
++  return !!known && known.generation > since.at;
 +}
 +
 +/**
@@ -5220,8 +5410,16 @@ index 000000000..45d057d48
 +
 +/** A release going away, or all of them: what was known goes too. */
 +export function forgetRelease(nzbHash?: string): void {
++  if (nzbHash !== undefined && forgotten.size < RELEASES_MAX) {
++    releases.delete(nzbHash);
++    forgotten.set(nzbHash, ++clock);
++    return;
++  }
++  // All of them, or too many one by one to keep count of.
 +  if (nzbHash === undefined) releases.clear();
 +  else releases.delete(nzbHash);
++  forgotten.clear();
++  forgotAll = ++clock;
 +}
 +
 +/**
@@ -5231,8 +5429,8 @@ index 000000000..45d057d48
 + * otherwise. The retention relay is asked for a repair when `repair` (the
 + * evidence is new). The post is read from `xml`, or else from the engine's
 + * kept copy; nothing is sent when it cannot be read, or not under the
-+ * release's hash, or once the release has left the generation it was in
-+ * when this was called.
++ * release's hash, or once what `since` marks (by default, this call) has
++ * been {@link superseded}.
 + */
 +function send(
 +  nzbHash: string,
@@ -5249,11 +5447,10 @@ index 000000000..45d057d48
 +    holes: number;
 +    xml?: Buffer | string;
 +  },
-+  generation = release.generation
++  since = mark()
 +): void {
 +  const live = () =>
-+    releases.get(nzbHash) === release &&
-+    release.generation === generation &&
++    !superseded(nzbHash, since, release) &&
 +    reported()?.config === release.config;
 +  // Whether a file that would be played has a hole, once the engine has
 +  // been asked for the release as it stands.
@@ -5326,10 +5523,10 @@ index 000000000..45d057d48
 +  // to it, however that came about.
 +  nameRelease(nzbHash);
 +  const heard = word(nzbHash, damage);
-+  standings++;
++  clock++;
 +  if (!heard) return;
 +  const { release, grew, completed } = heard;
-+  release.standingAt = standings;
++  release.standingAt = clock;
 +  if (grew) release.foundAt = Date.now();
 +  const found =
 +    release.foundAt !== undefined &&
@@ -5352,8 +5549,8 @@ index 000000000..45d057d48
 +export interface ImportEvidence {
 +  hash: string;
 +  release: Release;
-+  /** The release's generation, and the count of words on it, at the answer. */
-+  generation: number;
++  /** When the answer was taken in, and the count of words on the release then. */
++  since: Mark;
 +  words: number;
 +  holes: number;
 +  /** The engine's answer shows the import failed for missing articles. */
@@ -5463,36 +5660,34 @@ index 000000000..45d057d48
 +  );
 +}
 +
-+/** Where things stood when the engine was asked to describe a release. */
-+function asking(): { since: number; config: Configuration | undefined } {
-+  return { since: standings, config: configuration() };
-+}
-+
 +/**
 + * The engine's description of a release, asked for at `asked`, taken as a
-+ * word on it. Undefined, with nothing kept, when the engine was given
-+ * another configuration meanwhile. `overtaken`: a standing message heard
-+ * since is the later word and was left as it stands. Either way, a
-+ * description that does not say "failed" shows the release was not failed
-+ * under this configuration.
++ * word on it. Undefined, with nothing written, when the answer has been
++ * {@link superseded} since it was asked for. `overtaken`: a standing
++ * message heard since is the later word and was left as it stands. Either
++ * way, a description that does not say "failed" shows the release was not
++ * failed under this configuration, unless a check has since left a failure
++ * of it unvouched for (`vouches` is then false).
 + */
 +function answered(
 +  answer: EngineRelease,
-+  asked: ReturnType<typeof asking>
-+): { release: Release; overtaken: boolean } | undefined {
++  asked: Mark
++): { release: Release; overtaken: boolean; vouches: boolean } | undefined {
 +  nameRelease(answer.hash);
-+  if (configuration() !== asked.config) {
-+    releases.delete(answer.hash);
++  const known = releases.get(answer.hash);
++  if (superseded(answer.hash, asked)) {
++    // The answer is dropped. What is kept for the release stays as it is:
++    // it may have been heard since, under the configuration there is now.
 +    return undefined;
 +  }
-+  const known = releases.get(answer.hash);
-+  const overtaken = !!known && (known.standingAt ?? 0) > asked.since;
++  const overtaken = !!known && (known.standingAt ?? 0) > asked.at;
 +  const release = overtaken
 +    ? known
 +    : word(answer.hash, answer.damage)?.release;
 +  if (!release) return undefined;
-+  if (answer.damage?.verdict !== 'failed') release.clear = true;
-+  return { release, overtaken };
++  const vouches = (release.unvouched ?? 0) <= asked.at;
++  if (vouches && answer.damage?.verdict !== 'failed') release.clear = true;
++  return { release, overtaken, vouches };
 +}
 +
 +/**
@@ -5503,7 +5698,7 @@ index 000000000..45d057d48
 +export async function describedBefore<R extends EngineRelease | undefined>(
 +  get: () => Promise<R>
 +): Promise<R> {
-+  const asked = asking();
++  const asked = mark();
 +  const answer = await get();
 +  if (answer) answered(answer, asked);
 +  return answer;
@@ -5528,7 +5723,7 @@ index 000000000..45d057d48
 +  nzbHash: string,
 +  add: () => Promise<R>
 +): Promise<{ release: R; evidence: ImportEvidence | undefined }> {
-+  const asked = asking();
++  const asked = mark();
 +  // Nothing has named the release to the engine before: it holds no
 +  // standing for it, and whatever it says of it now it found from here on.
 +  const first = nameRelease(nzbHash);
@@ -5543,7 +5738,7 @@ index 000000000..45d057d48
 +  // An import the engine ran now, of a release it knew nothing of, under
 +  // the configuration it still has: a failure it tells of is this
 +  // configuration's, already there in its answer or not.
-+  if (heard && first && ranNow) heard.release.clear = true;
++  if (heard?.vouches && first && ranNow) heard.release.clear = true;
 +  // Nothing missing, or rebuilt since: nothing to report or to keep.
 +  if (!heard || !ranNow || heard.release.plays) {
 +    return { release: answer, evidence: undefined };
@@ -5556,7 +5751,7 @@ index 000000000..45d057d48
 +    evidence: {
 +      hash: answer.hash,
 +      release,
-+      generation: release.generation,
++      since: mark(),
 +      words: release.words,
 +      holes: release.holes,
 +      refusedAsMissing: refusedAsMissing(answer),
@@ -5583,12 +5778,7 @@ index 000000000..45d057d48
 +  const { evidence } = input;
 +  if (!evidence) return;
 +  const { release, hash } = evidence;
-+  if (
-+    releases.get(hash) !== release ||
-+    release.generation !== evidence.generation
-+  ) {
-+    return;
-+  }
++  if (superseded(hash, evidence.since, release)) return;
 +  const refused = input.failed && evidence.refusedAsMissing;
 +  // The refusal is the release's latest word unless the engine has said
 +  // something of it since the import began. Otherwise what the engine said
@@ -5610,7 +5800,7 @@ index 000000000..45d057d48
 +      holes: evidence.holes,
 +      xml: input.xml,
 +    },
-+    evidence.generation
++    evidence.since
 +  );
 +}
 +
@@ -5625,7 +5815,9 @@ index 000000000..45d057d48
 +
 +export function resetMissingEvidenceForTests(): void {
 +  releases.clear();
-+  standings = 0;
++  forgotten.clear();
++  forgotAll = 0;
++  clock = 0;
 +  forgetNamedReleasesForTests();
 +}
 +
@@ -5665,7 +5857,7 @@ index e12f3c097..ccbb6c4e6 100644
        opts.depth === 'sample'
          ? appConfig.usenet.recheck.sampleSegments
 diff --git a/packages/core/src/usenet/integration/standing.ts b/packages/core/src/usenet/integration/standing.ts
-index 50c27ea25..a17130bb4 100644
+index 50c27ea25..ceee4991c 100644
 --- a/packages/core/src/usenet/integration/standing.ts
 +++ b/packages/core/src/usenet/integration/standing.ts
 @@ -13,8 +13,18 @@ import {
@@ -5742,11 +5934,11 @@ index 50c27ea25..a17130bb4 100644
    forHash.add(resolve);
    // Marked before asking, as the verdict can come back before the answer does.
    checking.set(nzbHash, Date.now());
-+  noteCheckAsked(nzbHash);
++  const asked = noteCheckAsked(nzbHash);
    let timer: NodeJS.Timeout | undefined;
    try {
      await engine.check(nzbHash, opts.samples);
-+    noteCheckAccepted(nzbHash);
++    noteCheckAccepted(nzbHash, asked);
      return await Promise.race([
        settled,
        new Promise<undefined>((r) => {
