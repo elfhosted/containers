@@ -2225,7 +2225,7 @@ index 87c9d234c..03d3dff11 100644
  
    /** Bytes on disk: the article cache, kept NZBs with their records, and rebuilt articles. */
 diff --git a/packages/core/src/usenet/engine/host.ts b/packages/core/src/usenet/engine/host.ts
-index 1176813c5..2143391dc 100644
+index 1176813c5..7796ec3b9 100644
 --- a/packages/core/src/usenet/engine/host.ts
 +++ b/packages/core/src/usenet/engine/host.ts
 @@ -7,7 +7,11 @@ import {
@@ -2250,14 +2250,15 @@ index 1176813c5..2143391dc 100644
    outcome?: EngineRunState;
  }
  
-@@ -71,6 +77,17 @@ export function runningUsenetEngine(): UsenetEngine | undefined {
+@@ -71,6 +77,18 @@ export function runningUsenetEngine(): UsenetEngine | undefined {
    return current()?.engine;
  }
  
 +/**
 + * The providers the running program was last configured with. Undefined
 + * while it is not running, a configuration is being pushed, or the last one
-+ * was refused.
++ * was refused. Each configuration the program takes has a list of its own:
++ * the same list returned twice means no configuration was pushed between.
 + */
 +export function appliedUsenetProviders():
 +  | UsenetEngineConfig['providers']
@@ -2268,7 +2269,7 @@ index 1176813c5..2143391dc 100644
  /** Where the usenet engine stands, without starting it. */
  export function usenetEngineState(): EngineRunState {
    if (usenetEngineConfig().providers.length === 0) return { state: 'off' };
-@@ -87,6 +104,7 @@ export function onReleaseStanding(
+@@ -87,6 +105,7 @@ export function onReleaseStanding(
  /** `wasOn`: it was configured before, so having no providers now stops it. */
  function configure(h: Held, wasOn = false): Promise<boolean> {
    const config = usenetEngineConfig();
@@ -2276,7 +2277,7 @@ index 1176813c5..2143391dc 100644
    if (config.providers.length === 0) {
      h.outcome = undefined;
      return wasOn
-@@ -99,6 +117,7 @@ function configure(h: Held, wasOn = false): Promise<boolean> {
+@@ -99,6 +118,7 @@ function configure(h: Held, wasOn = false): Promise<boolean> {
    return h.engine.configure(config).then(
      () => {
        h.outcome = { state: 'running' };
@@ -2447,10 +2448,10 @@ index 65f1a7c9c..7fe30edbd 100644
  async function importedFiles(
 diff --git a/packages/core/src/usenet/integration/missing-evidence.test.ts b/packages/core/src/usenet/integration/missing-evidence.test.ts
 new file mode 100644
-index 000000000..ccf67ad60
+index 000000000..aaf4dc9e4
 --- /dev/null
 +++ b/packages/core/src/usenet/integration/missing-evidence.test.ts
-@@ -0,0 +1,1328 @@
+@@ -0,0 +1,1457 @@
 +import assert from 'node:assert/strict';
 +import { createHash } from 'node:crypto';
 +import { after, afterEach, before, beforeEach, describe, it, mock } from 'node:test';
@@ -2839,6 +2840,15 @@ index 000000000..ccf67ad60
 +    applied = [B];
 +    await standing(HASH, checkedFailed(13));
 +    assert.deepEqual(received, []);
++    // Nor one that began under an earlier configuration with the same
++    // provider.
++    await standing(HASH, CHECKING);
++    applied = [{ ...B }];
++    await standing(HASH, checkedFailed(14));
++    assert.deepEqual(received, []);
++    // What that configuration's own check then finds is reported.
++    await checked(HASH, checkedFailed(15));
++    assert.equal(verdicts().length, 1);
 +  });
 +
 +  it('a check that could trust no STAT answer and fetched a sample instead is reported like any other', async () => {
@@ -3379,14 +3389,39 @@ index 000000000..ccf67ad60
 +describe('an import whose answer and standing messages cross', () => {
 +  /** A playable import the engine answered while its check still ran. */
 +  const answered = () => release({ streamable: true, damage: CHECKING, files: [file(0)] });
-+  async function imported(r: any, during: () => void = () => {}) {
++  async function imported(r: any, during: () => void = () => {}, failed = false) {
 +    const { evidence: found } = await addNoted(HASH, async () => {
 +      during();
 +      return answers(r);
 +    });
-+    evidence.reportImportDamage({ evidence: found, releaseKey: WD1, xml: XML, failed: false });
++    evidence.reportImportDamage({ evidence: found, releaseKey: WD1, xml: XML, failed });
 +    await settle();
 +  }
++  /** The import's answer, read before the engine said more: a dead post, refused. */
++  const refusal = () => release({ ...DEAD, files: [file(0, 'article_not_found')] });
++
++  it('a refusal alone is a verdict', async () => {
++    await imported(refusal(), () => {}, true);
++    assert.equal(verdicts().length, 1);
++  });
++
++  it('a refusal that arrives after the engine said the release plays, damaged, is no verdict', async () => {
++    const plays = damage({ verdict: 'degraded', holes: [[0, 0, 15]] });
++    await imported(refusal(), () => arrives(HASH, plays), true);
++    assert.deepEqual(verdicts(), []);
++    // The engine's word is still the last: nothing new in hearing it again.
++    await standing(HASH, plays);
++    assert.deepEqual(verdicts(), []);
++  });
++
++  it('a refusal that arrives after the engine said a rebuild is running is no verdict', async () => {
++    const rebuilding = playFailed(15, { repair: REBUILDING });
++    await imported(refusal(), () => arrives(HASH, rebuilding), true);
++    assert.deepEqual(verdicts(), []);
++    // The rebuild failing is the verdict, on the import's evidence.
++    await standing(HASH, playFailed(15, { repair: REBUILD_FAILED }));
++    assert.equal(verdicts().length, 1);
++  });
 +
 +  beforeEach(async () => {
 +    await setEnv({ ...ON, ...RELAY });
@@ -3497,6 +3532,32 @@ index 000000000..ccf67ad60
 +  it('sends nothing unless the listed host is the only provider the engine has', async () => {
 +    applied = [A, B];
 +    await recheckEntry(row(), { engine: rechecking(checkedFailed()), depth: 'full' });
++    await settle();
++    assert.deepEqual(received, []);
++  });
++
++  it('a check asked under one configuration and ended under another proves nothing', async () => {
++    await setEnv({ ...ON, ...RELAY });
++    // The same provider, in a configuration pushed while the check ran.
++    const again = rechecking(checkedFailed());
++    const check = again.check;
++    again.check = async (hash: string) => {
++      await check(hash);
++      applied = [{ ...B }];
++    };
++    await recheckEntry(row(), { engine: again, depth: 'full' });
++    await settle();
++    assert.deepEqual(received, []);
++    // Asked while another provider was configured, ended under the listed one.
++    evidence.resetMissingEvidenceForTests();
++    applied = [A];
++    const other = rechecking(checkedFailed(13));
++    const check2 = other.check;
++    other.check = async (hash: string) => {
++      await check2(hash);
++      applied = [B];
++    };
++    await recheckEntry(row(), { engine: other, depth: 'full' });
 +    await settle();
 +    assert.deepEqual(received, []);
 +  });
@@ -3648,6 +3709,75 @@ index 000000000..ccf67ad60
 +    assert.deepEqual(posted('/relay/signal'), []);
 +  });
 +
++  it('the same provider configured anew while the post is read: nothing is sent', async () => {
++    await whileReading(() => {
++      applied = [{ ...B }];
++    });
++    assert.deepEqual(received, []);
++  });
++
++  it('the same provider configured anew while the relay is asked: no ids are sent', async () => {
++    await whileChecking(() => {
++      applied = [{ ...B }];
++    });
++    assert.deepEqual(posted('/relay/signal'), []);
++  });
++
++  describe('around an import', () => {
++    const holed = () => release({ ...DEAD, files: [file(0, 'article_not_found')] });
++    beforeEach(() => evidence.resetMissingEvidenceForTests());
++
++    /** `switched` is made while the engine has the NZB; `after`, once it has answered. */
++    async function imported(switched: () => void, after: () => void = () => {}) {
++      const { evidence: found } = await addNoted(HASH, async () => {
++        switched();
++        return answers(holed());
++      });
++      after();
++      evidence.reportImportDamage({ evidence: found, releaseKey: WD1, xml: XML, failed: true });
++      await settle();
++    }
++
++    it('sends everything when nothing changes', async () => {
++      await imported(() => {});
++      assert.equal(verdicts().length, 1);
++      assert.equal(posted('/relay/signal').length, 1);
++    });
++
++    it('handed over under another provider, answered under the listed one: nothing is sent', async () => {
++      applied = [A];
++      await imported(() => {
++        applied = [B];
++      });
++      assert.deepEqual(received, []);
++    });
++
++    it('the same provider configured anew while the engine has the NZB: nothing is sent', async () => {
++      await imported(() => {
++        applied = [{ ...B }];
++      });
++      assert.deepEqual(received, []);
++    });
++
++    it('a configuration being pushed when the NZB is handed over: nothing is sent', async () => {
++      applied = undefined;
++      await imported(() => {
++        applied = [B];
++      });
++      assert.deepEqual(received, []);
++    });
++
++    it('configured anew between the answer and the report: nothing is sent', async () => {
++      await imported(
++        () => {},
++        () => {
++          applied = [{ ...B }];
++        }
++      );
++      assert.deepEqual(received, []);
++    });
++  });
++
 +  it('the relay itself looks again at its settings before sending ids', async () => {
 +    const post = await reports.readNamedPost(XML, HASH, true);
 +    const ask = async (change: Record<string, string>) => {
@@ -3781,10 +3911,10 @@ index 000000000..ccf67ad60
 +});
 diff --git a/packages/core/src/usenet/integration/missing-evidence.ts b/packages/core/src/usenet/integration/missing-evidence.ts
 new file mode 100644
-index 000000000..54eab0394
+index 000000000..d71143ff0
 --- /dev/null
 +++ b/packages/core/src/usenet/integration/missing-evidence.ts
-@@ -0,0 +1,532 @@
+@@ -0,0 +1,559 @@
 +import { onEngineMessage } from '../../engine/index.js';
 +import { createLogger } from '../../logging/logger.js';
 +import {
@@ -3821,7 +3951,10 @@ index 000000000..54eab0394
 + * provider's own answer. The engine counts an article missing only when a
 + * provider it asked said so, and it is restarted, forgetting what it held,
 + * when its providers change. With any other set of providers nothing here
-+ * is kept or sent.
++ * is kept or sent. What is kept for a release belongs to the configuration
++ * the engine had when it was heard: nothing is carried over to a later
++ * one, though it name the same provider, and an import handed to the engine
++ * under one configuration and answered under another is no evidence.
 + *
 + * Missing, not unreadable. The engine's holes, and the count of missing
 + * articles in a check's result, are articles a provider answered as not
@@ -3860,6 +3993,8 @@ index 000000000..54eab0394
 +interface Release {
 +  /** The provider the release's evidence is about. */
 +  host: string;
++  /** The engine configuration it was heard under. */
++  config: Configuration;
 +  /** Moves on when the release plays again. */
 +  generation: number;
 +  /** How many words on the release there have been. */
@@ -3912,18 +4047,27 @@ index 000000000..54eab0394
 +}
 +
 +/**
-+ * The provider reports are about: the only one the running engine is
-+ * configured with, when its host is listed. Undefined otherwise, and while
-+ * nothing would be sent anyway.
++ * One configuration the engine took, known by its list of providers: each
++ * has a list of its own.
 + */
-+function reportedHost(): string | undefined {
++type Configuration = UsenetEngineConfig['providers'];
++
++/** The configuration the engine runs with now, if it has taken one. */
++function configuration(): Configuration | undefined {
++  return providersForTests ? providersForTests() : appliedUsenetProviders();
++}
++
++/**
++ * The provider reports are about, and the configuration it is in: the only
++ * provider the running engine is configured with, when its host is listed.
++ * Undefined otherwise, and while nothing would be sent anyway.
++ */
++function reported(): { host: string; config: Configuration } | undefined {
 +  if (!healthReportsEnabled() && !relayActive()) return undefined;
-+  const providers = providersForTests
-+    ? providersForTests()
-+    : appliedUsenetProviders();
-+  if (providers?.length !== 1) return undefined;
-+  const host = providers[0].host.trim().toLowerCase();
-+  return host && relayHosts().has(host) ? host : undefined;
++  const config = configuration();
++  if (config?.length !== 1) return undefined;
++  const host = config[0].host.trim().toLowerCase();
++  return host && relayHosts().has(host) ? { host, config } : undefined;
 +}
 +
 +/** Articles the engine holds as missing on every provider. */
@@ -3958,16 +4102,18 @@ index 000000000..54eab0394
 +  nzbHash: string,
 +  fresh: Pick<Release, 'holes' | 'checking'>
 +): { release: Release; before: boolean } | undefined {
-+  const host = reportedHost();
++  const now = reported();
 +  const known = releases.get(nzbHash);
 +  releases.delete(nzbHash);
-+  if (!host) return undefined;
-+  // What was known under another provider is not carried over.
-+  const before = known?.host === host;
++  if (!now) return undefined;
++  const { host, config } = now;
++  // What was known under another configuration is not carried over.
++  const before = known?.config === config;
 +  const release = before
 +    ? known
 +    : {
 +        host,
++        config,
 +        generation: 0,
 +        words: 0,
 +        failed: false,
@@ -4056,7 +4202,7 @@ index 000000000..54eab0394
 +/** The engine took the request for a check: it runs until a word says not. */
 +export function noteCheckAccepted(nzbHash: string): void {
 +  const release = releases.get(nzbHash);
-+  if (release?.checking && release.host === reportedHost()) release.sure = true;
++  if (release?.checking) release.sure = true;
 +}
 +
 +/** A release going away, or all of them: what was known goes too. */
@@ -4095,7 +4241,7 @@ index 000000000..54eab0394
 +  const live = () =>
 +    releases.get(nzbHash) === release &&
 +    release.generation === generation &&
-+    reportedHost() === release.host;
++    reported()?.config === release.config;
 +  const health = () =>
 +    input.failed && release.failed && healthReportsEnabled();
 +  const relay = input.repair && relayActive();
@@ -4183,6 +4329,11 @@ index 000000000..54eab0394
 +  holes: number;
 +  /** The engine's answer shows the import failed for missing articles. */
 +  refusedAsMissing: boolean;
++  /**
++   * A standing message heard since the import began was left as the
++   * release's last word: the answer, and a refusal read from it, is older.
++   */
++  overtaken: boolean;
 +}
 +
 +/**
@@ -4218,18 +4369,21 @@ index 000000000..54eab0394
 + * The engine's standing messages do not wait for the answer. One heard
 + * since `add` was called is the later word and is left as it stands; for an
 + * import the engine ran now, the holes it tells of were found now too.
++ *
++ * An import is the work of the configuration the engine had when `add` was
++ * called. If it has another when the answer comes, the answer is a word on
++ * the release and nothing more.
 + */
 +export async function importWithEvidence<R extends EngineRelease>(
 +  nzbHash: string,
 +  add: () => Promise<R>
 +): Promise<{ release: R; evidence: ImportEvidence | undefined }> {
 +  const since = standings;
++  const config = configuration();
 +  const answer = await add();
++  const sameConfig = configuration() === config;
 +  const known = releases.get(answer.hash);
-+  const overtaken =
-+    !!known &&
-+    (known.standingAt ?? 0) > since &&
-+    known.host === reportedHost();
++  const overtaken = !!known && (known.standingAt ?? 0) > since;
 +  const release = overtaken
 +    ? known
 +    : word(answer.hash, answer.damage)?.release;
@@ -4240,7 +4394,7 @@ index 000000000..54eab0394
 +    answer.hash === nzbHash &&
 +    reportEngine()?.timesDescribed(nzbHash) === 1;
 +  // Nothing missing, or rebuilt since: nothing to report or to keep.
-+  if (!release || !ranNow || release.plays) {
++  if (!release || !ranNow || !sameConfig || release.plays) {
 +    return { release: answer, evidence: undefined };
 +  }
 +  // Kept for a verdict that comes later.
@@ -4254,6 +4408,7 @@ index 000000000..54eab0394
 +      words: release.words,
 +      holes: release.holes,
 +      refusedAsMissing: refusedAsMissing(answer),
++      overtaken,
 +    },
 +  };
 +}
@@ -4283,14 +4438,16 @@ index 000000000..54eab0394
 +  }
 +  const refused = input.failed && evidence.refusedAsMissing;
 +  // The refusal is the release's latest word unless the engine has said
-+  // something of it since.
-+  if (refused && release.words === evidence.words) release.failed = true;
++  // something of it since the import began. Otherwise what the engine said
++  // stands, and is a verdict only if it says the release failed as missing.
++  const latest = !evidence.overtaken && release.words === evidence.words;
++  if (refused && latest) release.failed = true;
 +  send(
 +    hash,
 +    release,
 +    {
 +      releaseKey: input.releaseKey,
-+      failed: refused || release.failed,
++      failed: release.failed,
 +      repair: true,
 +      holes: evidence.holes,
 +      xml: input.xml,
