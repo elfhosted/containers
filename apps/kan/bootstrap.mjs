@@ -20,7 +20,9 @@ if (!process.env.KAN_API_URL) {
   const port = process.env.API_PORT || "4000";
   const url = `http://127.0.0.1:${port}`;
   const api = spawn(process.execPath, ["/app/api/main.mjs"], {
-    env: { ...process.env, API_PORT: port },
+    // Migrations were already applied by /entrypoint.sh; upstream's own runner
+    // looks for a folder this image does not ship.
+    env: { ...process.env, API_PORT: port, RUN_MIGRATIONS: "false" },
     stdio: "inherit",
   });
   // Exit with the API so the container restarts instead of serving without one.
@@ -28,9 +30,11 @@ if (!process.env.KAN_API_URL) {
   process.on("exit", () => api.kill());
   process.env.KAN_API_URL = url;
 
-  // Wait (up to 60s) for the API before taking web requests.
-  for (let i = 0; i < 120; i++) {
-    const ok = await fetch(`${url}/health`).then(
+  // Wait (up to 60s overall, 2s per request) for the API before taking web
+  // requests.
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline) {
+    const ok = await fetch(`${url}/health`, { signal: AbortSignal.timeout(2_000) }).then(
       (r) => r.ok,
       () => false,
     );

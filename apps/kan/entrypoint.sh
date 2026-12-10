@@ -36,6 +36,7 @@ case "${mode}" in
   api)
     require_auth_secret
     migrate
+    export RUN_MIGRATIONS=false
     exec node /app/api/main.mjs
     ;;
   web)
