@@ -2526,10 +2526,10 @@ index 65f1a7c9c..7fe30edbd 100644
  async function importedFiles(
 diff --git a/packages/core/src/usenet/integration/missing-evidence.test.ts b/packages/core/src/usenet/integration/missing-evidence.test.ts
 new file mode 100644
-index 000000000..656f5c997
+index 000000000..bd2135201
 --- /dev/null
 +++ b/packages/core/src/usenet/integration/missing-evidence.test.ts
-@@ -0,0 +1,2544 @@
+@@ -0,0 +1,2757 @@
 +import assert from 'node:assert/strict';
 +import { createHash } from 'node:crypto';
 +import { after, afterEach, before, beforeEach, describe, it, mock } from 'node:test';
@@ -3989,6 +3989,68 @@ index 000000000..656f5c997
 +    assert.deepEqual(received, []);
 +  });
 +
++  describe('shows a check ended since, with every article there', () => {
++    const full = (missing: number) => ({ sampled: 40, total: 40, missing, complete: true, fallback: false });
++
++    it('a check heard to be running: nothing is sent, and the failure is taken back', async () => {
++      await setEnv({ ...ON, ...RELAY });
++      await heardWhile(playFailed(4, { checking: true }), playFailed(4, { checked: full(0) }));
++      assert.deepEqual(received, []);
++      // The engine goes on saying failed, with its old holes.
++      await standing(HASH, playFailed(4, { checked: full(0) }));
++      assert.deepEqual(received, []);
++    });
++
++    it('a check never heard to start: nothing is sent', async () => {
++      await setEnv({ ...ON, ...RELAY });
++      await heardWhile(playFailed(4), playFailed(4, { checked: full(0) }));
++      assert.deepEqual(received, []);
++    });
++
++    it('a check that did not ask for every article takes nothing back', async () => {
++      await heardWhile(playFailed(4), playFailed(4, { checked: { ...full(0), sampled: 8 } }));
++      assert.equal(verdicts().length, 1);
++    });
++
++    it('the same result as was shown before is no new check', async () => {
++      evidence.forgetRelease(HASH);
++      await standing(HASH, damage({ verdict: 'degraded', holes: [[0, 0, 3]], checked: full(0) }));
++      await heardWhile(playFailed(4, { checked: full(0) }), playFailed(4, { checked: full(0) }));
++      assert.equal(verdicts().length, 1);
++    });
++
++    it('heard of in a description asked for meanwhile: nothing is sent', async () => {
++      keptHeld = [];
++      arrives(HASH, playFailed(4));
++      await until(() => keptHeld!.length === 1);
++      await evidence.describedBefore(async () =>
++        answers(release({ kept: true, damage: playFailed(4, { checked: full(0) }), files: [file(0)] }))
++      );
++      await releaseKept();
++      assert.deepEqual(received, []);
++    });
++  });
++
++  it('a word that shows a new result of a check never heard to start finds nothing by it', async () => {
++    const all = { sampled: 40, total: 40, missing: 40, complete: true, fallback: false };
++    const dead = { ...checkedFailed(), holes: [[0, 0, 3]], checked: all };
++    evidence.forgetRelease(HASH);
++    // Failed from the first word: only a check known to have run could make it a verdict.
++    await standing(HASH, playFailed(2));
++    await heardWhile(dead, dead);
++    assert.deepEqual(verdicts(), []);
++  });
++
++  it('a refusal no longer the latest word is not put back by what the engine shows', async () => {
++    evidence.forgetRelease(HASH);
++    // Imported and found dead, with nothing reported of it.
++    await addNoted(HASH, async () => answers(release({ ...DEAD })));
++    const failed = { verdict: 'failed', why: 'too many articles missing', holes: [[0, 0, 15]] };
++    // The engine then says it failed; asked, it shows articles it could not decode as well.
++    await heardWhile(damage(failed), damage({ ...failed, lost: 2 }));
++    assert.deepEqual(verdicts(), []);
++  });
++
 +  it('shows no damage at all: nothing is sent', async () => {
 +    await heardWhile(playFailed(4), null as any);
 +    assert.deepEqual(received, []);
@@ -4368,14 +4430,165 @@ index 000000000..656f5c997
 +    });
 +  });
 +
-+  it('a file posted in pieces, listed by the whole, with a hole in its first piece: a verdict', async () => {
-+    listed = [
-+      { ...file(0, null, 'film.mkv.001', 'other'), size: 20_000, streamable: false, selector: null, inner: [{ path: 'film.mkv', size: 40_000, category: 'video', format: 'matroska', streamable: true, reason: null, selector: 'film.mkv' }] },
-+      { ...file(1, null, 'film.mkv.002', 'other'), size: 20_000, streamable: false, selector: null },
++  describe('more than one archive in a release', () => {
++    const film = { path: 'film.mkv', size: 60_000, category: 'video', format: 'matroska', streamable: true, reason: null, selector: 'film.mkv' };
++    const text = { path: 'notes.txt', size: 900, category: 'other', format: 'txt', streamable: false, reason: null, selector: null };
++    const volume = (index: number, name: string, inner: any[] = [], error: string | null = null) =>
++      ({ ...file(index, error, name, 'archive'), size: 20_000, streamable: false, selector: null, inner });
++    /** The film in three volumes, then another archive with no film in it. */
++    const two = (others: any[]) => [
++      volume(0, 'film.part01.rar', [film]),
++      volume(1, 'film.part02.rar'),
++      volume(2, 'film.part03.rar'),
++      ...others,
 +    ];
-+    await standing(HASH, damage({ verdict: 'degraded', holes: [[0, 0, 1]] }));
-+    await standing(HASH, playFailed(0, { holes: [[0, 0, 3]] }));
-+    assert.equal(verdicts().length, 1);
++    const extras = (inner: any[]) => [volume(3, 'extras.rar', inner), volume(4, 'extras.r00'), volume(5, 'extras.r01')];
++    async function failsAt(at: number) {
++      evidence.forgetRelease(HASH);
++      await standing(HASH, damage({ verdict: 'degraded', holes: [[at, 0, 1]] }));
++      await standing(HASH, playFailed(0, { holes: [[at, 0, 3]] }));
++    }
++
++    it('holes only in the archive that holds no file to play: none', async () => {
++      for (const inner of [[text], [{ ...film, path: 'clip.mkv', streamable: false, reason: 'archive_compressed', selector: null }], []]) {
++        listed = two(extras(inner));
++        for (const at of [3, 4, 5]) await failsAt(at);
++      }
++      assert.deepEqual(verdicts(), []);
++    });
++
++    for (const at of [0, 1, 2]) {
++      it(`a hole only in volume ${at + 1} of the archive that holds the film: a verdict`, async () => {
++        listed = two(extras([text]));
++        await failsAt(at);
++        assert.equal(verdicts().length, 1);
++      });
++    }
++
++    it('a volume whose archive cannot be told from its name: none, and the first volume alone still counts', async () => {
++      listed = [volume(0, 'k3j2h1', [film]), volume(1, 'p9o8i7'), volume(2, 'film.part02.rar')];
++      await failsAt(1);
++      await failsAt(2);
++      assert.deepEqual(verdicts(), []);
++      await failsAt(0);
++      assert.equal(verdicts().length, 1);
++    });
++
++    it('an archive that could not be opened counts by itself, not for another', async () => {
++      // The film's archive opened; the other lost a first article.
++      const files = two([volume(3, 'extras.rar', [], 'article_not_found'), volume(4, 'extras.r00')]);
++      assert.deepEqual([...evidence.playedFiles(release({ files }))], [0, 1, 2, 3, 4]);
++      // Opened, with nothing to play in it, and a later volume gone.
++      const opened = two([volume(3, 'extras.rar', [text]), volume(4, 'extras.r00', [], 'article_not_found')]);
++      assert.deepEqual([...evidence.playedFiles(release({ files: opened }))], [0, 1, 2]);
++      // A volume alone that lost nothing, of an archive unknown: not counted.
++      const alone = [volume(0, 'k3j2h1', [], 'article_not_found'), volume(1, 'p9o8i7')];
++      assert.deepEqual([...evidence.playedFiles(release({ files: alone }))], [0]);
++    });
++
++    it('groups volumes as their names say, and no further', () => {
++      const sets = (names: string[], inner: Record<number, any[]> = {}) => {
++        const found = evidence.archiveSets(release({ files: names.map((name, i) => volume(i, name, inner[i] ?? [])) }));
++        return names.map((_, i) => found.get(i) ?? null);
++      };
++      // One name, each scheme, whatever the case and the order posted in.
++      assert.deepEqual(sets(['a.r00', 'a.RAR', 'a.r01', 'a.s00']), [[1, 0, 2, 3], [1, 0, 2, 3], [1, 0, 2, 3], [1, 0, 2, 3]]);
++      assert.deepEqual(sets(['a.part2.rar', 'a.part1.rar', 'b.part1.rar', 'b.part2.rar']), [[1, 0], [1, 0], [2, 3], [2, 3]]);
++      assert.deepEqual(sets(['a.7z.001', 'a.7z.002', 'a.7z']), [[2, 0, 1], [2, 0, 1], [2, 0, 1]]);
++      // A rar and a 7z of one name are two archives.
++      assert.deepEqual(sets(['a.rar', 'a.7z']), [[0], [1]]);
++      // A volume posted twice: neither copy counts; if it is the first, nothing does.
++      assert.deepEqual(sets(['a.rar', 'a.r00', 'a.r00', 'a.r01']), [[0, 3], null, null, [0, 3]]);
++      assert.deepEqual(sets(['a.rar', 'a.rar', 'a.r00']), [null, null, null]);
++      // Single volumes under different names that number on from the first.
++      assert.deepEqual(sets(['x.part1.rar', 'y.part2.rar', 'z.part3.rar']), [[0, 1, 2], [0, 1, 2], [0, 1, 2]]);
++      assert.deepEqual(sets(['x.part1.rar', 'z.part3.rar']), [[0], [1]]);
++      assert.deepEqual(sets(['x.rar', 'y.r00']), [[0, 1], [0, 1]]);
++      // An archive cut into numbered pieces; too few are not one.
++      assert.deepEqual(sets(['a.rar.001', 'a.rar.002', 'a.rar.003']), [[0, 1, 2], [0, 1, 2], [0, 1, 2]]);
++      assert.deepEqual(sets(['a.rar.001', 'a.rar.002']), [null, null]);
++      assert.deepEqual(sets(['a.zip.001', 'a.zip.002', 'a.zip.003']), [null, null, null]);
++      // Names that say nothing.
++      assert.deepEqual(sets(['k3j2h1', 'a.zip', 'a.part1.rar.txt']), [null, null, null]);
++      // Listed under a volume that is not the first: not grouped as the engine has it.
++      assert.deepEqual(sets(['a.rar', 'a.r00'], { 1: [film] }), [null, null]);
++    });
++  });
++
++  describe('a file posted in pieces, listed by the whole under its first piece', () => {
++    const whole = (path: string, size: number) =>
++      ({ path, size, category: 'video', format: 'matroska', streamable: true, reason: null, selector: path });
++    const piece = (index: number, name: string, size = 20_000, inner: any[] = []) =>
++      ({ ...file(index, null, name, 'other'), size, streamable: false, selector: null, inner });
++    /** film.mkv in three pieces, then whatever else was posted. */
++    const film = (...others: any[]) => [
++      piece(0, 'film.mkv.001', 20_000, [whole('film.mkv', 60_000)]),
++      piece(1, 'film.mkv.002'),
++      piece(2, 'film.mkv.003'),
++      ...others,
++    ];
++    /** The release fails with holes only in the posted file `at`. */
++    async function failsAt(at: number) {
++      await standing(HASH, damage({ verdict: 'degraded', holes: [[at, 0, 1]] }));
++      await standing(HASH, playFailed(0, { holes: [[at, 0, 3]] }));
++    }
++
++    for (const at of [0, 1, 2]) {
++      it(`a hole only in piece ${at + 1}: a verdict`, async () => {
++        listed = film();
++        await failsAt(at);
++        assert.equal(verdicts().length, 1);
++      });
++    }
++
++    it('a hole only in a piece of a split clip the library would not offer: none', async () => {
++      listed = film(
++        piece(3, 'sample.mkv.001', 100, [whole('sample.mkv', 300)]),
++        piece(4, 'sample.mkv.002', 100),
++        piece(5, 'sample.mkv.003', 100)
++      );
++      await failsAt(4);
++      assert.deepEqual(verdicts(), []);
++    });
++
++    it('a hole only in a file named much like a piece: none', async () => {
++      const others = ['film.mkv.002.txt', 'film2.mkv.002', 'Film.mkv.004', 'film.mkv.nfo', 'film.mkv.00004', 'xfilm.mkv.004'];
++      listed = film(...others.map((name, i) => piece(3 + i, name)));
++      for (let at = 3; at < 3 + others.length; at++) {
++        evidence.forgetRelease(HASH);
++        await failsAt(at);
++      }
++      assert.deepEqual(verdicts(), []);
++    });
++
++    it('takes for pieces only what the engine would have joined', () => {
++      const pieces = (names: string[], first = 0) =>
++        evidence.joinedPieces(release({ files: names.map((name, i) => piece(i, name)) }), first, 'film.mkv');
++      assert.deepEqual(pieces(['film.mkv.001', 'film.mkv.002', 'film.mkv.003']), [0, 1, 2]);
++      // From 0 as well, in whatever order they were posted, with more digits.
++      assert.deepEqual(pieces(['film.mkv.0002', 'film.mkv.0000', 'film.mkv.0001'], 1), [1, 2, 0]);
++      // Fewer than three, a number skipped, one twice, a start past 1.
++      assert.deepEqual(pieces(['film.mkv.001', 'film.mkv.002']), []);
++      assert.deepEqual(pieces(['film.mkv.001', 'film.mkv.002', 'film.mkv.004']), []);
++      assert.deepEqual(pieces(['film.mkv.001', 'film.mkv.002', 'film.mkv.003', 'film.mkv.0002']), []);
++      assert.deepEqual(pieces(['film.mkv.002', 'film.mkv.003', 'film.mkv.004']), []);
++      // Listed under a file that is not the first piece.
++      assert.deepEqual(pieces(['film.mkv.001', 'film.mkv.002', 'film.mkv.003'], 1), []);
++      // One digit, five digits, another name.
++      assert.deepEqual(pieces(['film.mkv.1', 'film.mkv.2', 'film.mkv.3']), []);
++      assert.deepEqual(pieces(['film.mkv.00001', 'film.mkv.00002', 'film.mkv.00003']), []);
++      assert.deepEqual(pieces(['film.mp4.001', 'film.mp4.002', 'film.mp4.003']), []);
++    });
++
++    it('a disc image’s titles bring in no other posted file', () => {
++      const files = [
++        { ...file(0, null, 'film.iso', 'video'), size: 60_000, streamable: false, selector: null, inner: [whole('film.iso', 60_000)] },
++        piece(1, 'film.iso.001'),
++        piece(2, 'film.iso.002'),
++        piece(3, 'film.iso.003'),
++      ];
++      assert.deepEqual([...evidence.playedFiles(release({ files }))], [0]);
++    });
 +  });
 +
 +  it('knows the files that would be played', () => {
@@ -5076,10 +5289,10 @@ index 000000000..656f5c997
 +});
 diff --git a/packages/core/src/usenet/integration/missing-evidence.ts b/packages/core/src/usenet/integration/missing-evidence.ts
 new file mode 100644
-index 000000000..85b15872a
+index 000000000..b35c7a31f
 --- /dev/null
 +++ b/packages/core/src/usenet/integration/missing-evidence.ts
-@@ -0,0 +1,910 @@
+@@ -0,0 +1,1134 @@
 +import { onEngineMessage } from '../../engine/index.js';
 +import { createLogger } from '../../logging/logger.js';
 +import {
@@ -5172,9 +5385,12 @@ index 000000000..85b15872a
 + * verdict.
 + *
 + * At the last moment. Before a verdict is sent the engine is asked for the
-+ * release as it stands, and the verdict goes only if that description
-+ * agrees by itself: see {@link standsFailed}. A rebuild begun, or anything
-+ * else changed, that no message has told of yet is seen there.
++ * release as it stands. Its description is taken as a word on the release
++ * like any other, so that whatever it takes back is taken back, and the
++ * verdict goes only if it still stands after that and the description
++ * agrees by itself: see {@link standsFailed}. A rebuild begun, a check
++ * ended, or anything else changed that no message has told of yet is seen
++ * there.
 + *
 + * Rebuilding. While the engine is rebuilding a release, or is about to,
 + * nothing is a verdict: not its own, and not an import's refusal, which is
@@ -5231,6 +5447,11 @@ index 000000000..85b15872a
 +   * or waiting: a verdict only if the rebuild ends in an error.
 +   */
 +  held: boolean;
++  /**
++   * The count of words there were when an import's refusal last made the
++   * release failed: the refusal is the latest word while it is still that.
++   */
++  refused?: number;
 +  /**
 +   * The engine has been heard, under this configuration, to say the release
 +   * was not failed: a failed verdict since is this configuration's.
@@ -5437,8 +5658,16 @@ index 000000000..85b15872a
 +  // - a check that got an answer for every article, none missing;
 +  // - fewer holes than before (rebuilt, or imported again);
 +  // - a release said to have failed that is no longer said to.
++  // A result not shown at the last word is of a check that has ended
++  // since, heard to start or not: enough to take back, never to find.
++  const changed =
++    before && !damage?.checking && !!c && result !== release.checked;
 +  const present =
-+    known && !!c && missing === 0 && c.total > 0 && c.sampled >= c.total;
++    (known || changed) &&
++    !!c &&
++    missing === 0 &&
++    c.total > 0 &&
++    c.sampled >= c.total;
 +  const fewer =
 +    before && Number.isFinite(release.holes) && holes < release.holes;
 +  const unfailed = before && failedBefore && !failedNow;
@@ -5487,9 +5716,15 @@ index 000000000..85b15872a
 +  // rebuild ended in an error, and is dropped if it ended any other way.
 +  if (release.held && !damage?.repair?.running) {
 +    release.held = false;
-+    if (damage?.repair?.error) release.failed = true;
++    if (damage?.repair?.error) refuse(release);
 +  }
 +  return { release, grew, completed };
++}
++
++/** An import's refusal for missing articles stands as the release's latest word. */
++function refuse(release: Release): void {
++  release.failed = true;
++  release.refused = release.words;
 +}
 +
 +/**
@@ -5623,10 +5858,18 @@ index 000000000..85b15872a
 +      return;
 +    }
 +    if (health() && stands === undefined) {
++      const asked = mark();
 +      const now = await reportEngine()
 +        ?.get(nzbHash)
 +        .catch(() => undefined);
-+      stands = !!now && standsFailed(now);
++      // A refusal is the import's word, not one the engine repeats: it
++      // is the latest still if nothing has been heard since.
++      const refusal = release.failed && release.refused === release.words;
++      // The description is a word on the release like any other, so
++      // that whatever it takes back is taken back.
++      const heard = now && live() ? answered(now, asked) : undefined;
++      stands = !!now && !!heard && standsFailed(now);
++      if (stands && refusal && !heard?.overtaken && live()) refuse(release);
 +      if (!live() || (!health() && !relay)) return;
 +    }
 +    const releaseKey = await Promise.resolve(input.releaseKey).catch(
@@ -5754,12 +5997,14 @@ index 000000000..85b15872a
 + * - a posted file that is not an archive and that the engine lists by what
 + *   is in it (a disc image by its titles, the first piece of a split
 + *   file by the whole), when one of those is a streamable video or audio
-+ *   file that is eligible;
++ *   file that is eligible; and with the first piece of such a split file,
++ *   its other pieces ({@link joinedPieces});
 + * - the volumes of an archive holding a streamable video or audio file
-+ *   that is eligible;
++ *   that is eligible: that archive's own volumes ({@link archiveSets}),
++ *   and where they cannot be told from the names, its first volume alone;
 + * - where the engine could not open an archive because a volume's first
-+ *   article is gone, so that what it holds is unknown: the volumes it
-+ *   could not look into, each when eligible by its own name and size.
++ *   article is gone, so that what it holds is unknown: that archive's
++ *   volumes, each when eligible by its own name and size.
 + * Nothing else: no par2, subtitle or text file, no archive whose files
 + * cannot be streamed, no clip the library would not offer.
 + */
@@ -5767,39 +6012,231 @@ index 000000000..85b15872a
 +  const size = release.files.reduce((n, f) => n + Math.max(0, f.size), 0);
 +  const eligible = (name: string | undefined, bytes: number) =>
 +    isEligibleTarget(name, bytes, size);
-+  /** Whether one of the files the engine lists in `f` would be played. */
-+  const holds = (f: EngineRelease['files'][number]) =>
-+    f.inner.some(
++  /** The files the engine lists in `f` that would be played. */
++  const held = (f: EngineRelease['files'][number]) =>
++    f.inner.filter(
 +      (i) =>
 +        i.streamable &&
 +        isMediaCategory(i.category) &&
 +        eligible(i.path, i.size)
 +    );
-+  const streamed = release.files.some(
-+    (f) => f.category === 'archive' && holds(f)
-+  );
-+  // An archive the engine could not open: any volume it could not look
-+  // into may be part of it.
-+  const unopened = release.files.some(
-+    (f) =>
-+      f.category === 'archive' &&
-+      f.inner.length === 0 &&
-+      f.error === 'article_not_found'
-+  );
++  const holds = (f: EngineRelease['files'][number]) => held(f).length > 0;
++  // Each archive by itself: the volumes known to be one archive's, or
++  // else the posted file alone.
++  const sets = archiveSets(release);
++  const byIndex = new Map(release.files.map((f) => [f.index, f]));
++  const archive = (f: EngineRelease['files'][number]) =>
++    (sets.get(f.index) ?? [f.index]).flatMap((i) => byIndex.get(i) ?? []);
 +  const played = new Set<number>();
 +  for (const f of release.files) {
 +    const name = f.name ?? `file${f.index}`;
++    const volumes = f.category === 'archive' ? archive(f) : [];
++    // Its archive holds a file that would be played.
++    const streamed = volumes.some(holds);
++    // Its archive could not be opened, so that what it holds is unknown:
++    // any volume of it the engine could not look into may matter.
++    const unopened =
++      volumes.every((v) => v.inner.length === 0) &&
++      volumes.some((v) => v.error === 'article_not_found');
 +    // A file listed by what is in it is never played as it is.
 +    const is =
 +      f.category === 'archive'
-+        ? (streamed || (unopened && f.inner.length === 0)) &&
-+          eligible(name, f.size)
++        ? (streamed || unopened) && eligible(name, f.size)
 +        : f.inner.length > 0
 +          ? holds(f)
 +          : isMediaCategory(f.category) && eligible(name, f.size);
 +    if (is) played.add(f.index);
++    // The other pieces of a file posted in pieces and listed under this,
++    // its first piece.
++    if (f.category !== 'archive') {
++      for (const whole of held(f)) {
++        for (const piece of joinedPieces(release, f.index, whole.path)) {
++          played.add(piece);
++        }
++      }
++    }
 +  }
 +  return played;
++}
++
++const RAR_PART = /\.part(\d+)\.rar$/i;
++const RAR_RNN = /\.r(\d+)$/i;
++const RAR_ROLL = /\.([s-z])(\d{2})$/i;
++const RAR_FIRST = /\.rar$/i;
++const SEVEN_PART = /\.7z\.(\d+)$/i;
++const SEVEN_FIRST = /\.7z$/i;
++
++/**
++ * A posted file's place among an archive's volumes, read from its name as
++ * the engine reads it: the archive's kind, the name without the volume's
++ * suffix, and the volume's number. Undefined for any other name.
++ */
++function volumeOf(
++  name: string
++): { kind: 'rar' | '7z'; base: string; volume: number } | undefined {
++  const cut = (at: RegExpExecArray, kind: 'rar' | '7z', volume: number) =>
++    Number.isSafeInteger(volume) && volume <= 0xffffffff
++      ? { kind, base: name.slice(0, at.index), volume }
++      : undefined;
++  let m: RegExpExecArray | null;
++  if ((m = RAR_PART.exec(name))) return cut(m, 'rar', Number(m[1]));
++  if ((m = RAR_RNN.exec(name))) return cut(m, 'rar', Number(m[1]) + 1);
++  if ((m = RAR_ROLL.exec(name))) {
++    const letter = m[1].toLowerCase().charCodeAt(0) - 'r'.charCodeAt(0);
++    return cut(m, 'rar', 1 + letter * 100 + Number(m[2]));
++  }
++  if ((m = RAR_FIRST.exec(name))) return cut(m, 'rar', 0);
++  if ((m = SEVEN_PART.exec(name))) return cut(m, '7z', Number(m[1]));
++  if ((m = SEVEN_FIRST.exec(name))) return cut(m, '7z', 0);
++  return undefined;
++}
++
++/**
++ * The posted files that are volumes of one archive, for each of them: the
++ * engine's description lists what an archive holds under its first volume
++ * only, so the volumes are grouped as the engine groups them by name.
++ * - Files named as volumes of one kind under one name are one archive, in
++ *   the order of their numbers.
++ * - Volumes each alone under its own name, of one naming scheme, numbered
++ *   from the scheme's first with none skipped, are one archive.
++ * - Files named as an archive plus a number of two to four digits are one
++ *   archive, by the rule of {@link joinedPieces}.
++ * A file is left out, and so stands alone, wherever the grouping is not
++ * certain from the names: a volume number posted twice (the engine keeps
++ * one copy, and which is not told), a file with no name, and every volume
++ * the engine put together by its content instead. A group is dropped
++ * whole when what the engine lists is not under its first volume alone,
++ * as it would be had the engine grouped it so.
++ */
++export function archiveSets(release: EngineRelease): Map<number, number[]> {
++  interface Volume {
++    index: number;
++    name: string;
++    volume: number;
++    /** Another file has the same number in the same archive. */
++    twice: boolean;
++  }
++  interface Group {
++    kind: 'rar' | '7z';
++    base: string;
++    volumes: Volume[];
++  }
++  const groups: Group[] = [];
++  const claimed = new Set<number>();
++  for (const f of release.files) {
++    const at = f.name ? volumeOf(f.name) : undefined;
++    if (!f.name || !at) continue;
++    claimed.add(f.index);
++    let group = groups.find((g) => g.kind === at.kind && g.base === at.base);
++    if (!group) groups.push((group = { ...at, volumes: [] }));
++    group.volumes.push({
++      index: f.index,
++      name: f.name,
++      volume: at.volume,
++      twice: false,
++    });
++  }
++  for (const group of groups) {
++    group.volumes.sort((a, b) => a.volume - b.volume);
++    // Copies of one volume: one stands for them all, and counts as neither.
++    group.volumes = group.volumes.filter((v, i, all) => {
++      const copy = i > 0 && all[i - 1].volume === v.volume;
++      if (copy || all[i + 1]?.volume === v.volume) v.twice = true;
++      if (copy) all[i - 1].twice = true;
++      return !copy;
++    });
++  }
++  // Single volumes under different names that number on from each other.
++  const schemes: Array<['rar' | '7z', (name: string) => boolean, number]> = [
++    ['rar', (n) => RAR_PART.test(n), 1],
++    [
++      'rar',
++      (n) =>
++        !RAR_PART.test(n) &&
++        (RAR_FIRST.test(n) || RAR_RNN.test(n) || RAR_ROLL.test(n)),
++      0,
++    ],
++    ['7z', (n) => SEVEN_PART.test(n), 1],
++  ];
++  for (const [kind, matches, first] of schemes) {
++    const singles = groups
++      .filter(
++        (g) =>
++          g.kind === kind &&
++          g.volumes.length === 1 &&
++          matches(g.volumes[0].name)
++      )
++      .sort((a, b) => a.volumes[0].volume - b.volumes[0].volume);
++    if (
++      singles.length < 2 ||
++      !singles.every((g, k) => g.volumes[0].volume === first + k)
++    ) {
++      continue;
++    }
++    for (const g of singles) groups.splice(groups.indexOf(g), 1);
++    groups.push({
++      kind,
++      base: singles[0].base,
++      volumes: singles.map((g) => g.volumes[0]),
++    });
++  }
++  const sets = new Map<number, number[]>();
++  const keep = (indexes: number[]) => {
++    const files = indexes.flatMap(
++      (i) => release.files.find((f) => f.index === i) ?? []
++    );
++    // What the archive holds is listed under its first volume, if anywhere.
++    if (files.slice(1).some((f) => f.inner.length > 0)) return;
++    for (const i of indexes) sets.set(i, indexes);
++  };
++  for (const group of groups) {
++    // A first volume that may be either of two copies: nothing is certain.
++    if (group.volumes[0].twice) continue;
++    keep(group.volumes.filter((v) => !v.twice).map((v) => v.index));
++  }
++  // An archive cut into numbered pieces: `name.rar.001` and so on.
++  for (const f of release.files) {
++    if (!f.name || claimed.has(f.index)) continue;
++    const named = PIECE.exec(f.name);
++    if (!named || !volumeOf(named[1])) continue;
++    const pieces = joinedPieces(release, f.index, named[1]);
++    if (pieces.length > 0 && !pieces.some((i) => claimed.has(i))) keep(pieces);
++  }
++  return sets;
++}
++
++/** A piece of a file posted in pieces: the whole's name, then its number. */
++const PIECE = /^(.+)\.(\d{2,4})$/;
++
++/**
++ * The posted files joined into `whole`, a file the engine lists under the
++ * posted file `first`. The engine's description names the whole only under
++ * its first piece, so the pieces are found as the engine finds them: every
++ * posted file named `whole` plus a number of two to four digits; at least
++ * three of them; numbered from 0 or 1 with none skipped and none twice.
++ * Empty unless all of that holds and `first` is the lowest: a file with a
++ * name like a piece's is then not taken for one.
++ */
++export function joinedPieces(
++  release: EngineRelease,
++  first: number,
++  whole: string
++): number[] {
++  const pieces = release.files
++    .flatMap((f) => {
++      const named = f.name ? PIECE.exec(f.name) : null;
++      return named && named[1] === whole
++        ? [{ index: f.index, number: Number(named[2]) }]
++        : [];
++    })
++    .sort((a, b) => a.number - b.number);
++  const start = pieces[0]?.number;
++  const joined =
++    pieces.length >= 3 &&
++    pieces[0].index === first &&
++    start <= 1 &&
++    pieces.every((p, i) => p.number === start + i);
++  return joined ? pieces.map((p) => p.index) : [];
 +}
 +
 +/** Whether a file that would be played from the release has a hole. */
@@ -5953,7 +6390,7 @@ index 000000000..85b15872a
 +  // release: the refusal waits for how it ends.
 +  if (refused && latest) {
 +    if (evidence.rebuilding) release.held = true;
-+    else release.failed = true;
++    else refuse(release);
 +  }
 +  send(
 +    hash,
