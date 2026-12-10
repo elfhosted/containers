@@ -2526,10 +2526,10 @@ index 65f1a7c9c..7fe30edbd 100644
  async function importedFiles(
 diff --git a/packages/core/src/usenet/integration/missing-evidence.test.ts b/packages/core/src/usenet/integration/missing-evidence.test.ts
 new file mode 100644
-index 000000000..04c389a7c
+index 000000000..ec497507c
 --- /dev/null
 +++ b/packages/core/src/usenet/integration/missing-evidence.test.ts
-@@ -0,0 +1,2184 @@
+@@ -0,0 +1,2265 @@
 +import assert from 'node:assert/strict';
 +import { createHash } from 'node:crypto';
 +import { after, afterEach, before, beforeEach, describe, it, mock } from 'node:test';
@@ -4027,6 +4027,78 @@ index 000000000..04c389a7c
 +    assert.deepEqual(verdicts(), []);
 +  });
 +
++  describe('a disc image', () => {
++    const title = (path: string, size: number, over: Record<string, unknown> = {}) =>
++      ({ path, size, category: 'video', format: 'mpegts', streamable: true, reason: null, selector: path, ...over });
++    /** As the engine lists an image by its titles: not served as it is. */
++    const image = (inner: any[], over: Record<string, unknown> = {}) =>
++      ({ ...file(0, null, 'film.iso'), size: 40_000, format: 'iso', streamable: false, selector: null, inner, ...over });
++    const FEATURE = title('film/title 1.m2ts', 30_000);
++    const failing = async (files: any[], hole: [number, number, number] = [0, 0, 3]) => {
++      listed = files;
++      await standing(HASH, damage({ verdict: 'degraded', holes: [[hole[0], hole[1], 1]] }));
++      await standing(HASH, playFailed(0, { holes: [hole] }));
++    };
++
++    it('listed by its titles, with a hole and failed: a verdict', async () => {
++      await failing([image([FEATURE, title('film/title 2.m2ts', 900)])]);
++      assert.deepEqual(verdicts().map((v) => v.hosts), [HOST]);
++    });
++
++    it('whose only title is a clip that would not be offered: no verdict', async () => {
++      await failing([image([title('film/sample.m2ts', 900)])]);
++      assert.deepEqual(verdicts(), []);
++      assert.equal(posted('/relay/check').length > 0, true);
++    });
++
++    it('none of whose titles can be streamed, or that holds no video: no verdict', async () => {
++      await failing([image([title('film/title 1.m2ts', 30_000, { streamable: false, reason: 'unsupported' })])]);
++      assert.deepEqual(verdicts(), []);
++      evidence.resetMissingEvidenceForTests();
++      await failing([image([title('film/booklet.pdf', 30_000, { category: 'other' })])]);
++      assert.deepEqual(verdicts(), []);
++    });
++
++    it('a hole in another file beside it, the image whole: no verdict', async () => {
++      await failing([image([FEATURE]), file(1, null, 'film.nfo', 'other')], [1, 0, 3]);
++      assert.deepEqual(verdicts(), []);
++    });
++
++    it('listed whole, as posted, with a hole and failed: a verdict', async () => {
++      await failing([{ ...file(0, null, 'film.iso'), size: 40_000, format: 'iso' }]);
++      assert.equal(verdicts().length, 1);
++    });
++
++    it('inside an archive, by its titles or whole, with a hole in a volume: a verdict', async () => {
++      const volume = (inner: any[]) => ({ ...rar(), size: 40_000, streamable: false, selector: null, inner });
++      await failing([volume([FEATURE])]);
++      assert.equal(verdicts().length, 1);
++      evidence.resetMissingEvidenceForTests();
++      reports.resetHealthReportsForTests();
++      received = [];
++      await failing([volume([title('film.iso', 40_000, { format: 'iso' })])]);
++      assert.equal(verdicts().length, 1);
++    });
++
++    it('whose first article is gone, so that it was never opened: a refused import is a verdict', async () => {
++      await imported({
++        damage: damage({ holes: [[0, 0, 1]] }),
++        files: [{ ...file(0, 'article_not_found', 'film.iso'), size: 40_000, format: 'iso' }],
++      });
++      assert.equal(verdicts().length, 1);
++    });
++  });
++
++  it('a file posted in pieces, listed by the whole, with a hole in its first piece: a verdict', async () => {
++    listed = [
++      { ...file(0, null, 'film.mkv.001', 'other'), size: 20_000, streamable: false, selector: null, inner: [{ path: 'film.mkv', size: 40_000, category: 'video', format: 'matroska', streamable: true, reason: null, selector: 'film.mkv' }] },
++      { ...file(1, null, 'film.mkv.002', 'other'), size: 20_000, streamable: false, selector: null },
++    ];
++    await standing(HASH, damage({ verdict: 'degraded', holes: [[0, 0, 1]] }));
++    await standing(HASH, playFailed(0, { holes: [[0, 0, 3]] }));
++    assert.equal(verdicts().length, 1);
++  });
++
 +  it('knows the files that would be played', () => {
 +    const big = (f: any) => ({ ...f, size: 5000 });
 +    const played = (files: any[]) => [...evidence.playedFiles(release({ files }))];
@@ -4057,6 +4129,15 @@ index 000000000..04c389a7c
 +    // An archive the engine could not open for its missing first article.
 +    assert.deepEqual(played([vol(0, { error: 'article_not_found' }), vol(1)]), [0, 1]);
 +    assert.deepEqual(played([vol(0, { error: 'article_not_found' }), { ...file(1, 'article_not_found', 'a.sample.rar', 'archive'), size: 40 }]), [0]);
++    // A file that is not an archive, listed by what is in it: by that alone.
++    const iso = (inner: any[]) => ({ ...file(0, null, 'a.iso'), size: 5000, streamable: false, inner });
++    assert.deepEqual(played([iso([inner('a/title 1.m2ts', 4900)])]), [0]);
++    assert.deepEqual(played([iso([inner('a/title 1.m2ts', 4900, false)])]), []);
++    assert.deepEqual(played([iso([inner('a/proof.m2ts', 40)])]), []);
++    assert.deepEqual(played([iso([inner('a/notes.txt', 4900, true, 'other')])]), []);
++    assert.deepEqual(played([{ ...iso([inner('a/title 1.m2ts', 4900)]), name: 'sample.iso', size: 40 }]), [0]);
++    // Its titles do not make the volumes of an archive beside it played.
++    assert.deepEqual(played([iso([inner('a/title 1.m2ts', 4900)]), vol(1)]), [0]);
 +    // A video with no name is taken by its type.
 +    assert.deepEqual(played([{ ...file(0), name: null }]), [0]);
 +  });
@@ -4716,10 +4797,10 @@ index 000000000..04c389a7c
 +});
 diff --git a/packages/core/src/usenet/integration/missing-evidence.ts b/packages/core/src/usenet/integration/missing-evidence.ts
 new file mode 100644
-index 000000000..ab2983522
+index 000000000..45d057d48
 --- /dev/null
 +++ b/packages/core/src/usenet/integration/missing-evidence.ts
-@@ -0,0 +1,821 @@
+@@ -0,0 +1,832 @@
 +import { onEngineMessage } from '../../engine/index.js';
 +import { createLogger } from '../../logging/logger.js';
 +import {
@@ -5323,6 +5404,10 @@ index 000000000..ab2983522
 + * offers ({@link isEligibleTarget}: a sample or proof clip small beside
 + * the release). The narrower of the two always decides:
 + * - a video or audio file posted as it is, when eligible;
++ * - a posted file that is not an archive and that the engine lists by what
++ *   is in it (a disc image by its titles, the first piece of a split
++ *   file by the whole), when one of those is a streamable video or audio
++ *   file that is eligible;
 + * - the volumes of an archive holding a streamable video or audio file
 + *   that is eligible;
 + * - where the engine could not open an archive because a volume's first
@@ -5335,13 +5420,16 @@ index 000000000..ab2983522
 +  const size = release.files.reduce((n, f) => n + Math.max(0, f.size), 0);
 +  const eligible = (name: string | undefined, bytes: number) =>
 +    isEligibleTarget(name, bytes, size);
-+  const streamed = release.files.some((f) =>
++  /** Whether one of the files the engine lists in `f` would be played. */
++  const holds = (f: EngineRelease['files'][number]) =>
 +    f.inner.some(
 +      (i) =>
 +        i.streamable &&
 +        isMediaCategory(i.category) &&
 +        eligible(i.path, i.size)
-+    )
++    );
++  const streamed = release.files.some(
++    (f) => f.category === 'archive' && holds(f)
 +  );
 +  // An archive the engine could not open: any volume it could not look
 +  // into may be part of it.
@@ -5354,11 +5442,15 @@ index 000000000..ab2983522
 +  const played = new Set<number>();
 +  for (const f of release.files) {
 +    const name = f.name ?? `file${f.index}`;
++    // A file listed by what is in it is never played as it is.
 +    const is =
 +      f.category === 'archive'
-+        ? streamed || (unopened && f.inner.length === 0)
-+        : f.inner.length === 0 && isMediaCategory(f.category);
-+    if (is && eligible(name, f.size)) played.add(f.index);
++        ? (streamed || (unopened && f.inner.length === 0)) &&
++          eligible(name, f.size)
++        : f.inner.length > 0
++          ? holds(f)
++          : isMediaCategory(f.category) && eligible(name, f.size);
++    if (is) played.add(f.index);
 +  }
 +  return played;
 +}
