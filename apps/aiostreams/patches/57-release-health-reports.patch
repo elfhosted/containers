@@ -105,10 +105,10 @@ index f8ea3e816..562bc822d 100644
    current = undefined;
 diff --git a/packages/core/src/release-blocklist/health-reports.test.ts b/packages/core/src/release-blocklist/health-reports.test.ts
 new file mode 100644
-index 000000000..b2646698c
+index 000000000..2d1da4eb0
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/health-reports.test.ts
-@@ -0,0 +1,422 @@
+@@ -0,0 +1,450 @@
 +import assert from 'node:assert/strict';
 +import { createHash } from 'node:crypto';
 +import { after, before, beforeEach, describe, it, mock } from 'node:test';
@@ -491,6 +491,33 @@ index 000000000..b2646698c
 +    assert.equal(observations().length, 2);
 +  });
 +
++  it('tells apart two NZBs of one length that differ only in the middle', async () => {
++    // Far longer than any sample of their ends, and the same but for one id.
++    const ids = Array.from({ length: 12000 }, (_, i) => `part${String(i).padStart(5, '0')}@example`);
++    const other = ids.map((id, i) => (i === 6000 ? 'part0600x@example' : id));
++    const [one, two] = [nzbXml(...ids), nzbXml(...other)];
++    assert.equal(one.byteLength, two.byteLength);
++    assert.ok(one.byteLength > 512 * 1024);
++    const EDGE = 128 * 1024;
++    assert.ok(one.subarray(0, EDGE).equals(two.subarray(0, EDGE)));
++    assert.ok(one.subarray(-EDGE).equals(two.subarray(-EDGE)));
++    const nh1 = (list: string[]) =>
++      `nh1:${createHash('sha1').update([...list].sort().map((id) => `${id}\n`).join('')).digest('hex')}`;
++    const WD2 = `wd1:${'2'.repeat(32)}`;
++    const before = reader.postsReadForTests();
++    await reports.reportNzbPairing(one, WD1);
++    await reports.reportNzbPairing(two, WD2);
++    await reports.reportNzbPairing(one, WD1);
++    await reports.reportNzbPairing(two, WD2);
++    await settle();
++    assert.notEqual(nh1(ids), nh1(other));
++    assert.deepEqual(
++      observations().map((o) => o.keys),
++      [[nh1(ids), WD1].sort(), [nh1(other), WD2].sort()]
++    );
++    assert.equal(reader.postsReadForTests() - before, 2);
++  });
++
 +  it('is not repeated for a failed send, a post that is not canonical, or one that is not an NZB', async () => {
 +    const before = reader.postsReadForTests();
 +    status = 503;
@@ -498,11 +525,12 @@ index 000000000..b2646698c
 +    status = 200;
 +    await reports.reportNzbPairing(XML, WD1, XML_HASH);
 +    assert.equal(observations().length, 2, 'sent again after the failure');
-+    const odd = nzbXml('one@example', 'tw o@example');
++    // Bytes no other test has had read.
++    const odd = nzbXml('once@example', 'tw ice@example');
 +    await reports.reportNzbPairing(odd, WD1);
 +    await reports.reportNzbPairing(odd, WD1);
-+    await reports.reportNzbPairing(Buffer.from('not xml'), WD1);
-+    await reports.reportNzbPairing(Buffer.from('not xml'), WD1);
++    await reports.reportNzbPairing(Buffer.from('not xml, read once'), WD1);
++    await reports.reportNzbPairing(Buffer.from('not xml, read once'), WD1);
 +    // Under a hash that is not its own: remembered as such.
 +    await reports.reportNzbPairing(XML, WD1, 'f'.repeat(40));
 +    await reports.reportNzbPairing(XML, WD1, 'f'.repeat(40));
@@ -533,17 +561,20 @@ index 000000000..b2646698c
 +});
 diff --git a/packages/core/src/release-blocklist/health-reports.ts b/packages/core/src/release-blocklist/health-reports.ts
 new file mode 100644
-index 000000000..4f0227e8a
+index 000000000..5d92472ba
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/health-reports.ts
-@@ -0,0 +1,464 @@
+@@ -0,0 +1,455 @@
 +import { config } from '../config/index.js';
 +import { exactUrlDispatcher } from '../utils/http/private-addresses.js';
 +import { createLogger } from '../logging/logger.js';
 +import { nzbContentKey, releaseKeyKind } from './keys.js';
-+import { createHash } from 'node:crypto';
-+import { isCanonicalMessageId, type PostDigest } from './nzb-post.js';
-+import { readPostDigest } from './nzb-post-reader.js';
++import {
++  isCanonicalMessageId,
++  type PostDigest,
++  type PostIdentity,
++} from './nzb-post.js';
++import { readPostDigest, readPostIdentity } from './nzb-post-reader.js';
 +
 +const logger = createLogger('release-health');
 +
@@ -842,44 +873,32 @@ index 000000000..4f0227e8a
 +
 +const POSTS_MEMORY = 4096;
 +/**
-+ * Per NZB already read, by the engine's hash for it or else by a fingerprint
-+ * of its bytes: the hash it has here and whether its ids are canonical, or
-+ * null when it is not an NZB. A pairing never reads the same NZB twice.
++ * Per NZB the engine named and that was read already, by the engine's hash
++ * for it: the hash it has here and whether its ids are canonical, or null
++ * when it is not an NZB.
 + */
-+const posts = new Map<string, { hash: string; canonical: boolean } | null>();
-+/** Reads under way, by the same key. */
-+const reading = new Map<
-+  string,
-+  Promise<{ hash: string; canonical: boolean } | null | undefined>
-+>();
-+
-+/** Length, head and tail: enough to tell one NZB's bytes from another's. */
-+function fingerprint(xml: string | Buffer): string {
-+  const EDGE = 64 * 1024;
-+  const hash = createHash('sha1');
-+  hash.update(String(typeof xml === 'string' ? xml.length : xml.byteLength));
-+  if (typeof xml === 'string') {
-+    hash.update(xml.slice(0, EDGE)).update(xml.slice(-EDGE));
-+  } else {
-+    hash
-+      .update(xml.subarray(0, EDGE))
-+      .update(xml.subarray(Math.max(0, xml.byteLength - EDGE)));
-+  }
-+  return hash.digest('hex');
-+}
++const posts = new Map<string, PostIdentity | null>();
++/** Reads under way, by the same hash. */
++const reading = new Map<string, Promise<PostIdentity | null | undefined>>();
 +
 +/**
-+ * The hash and canonicality of the post in `xml`, read at most once per NZB.
-+ * Null when it is not an NZB; undefined when it could not be read now.
++ * The hash and canonicality of the post in `xml`, read at most once per NZB:
++ * one the engine named is known by that name, any other by a hash of all its
++ * bytes, worked out off the main thread. Null when it is not an NZB;
++ * undefined when it could not be read now.
 + */
 +function knownPost(
 +  xml: string | Buffer,
 +  contentHash: string | undefined
-+): Promise<{ hash: string; canonical: boolean } | null | undefined> {
-+  const key = contentHash ? `h:${contentHash}` : `f:${fingerprint(xml)}`;
-+  const known = posts.get(key);
++): Promise<PostIdentity | null | undefined> {
++  if (!contentHash) {
++    return readPostIdentity(xml).then((post) =>
++      post === null ? undefined : (post ?? null)
++    );
++  }
++  const known = posts.get(contentHash);
 +  if (known !== undefined) return Promise.resolve(known);
-+  const under = reading.get(key);
++  const under = reading.get(contentHash);
 +  if (under) return under;
 +  const read = readPostDigest(xml, false)
 +    .then((digest) => {
@@ -892,11 +911,11 @@ index 000000000..4f0227e8a
 +        const oldest = posts.keys().next().value;
 +        if (oldest !== undefined) posts.delete(oldest);
 +      }
-+      posts.set(key, post);
++      posts.set(contentHash, post);
 +      return post;
 +    })
-+    .finally(() => reading.delete(key));
-+  reading.set(key, read);
++    .finally(() => reading.delete(contentHash));
++  reading.set(contentHash, read);
 +  return read;
 +}
 +
@@ -1003,22 +1022,27 @@ index 000000000..4f0227e8a
 +}
 diff --git a/packages/core/src/release-blocklist/nzb-post-reader.ts b/packages/core/src/release-blocklist/nzb-post-reader.ts
 new file mode 100644
-index 000000000..007878d31
+index 000000000..c2f733d08
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/nzb-post-reader.ts
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,154 @@
 +import { Worker } from 'node:worker_threads';
 +import { createLogger } from '../logging/logger.js';
-+import { digestNzbPost, type PostDigest } from './nzb-post.js';
++import {
++  digestNzbPost,
++  identifyNzbPost,
++  type PostDigest,
++  type PostIdentity,
++} from './nzb-post.js';
 +
 +const logger = createLogger('release-health');
 +
 +/**
-+ * Reads a post's digest in a worker thread, started on first use and kept.
-+ * Resolves undefined for anything that is not a well-formed NZB, and null
-+ * when it was not read: more is waiting than `MAX_WAITING_BYTES`, or the
-+ * worker stopped. Without a worker (it could not start, or kept stopping)
-+ * the post is read here instead.
++ * Reads a post's digest, or just its identity, in a worker thread, started
++ * on first use and kept. Resolves undefined for anything that is not a
++ * well-formed NZB, and null when it was not read: more is waiting than
++ * `MAX_WAITING_BYTES`, or the worker stopped. Without a worker (it could not
++ * start, or kept stopping) the post is read here instead.
 + */
 +
 +const MAX_WAITING_BYTES = 512 * 1024 * 1024;
@@ -1031,9 +1055,15 @@ index 000000000..007878d31
 +let nextId = 1;
 +let reads = 0;
 +let waitingBytes = 0;
++type Answer = {
++  id: number;
++  digest?: PostDigest;
++  post?: PostIdentity | null;
++  read?: boolean;
++};
 +const waiting = new Map<
 +  number,
-+  { bytes: number; settle: (digest: PostDigest | undefined | null) => void }
++  { bytes: number; settle: (answer: Answer | null) => void }
 +>();
 +
 +function fail(err: unknown): void {
@@ -1060,17 +1090,14 @@ index 000000000..007878d31
 +      ext === '.js' ? { execArgv: [] } : {}
 +    );
 +    started.unref();
-+    started.on(
-+      'message',
-+      (answer: { id: number; digest?: PostDigest }) => {
-+        const job = waiting.get(answer.id);
-+        if (!job) return;
-+        stops = 0;
-+        waiting.delete(answer.id);
-+        waitingBytes -= job.bytes;
-+        job.settle(answer.digest);
-+      }
-+    );
++    started.on('message', (answer: Answer) => {
++      const job = waiting.get(answer.id);
++      if (!job) return;
++      stops = 0;
++      waiting.delete(answer.id);
++      waitingBytes -= job.bytes;
++      job.settle(answer);
++    });
 +    started.on('error', (err) => {
 +      if (worker === started) fail(err);
 +    });
@@ -1089,7 +1116,6 @@ index 000000000..007878d31
 +  xml: string | Buffer,
 +  withIds: boolean
 +): Promise<PostDigest | undefined | null> {
-+  const bytes = typeof xml === 'string' ? xml.length : xml.byteLength;
 +  const reader = start();
 +  reads++;
 +  if (!reader) {
@@ -1099,8 +1125,20 @@ index 000000000..007878d31
 +      return Promise.resolve(undefined);
 +    }
 +  }
++  return ask(reader, xml, { withIds }).then((answer) => {
++    if (answer === null) reads--;
++    return answer === null ? null : answer.digest;
++  });
++}
++
++/** Hands the post to the worker; null when it is not read. */
++function ask(
++  reader: Worker,
++  xml: string | Buffer,
++  job: { withIds?: boolean; identify?: boolean }
++): Promise<Answer | null> {
++  const bytes = typeof xml === 'string' ? xml.length : xml.byteLength;
 +  if (waitingBytes + bytes > MAX_WAITING_BYTES && waiting.size > 0) {
-+    reads--;
 +    return Promise.resolve(null);
 +  }
 +  return new Promise((settle) => {
@@ -1108,7 +1146,28 @@ index 000000000..007878d31
 +    waiting.set(id, { bytes, settle });
 +    waitingBytes += bytes;
 +    // Copied to the worker: the caller goes on using its buffer.
-+    reader.postMessage({ id, xml, withIds });
++    reader.postMessage({ id, xml, ...job });
++  });
++}
++
++/**
++ * The identity of the post in `xml`: its content hash and whether its ids
++ * are canonical. The same bytes, told by a hash of all of them, are read
++ * once; hashing them happens off the main thread too.
++ */
++export function readPostIdentity(
++  xml: string | Buffer
++): Promise<PostIdentity | undefined | null> {
++  const reader = start();
++  if (!reader) {
++    const { post, read } = identifyNzbPost(xml);
++    if (read) reads++;
++    return Promise.resolve(post ?? undefined);
++  }
++  return ask(reader, xml, { identify: true }).then((answer) => {
++    if (answer === null) return null;
++    if (answer.read) reads++;
++    return answer.post ?? undefined;
 +  });
 +}
 +
@@ -1117,18 +1176,18 @@ index 000000000..007878d31
 +  return worker !== undefined;
 +}
 +
-+/** Test hook: how many posts have been read. */
++/** Test hook: how many posts have been read (hashing alone is no read). */
 +export function postsReadForTests(): number {
 +  return reads;
 +}
 diff --git a/packages/core/src/release-blocklist/nzb-post-worker.ts b/packages/core/src/release-blocklist/nzb-post-worker.ts
 new file mode 100644
-index 000000000..20a168c19
+index 000000000..bd9de4b37
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/nzb-post-worker.ts
-@@ -0,0 +1,22 @@
+@@ -0,0 +1,31 @@
 +import { parentPort } from 'node:worker_threads';
-+import { digestNzbPost } from './nzb-post.js';
++import { digestNzbPost, identifyNzbPost } from './nzb-post.js';
 +
 +/**
 + * Reads posts off the main thread: a large NZB takes long enough to scan,
@@ -1136,10 +1195,19 @@ index 000000000..20a168c19
 + */
 +parentPort?.on(
 +  'message',
-+  (job: { id: number; xml: Uint8Array | string; withIds: boolean }) => {
++  (job: {
++    id: number;
++    xml: Uint8Array | string;
++    withIds: boolean;
++    identify?: boolean;
++  }) => {
 +    try {
 +      const xml =
 +        typeof job.xml === 'string' ? job.xml : Buffer.from(job.xml);
++      if (job.identify) {
++        parentPort!.postMessage({ id: job.id, ...identifyNzbPost(xml) });
++        return;
++      }
 +      parentPort!.postMessage({
 +        id: job.id,
 +        digest: digestNzbPost(xml, job.withIds),
@@ -1151,10 +1219,10 @@ index 000000000..20a168c19
 +);
 diff --git a/packages/core/src/release-blocklist/nzb-post.ts b/packages/core/src/release-blocklist/nzb-post.ts
 new file mode 100644
-index 000000000..8e091f1d1
+index 000000000..bc735734b
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/nzb-post.ts
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,161 @@
 +import { createHash } from 'node:crypto';
 +import { scanNzb } from './nzb-scan.js';
 +
@@ -1278,6 +1346,43 @@ index 000000000..8e091f1d1
 +    canonical,
 +    ...(withIds && canonical ? { ids: unique } : {}),
 +  };
++}
++
++/** What names a post: its content hash and whether its ids are canonical. */
++export interface PostIdentity {
++  hash: string;
++  canonical: boolean;
++}
++
++const IDENTITIES_MEMORY = 4096;
++/** Per NZB identified, by a hash of all its bytes; null when not an NZB. */
++const identities = new Map<string, PostIdentity | null>();
++
++/**
++ * The identity of the post in `xml`, or null when it is not a well-formed
++ * NZB. The same bytes are read once: they are told apart by a hash of all of
++ * them, so no two NZBs share an answer. `read`: whether it was read now.
++ */
++export function identifyNzbPost(xml: string | Buffer): {
++  post: PostIdentity | null;
++  read: boolean;
++} {
++  const bytes = createHash('sha256').update(xml).digest('hex');
++  const known = identities.get(bytes);
++  if (known !== undefined) return { post: known, read: false };
++  let post: PostIdentity | null = null;
++  try {
++    const digest = digestNzbPost(xml, false);
++    post = { hash: digest.hash, canonical: digest.canonical };
++  } catch {
++    // Not an NZB.
++  }
++  if (identities.size >= IDENTITIES_MEMORY) {
++    const oldest = identities.keys().next().value;
++    if (oldest !== undefined) identities.delete(oldest);
++  }
++  identities.set(bytes, post);
++  return { post, read: true };
 +}
 diff --git a/packages/core/src/release-blocklist/nzb-scan.ts b/packages/core/src/release-blocklist/nzb-scan.ts
 new file mode 100644
@@ -2123,10 +2228,10 @@ index 65f1a7c9c..d76a187f3 100644
    // for an inspect. The alias recorded above makes the next attempt for this
 diff --git a/packages/core/src/usenet/integration/missing-evidence.test.ts b/packages/core/src/usenet/integration/missing-evidence.test.ts
 new file mode 100644
-index 000000000..33c14d682
+index 000000000..74db8f258
 --- /dev/null
 +++ b/packages/core/src/usenet/integration/missing-evidence.test.ts
-@@ -0,0 +1,778 @@
+@@ -0,0 +1,904 @@
 +import assert from 'node:assert/strict';
 +import { createHash } from 'node:crypto';
 +import { after, before, beforeEach, describe, it, mock } from 'node:test';
@@ -2238,11 +2343,16 @@ index 000000000..33c14d682
 +let providerStates: ProviderState[] | Error = [];
 +let kept = new Map<string, Buffer>();
 +let statsCalls = 0;
++/** While set, the engine's answers about its providers wait here. */
++let statsHeld: Array<() => void> | undefined;
 +const engine = {
 +  stats: async () => {
 +    statsCalls++;
-+    if (providerStates instanceof Error) throw providerStates;
-+    return { providers: providerStates.map((p) => ({ ...p })) } as any;
++    // The providers as they are when asked, however late the answer goes out.
++    const states = providerStates;
++    if (statsHeld) await new Promise<void>((r) => statsHeld!.push(r));
++    if (states instanceof Error) throw states;
++    return { providers: states.map((p) => ({ ...p })) } as any;
 +  },
 +  keptNzb: async (hash: string) => kept.get(hash),
 +};
@@ -2305,6 +2415,29 @@ index 000000000..33c14d682
 +  await settle();
 +}
 +
++/** The engine's message, with nothing waited for after it. */
++function arrives(hash: string, d: Record<string, unknown>) {
++  deliverEngineMessageForTests({ type: 'usenet', release: hash, damage: d });
++}
++
++/** Lets what can go on without the engine's answers go on. */
++async function turns() {
++  for (let round = 0; round < 5; round++) {
++    await new Promise((r) => setImmediate(r));
++  }
++}
++
++/** The engine answers everything asked about its providers since `hold()`. */
++function hold() {
++  statsHeld = [];
++}
++async function answer() {
++  const held = statsHeld ?? [];
++  statsHeld = undefined;
++  for (const go of held) go();
++  await settle();
++}
++
 +/** A check of the release starts, then ends with `d`. */
 +async function checked(hash: string, d: Record<string, unknown>) {
 +  await standing(hash, CHECKING);
@@ -2342,6 +2475,7 @@ index 000000000..33c14d682
 +  status = 200;
 +  wanted = true;
 +  statsCalls = 0;
++  statsHeld = undefined;
 +  failedWith = [];
 +  providerStates = online('a', 'b', 'c');
 +  kept = new Map([[HASH, XML]]);
@@ -2659,6 +2793,63 @@ index 000000000..33c14d682
 +    assert.deepEqual(received, []);
 +  });
 +
++  it('a failure that arrives while the evidence is still being proven is reported once it is', async () => {
++    await standing(HASH, damage());
++    hold();
++    // Holes found while it still plays, then the same holes fail playback,
++    // before the engine has said how its providers were.
++    arrives(HASH, damage({ verdict: 'degraded', holes: [[0, 0, 4]] }));
++    arrives(HASH, playFailed(4));
++    await turns();
++    assert.deepEqual(received, [], 'nothing before the providers are known');
++    await answer();
++    assert.deepEqual(verdicts(), [
++      { keys: [NH1, WD1].sort(), outcome: 'missing', hosts: ALL },
++    ]);
++  });
++
++  it('a failure that arrives while the evidence cannot be proven is not reported', async () => {
++    await standing(HASH, damage());
++    providerStates = [
++      { id: 'a', state: 'online', tripped: false, errors: 0 },
++      { id: 'b', state: 'online', tripped: true, errors: 5 },
++      { id: 'c', state: 'online', tripped: false, errors: 0 },
++    ];
++    hold();
++    arrives(HASH, damage({ verdict: 'degraded', holes: [[0, 0, 4]] }));
++    providerStates = online('a', 'b', 'c');
++    arrives(HASH, playFailed(4));
++    await answer();
++    assert.deepEqual(received, []);
++  });
++
++  it('evidence still being proven when the release plays again is not kept', async () => {
++    await standing(HASH, damage());
++    hold();
++    arrives(HASH, damage({ verdict: 'degraded', holes: [[0, 0, 4]] }));
++    // Rebuilt before the engine has said how its providers were: the holes
++    // stay, and what they proved goes.
++    arrives(HASH, damage({ verdict: 'clean', holes: [[0, 0, 4]] }));
++    await answer();
++    assert.deepEqual(received, []);
++    await standing(HASH, playFailed(4));
++    assert.deepEqual(received, [], 'failing later with nothing more found');
++    // More found after that is evidence again.
++    await standing(HASH, playFailed(5));
++    assert.deepEqual(verdicts().map((v) => v.hosts), [ALL]);
++  });
++
++  it('evidence still being proven when the engine exits is not kept', async () => {
++    await standing(HASH, damage());
++    hold();
++    arrives(HASH, damage({ verdict: 'degraded', holes: [[0, 0, 4]] }));
++    deliverEngineMessageForTests({ type: 'exited', program: {} });
++    await answer();
++    await standing(HASH, playFailed(4));
++    await standing(HASH, playFailed(4, { unplayable: ['0'] }));
++    assert.deepEqual(received, []);
++  });
++
 +  it('after the engine exits, what its successor says first is not evidence', async () => {
 +    await standing(HASH, damage({ verdict: 'degraded', holes: [[0, 0, 2]] }));
 +    deliverEngineMessageForTests({ type: 'exited', program: {} });
@@ -2799,6 +2990,46 @@ index 000000000..33c14d682
 +  });
 +});
 +
++describe('an import still being proven', () => {
++  const playable = () =>
++    ({
++      hash: HASH,
++      importMs: 5,
++      kept: false,
++      streamable: true,
++      dead: null,
++      unavailable: null,
++      damage: damage({ verdict: 'degraded', holes: [[0, 0, 1]] }),
++      files: [],
++    }) as any;
++  /** A playable import with a hole is answered; its providers are not yet. */
++  async function importedUnproven() {
++    evidence.noteImportStart(HASH);
++    await settle();
++    hold();
++    const r = playable();
++    evidence.noteRelease(HASH, r.damage);
++    evidence.reportImportDamage({ nzbHash: HASH, releaseKey: WD1, release: r, xml: XML, failed: false });
++  }
++
++  it('is reported when the release fails meanwhile with nothing more found', async () => {
++    await importedUnproven();
++    arrives(HASH, playFailed(1));
++    await turns();
++    assert.deepEqual(received, []);
++    await answer();
++    assert.deepEqual(verdicts().map((v) => v.hosts), [ALL]);
++  });
++
++  it('is not kept when the release plays again meanwhile', async () => {
++    await importedUnproven();
++    arrives(HASH, damage({ verdict: 'clean', holes: [[0, 0, 1]] }));
++    await answer();
++    await standing(HASH, playFailed(1));
++    assert.deepEqual(received, []);
++  });
++});
++
 +describe('the retention relay', () => {
 +  beforeEach(async () => {
 +    await setEnv({ ...ON, ...RELAY });
@@ -2907,10 +3138,10 @@ index 000000000..33c14d682
 +});
 diff --git a/packages/core/src/usenet/integration/missing-evidence.ts b/packages/core/src/usenet/integration/missing-evidence.ts
 new file mode 100644
-index 000000000..b6ec4e4da
+index 000000000..7d05e2781
 --- /dev/null
 +++ b/packages/core/src/usenet/integration/missing-evidence.ts
-@@ -0,0 +1,411 @@
+@@ -0,0 +1,437 @@
 +import { onEngineMessage } from '../../engine/index.js';
 +import { createLogger } from '../../logging/logger.js';
 +import {
@@ -2955,6 +3186,12 @@ index 000000000..b6ec4e4da
 + * is sent: evidence is never carried over to a later set of providers.
 + * When the engine program exits, everything known is dropped: what its
 + * successor says first is the last word again, not evidence.
++ *
++ * Messages are taken in as they arrive, in order, and everything kept about
++ * a release is changed only then. Reading the providers takes time, so what
++ * a window proves is kept as a promise: a later message sees the proof an
++ * earlier one is still waiting for, and work that finishes late changes
++ * nothing that a later message has since dropped.
 + */
 +
 +type ReportEngine = Pick<UsenetEngine, 'stats' | 'keptNzb'>;
@@ -2987,8 +3224,6 @@ index 000000000..b6ec4e4da
 +  checking: boolean;
 +  /** The providers then: the start of the next window. */
 +  window: Promise<Snapshot | undefined>;
-+  /** Evidence found while the release could still play or be rebuilt. */
-+  proven?: Proven;
 +}
 +
 +const KNOWN_MAX = 4096;
@@ -2998,6 +3233,12 @@ index 000000000..b6ec4e4da
 +const REPEAT_MS = 10 * 60 * 1000;
 +
 +const known = new Map<string, Known>();
++/**
++ * Per release, the hosts its evidence so far shows were asked, once that is
++ * worked out: kept for a verdict that comes later, and dropped when the
++ * release plays again.
++ */
++const proofs = new Map<string, Promise<Proven | undefined>>();
 +/** Imports under way: the providers just before the engine was asked. */
 +const importing = new Map<string, Promise<Snapshot | undefined>>();
 +/** Per release, the last report made and when (epoch ms). */
@@ -3130,7 +3371,6 @@ index 000000000..b6ec4e4da
 +    holes: holeTotal(damage),
 +    checking: damage.checking,
 +    window: snapshot(),
-+    proven: known.get(nzbHash)?.proven,
 +  });
 +}
 +
@@ -3138,13 +3378,30 @@ index 000000000..b6ec4e4da
 +export function forgetRelease(nzbHash?: string): void {
 +  if (nzbHash === undefined) {
 +    known.clear();
++    proofs.clear();
 +    acted.clear();
 +    importing.clear();
 +  } else {
 +    known.delete(nzbHash);
++    proofs.delete(nzbHash);
 +    acted.delete(nzbHash);
 +    importing.delete(nzbHash);
 +  }
++}
++
++/**
++ * Keeps what a window proves with the release, from the moment its evidence
++ * arrives: the hosts it shows, or else what was proven before.
++ */
++function keepProof(nzbHash: string, asked: Promise<string[]>): void {
++  const earlier = proofs.get(nzbHash);
++  remember(
++    proofs,
++    nzbHash,
++    asked.then((hosts) =>
++      hosts.length > 0 ? { hosts, at: Date.now() } : earlier
++    )
++  );
 +}
 +
 +/**
@@ -3214,38 +3471,34 @@ index 000000000..b6ec4e4da
 +      (before.checking &&
 +        !damage.checking &&
 +        (damage.checked?.missing ?? 0) > 0));
-+  const end = snapshot();
-+  const state: Known = {
++  remember(known, nzbHash, {
 +    holes,
 +    checking: damage.checking,
-+    window: end,
-+    // A release that plays again has nothing left to prove.
-+    proven: holes === 0 || damage.verdict === 'clean' ? undefined : before?.proven,
-+  };
-+  remember(known, nzbHash, state);
++    window: snapshot(),
++  });
++  // A release that plays again has nothing left to prove.
++  if (holes === 0 || damage.verdict === 'clean') proofs.delete(nzbHash);
 +  const failed = failedAsMissing(damage);
-+  if (!found && !(failed && state.proven)) return { report: () => {} };
++  if (!found && !(failed && proofs.has(nzbHash))) return { report: () => {} };
 +
-+  const proving = found
-+    ? Promise.all([before!.window, end]).then(([from, to]) =>
-+        hostsAskedAcross(from, to)
++  const asked = found
++    ? Promise.all([before!.window, known.get(nzbHash)!.window]).then(
++        ([from, to]) => hostsAskedAcross(from, to)
 +      )
 +    : Promise.resolve<string[]>([]);
++  if (found) keepProof(nzbHash, asked);
++  // What is proven as this message arrives, this window's part included,
++  // even while an earlier window's providers are still being read.
++  const proof = proofs.get(nzbHash);
 +  return {
 +    report: (releaseKey) =>
 +      track(
 +        (async () => {
-+          const now = await proving;
-+          if (now.length > 0) {
-+            // Kept with the release's latest state too, should a later
-+            // message have replaced this one's meanwhile.
-+            state.proven = { hosts: now, at: Date.now() };
-+            const latest = known.get(nzbHash);
-+            if (latest && latest.holes > 0) latest.proven = state.proven;
-+          }
++          const now = await asked;
++          const proven = await proof;
 +          const kept =
-+            state.proven && Date.now() - state.proven.at < PROVEN_TTL_MS
-+              ? state.proven.hosts
++            proven && Date.now() - proven.at < PROVEN_TTL_MS
++              ? proven.hosts
 +              : [];
 +          await send({
 +            nzbHash,
@@ -3286,12 +3539,15 @@ index 000000000..b6ec4e4da
 +  if (holes === 0 && !release.dead) return;
 +  // The providers as the answer arrived, when that was noted.
 +  const end = known.get(input.nzbHash)?.window ?? snapshot();
++  const asked = Promise.all([start, end]).then(([from, to]) =>
++    hostsAskedAcross(from, to)
++  );
++  // A release that still plays: kept for a verdict that comes later.
++  if (!input.failed && holes > 0) keepProof(input.nzbHash, asked);
 +  track(
 +    (async () => {
-+      const hosts = hostsAskedAcross(await start, await end);
++      const hosts = await asked;
 +      if (hosts.length === 0) return;
-+      const state = known.get(input.nzbHash);
-+      if (state && !input.failed) state.proven = { hosts, at: Date.now() };
 +      await send({
 +        nzbHash: input.nzbHash,
 +        releaseKey: input.releaseKey,
@@ -3314,6 +3570,7 @@ index 000000000..b6ec4e4da
 +
 +export function resetMissingEvidenceForTests(): void {
 +  known.clear();
++  proofs.clear();
 +  importing.clear();
 +  acted.clear();
 +}
