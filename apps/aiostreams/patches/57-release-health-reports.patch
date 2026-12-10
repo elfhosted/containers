@@ -87,6 +87,27 @@ index 6993fa14f..e0e82eb9b 100644
  
        logger.debug(`Usenet download added for ${makeUrlLogSafe(nzb)}`, {
          status: usenetDownload.status,
+diff --git a/packages/core/src/engine/archive.ts b/packages/core/src/engine/archive.ts
+index d35a7d631..825ffbd2e 100644
+--- a/packages/core/src/engine/archive.ts
++++ b/packages/core/src/engine/archive.ts
+@@ -9,7 +9,7 @@ import { DebridError } from '../debrid/base.js';
+ import type { ByteRangeRequest, OpenedByteStream } from '../shares/types.js';
+ import { torrentEngine } from '../torrent/engine/host.js';
+ import { addToEngine as addTorrent } from '../torrent/integration/library.js';
+-import { usenetEngine } from '../usenet/engine/index.js';
++import { nameRelease, usenetEngine } from '../usenet/engine/index.js';
+ import { addToEngine as addRelease } from '../usenet/integration/stream-session.js';
+ import { contentDisposition } from '../utils/disposition.js';
+ import { decryptString, encryptString } from '../utils/index.js';
+@@ -83,6 +83,7 @@ function decode(token: string): ArchiveToken {
+ 
+ function archivePath(token: ArchiveToken): string {
+   const root = token.kind === 'usenet' ? 'usenet/releases' : 'torrent/torrents';
++  if (token.kind === 'usenet') nameRelease(token.hash);
+   const query = `name=${encodeURIComponent(token.name)}&time=${token.time}`;
+   return `/${root}/${token.hash}/archive?${query}`;
+ }
 diff --git a/packages/core/src/engine/program.ts b/packages/core/src/engine/program.ts
 index f8ea3e816..562bc822d 100644
 --- a/packages/core/src/engine/program.ts
@@ -2147,15 +2168,47 @@ index 1da09292a..49ff105e4 100644
 +  });
  });
 diff --git a/packages/core/src/usenet/engine/client.ts b/packages/core/src/usenet/engine/client.ts
-index 87c9d234c..03d3dff11 100644
+index 87c9d234c..00aafd56e 100644
 --- a/packages/core/src/usenet/engine/client.ts
 +++ b/packages/core/src/usenet/engine/client.ts
-@@ -216,9 +216,38 @@ export type SpeedTestAnswer =
+@@ -216,9 +216,70 @@ export type SpeedTestAnswer =
    | { ok: false; code: string; error: string };
  
  /** The program's usenet engine. */
 +/** Releases whose descriptions are counted, before the count is given up. */
 +const DESCRIBED_MAX = 100_000;
++
++/**
++ * Releases a request has named to the program in a way that can leave it
++ * holding their standing: an import, or a request that opens the release by
++ * its hash. The program keeps a release's standing until the release is
++ * removed, through any change of its configuration, and a request that
++ * found nothing may still have been answered by one that did. So a name is
++ * never taken off this list while the process runs.
++ */
++const named = new Set<string>();
++let namedLost = false;
++
++/**
++ * Notes that a request is about to name the release. Returns whether it is
++ * the first to: the program can hold no standing for the release from
++ * before it. Never true once too many have been named to keep count.
++ */
++export function nameRelease(hash: string): boolean {
++  const name = hash.toLowerCase();
++  if (namedLost || named.has(name)) return false;
++  if (named.size >= DESCRIBED_MAX) {
++    namedLost = true;
++    return false;
++  }
++  named.add(name);
++  return true;
++}
++
++export function forgetNamedReleasesForTests(): void {
++  named.clear();
++  namedLost = false;
++}
 +
  export class UsenetEngine {
    constructor(readonly program: EngineProgram) {}
@@ -2189,7 +2242,7 @@ index 87c9d234c..03d3dff11 100644
    configure(config: UsenetEngineConfig): Promise<void> {
      return this.program.json('PUT', '/usenet/config', {
        body: JSON.stringify(config),
-@@ -249,21 +278,28 @@ export class UsenetEngine {
+@@ -249,21 +310,29 @@ export class UsenetEngine {
      signal?: AbortSignal
    ): Promise<EngineRelease> {
      const query = password ? `?password=${encodeURIComponent(password)}` : '';
@@ -2208,6 +2261,7 @@ index 87c9d234c..03d3dff11 100644
    }
  
    get(hash: string): Promise<EngineRelease | undefined> {
++    nameRelease(hash);
      return this.program
        .json<EngineRelease>('GET', `/usenet/releases/${hash}`)
 +      .then((release) => this.count(release))
@@ -2224,6 +2278,21 @@ index 87c9d234c..03d3dff11 100644
    }
  
    /** Bytes on disk: the article cache, kept NZBs with their records, and rebuilt articles. */
+@@ -286,6 +355,7 @@ export class UsenetEngine {
+   /** Checks the release's articles again, all or `samples` of them. */
+   check(hash: string, samples?: number): Promise<void> {
+     const query = samples ? `?samples=${samples}` : '';
++    nameRelease(hash);
+     return this.program.json('POST', `/usenet/releases/${hash}/check${query}`);
+   }
+ 
+@@ -335,5 +405,6 @@ export class UsenetEngine {
+ 
+ /** The program's path for a file's bytes: a posted file's index, or an inner path. */
+ export function filePath(hash: string, selector: string): string {
++  nameRelease(hash);
+   return `/usenet/releases/${hash}/files/${encodeURIComponent(selector)}`;
+ }
 diff --git a/packages/core/src/usenet/engine/host.ts b/packages/core/src/usenet/engine/host.ts
 index 1176813c5..7796ec3b9 100644
 --- a/packages/core/src/usenet/engine/host.ts
@@ -2286,7 +2355,7 @@ index 1176813c5..7796ec3b9 100644
      },
      (err) => {
 diff --git a/packages/core/src/usenet/engine/index.ts b/packages/core/src/usenet/engine/index.ts
-index 20ee433bd..7328be693 100644
+index 20ee433bd..449a3af91 100644
 --- a/packages/core/src/usenet/engine/index.ts
 +++ b/packages/core/src/usenet/engine/index.ts
 @@ -1,4 +1,5 @@
@@ -2295,6 +2364,15 @@ index 20ee433bd..7328be693 100644
    usenetEngine,
    onReleaseStanding,
    runningUsenetEngine,
+@@ -8,6 +9,8 @@ export { engineProvider, usenetEngineConfig } from './config.js';
+ export {
+   UsenetEngine,
+   filePath,
++  forgetNamedReleasesForTests,
++  nameRelease,
+   type DamageVerdict,
+   type EngineDamage,
+   type EngineInnerFile,
 diff --git a/packages/core/src/usenet/integration/library.ts b/packages/core/src/usenet/integration/library.ts
 index 65f1a7c9c..7fe30edbd 100644
 --- a/packages/core/src/usenet/integration/library.ts
@@ -2448,10 +2526,10 @@ index 65f1a7c9c..7fe30edbd 100644
  async function importedFiles(
 diff --git a/packages/core/src/usenet/integration/missing-evidence.test.ts b/packages/core/src/usenet/integration/missing-evidence.test.ts
 new file mode 100644
-index 000000000..387f70323
+index 000000000..8448f8c32
 --- /dev/null
 +++ b/packages/core/src/usenet/integration/missing-evidence.test.ts
-@@ -0,0 +1,1855 @@
+@@ -0,0 +1,2012 @@
 +import assert from 'node:assert/strict';
 +import { createHash } from 'node:crypto';
 +import { after, afterEach, before, beforeEach, describe, it, mock } from 'node:test';
@@ -2496,6 +2574,8 @@ index 000000000..387f70323
 +const evidence = await import('./missing-evidence.js');
 +// Listens for the engine's standing messages.
 +const { addNoted } = await import('./standing.js');
++const { addIdentified } = await import('./stream-session.js');
++const { UsenetEngine, filePath, nameRelease } = await import('../engine/index.js');
 +const { recheckEntry } = await import('./recheck.js');
 +
 +const PROVIDERS = [
@@ -3305,6 +3385,161 @@ index 000000000..387f70323
 +    assert.deepEqual(received, []);
 +    await standing(HASH, playFailed(1));
 +    assert.deepEqual(verdicts().map((v) => v.hosts), [HOST]);
++  });
++});
++
++describe('a first import whose answer already says the release failed', () => {
++  /** The check the import started failed the release before the answer came. */
++  const failedAlready = (over: Record<string, unknown> = {}) =>
++    release({ damage: checkedFailed(), files: [file(0, 'article_not_found')], ...over });
++  async function imported(r: any, during: () => void = () => {}) {
++    const { evidence: found } = await addNoted(HASH, async () => {
++      during();
++      return answers(r);
++    });
++    evidence.reportImportDamage({ evidence: found, releaseKey: WD1, xml: XML, failed: true });
++    await settle();
++  }
++  /** The program, as far as its client goes: it answers nothing useful. */
++  const client = () =>
++    new UsenetEngine({
++      json: async () => {
++        throw Object.assign(new Error('not found'), { status: 404 });
++      },
++      request: async () => ({ statusCode: 404, body: { dump: async () => {} } }),
++    } as any);
++
++  it('is reported when nothing had named the release to the engine before', async () => {
++    await imported(failedAlready());
++    assert.deepEqual(verdicts(), [
++      { keys: [NH1, WD1].sort(), outcome: 'missing', hosts: HOST },
++    ]);
++  });
++
++  it('and when the engine said so in a message before its answer came', async () => {
++    await imported(failedAlready(), () => arrives(HASH, checkedFailed()));
++    assert.deepEqual(verdicts().map((v) => v.hosts), [HOST]);
++  });
++
++  it('a failure the engine may have kept from before sends nothing: the release was named to it earlier', async () => {
++    assert.equal(nameRelease(HASH), true);
++    await imported(failedAlready());
++    assert.deepEqual(received, []);
++  });
++
++  it('nor when the name was given in another case of letters', async () => {
++    nameRelease(HASH.toUpperCase());
++    await imported(failedAlready());
++    assert.deepEqual(received, []);
++  });
++
++  it('nor after an import of it that never answered', async () => {
++    await assert.rejects(
++      addNoted(HASH, async () => {
++        throw new Error('the request was given up');
++      })
++    );
++    await imported(failedAlready());
++    assert.deepEqual(received, []);
++  });
++
++  it('nor after the engine was asked for the release, whatever it answered', async () => {
++    await client().get(HASH).catch(() => {});
++    await imported(failedAlready());
++    assert.deepEqual(received, []);
++  });
++
++  it('nor after a check of it was asked for', async () => {
++    await client().check(HASH).catch(() => {});
++    await imported(failedAlready());
++    assert.deepEqual(received, []);
++  });
++
++  it('nor after a path to one of its files was made, to read or to warm', async () => {
++    filePath(HASH, '0');
++    await imported(failedAlready());
++    assert.deepEqual(received, []);
++  });
++
++  it('nor after a message from the engine about it', async () => {
++    await standing(HASH, checkedFailed());
++    await imported(failedAlready());
++    assert.deepEqual(received, []);
++  });
++
++  it('nor after the engine described it to anything else', async () => {
++    await evidence.describedBefore(async () => answers(failedAlready({ kept: true })));
++    described = new Map();
++    await imported(failedAlready());
++    assert.deepEqual(received, []);
++  });
++
++  it('nor when the engine kept the release from before', async () => {
++    await imported(failedAlready({ kept: true }));
++    // Nor is what it says of it afterwards.
++    await standing(HASH, checkedFailed(13));
++    assert.deepEqual(received, []);
++  });
++
++  it('nor when the engine has described it more than this once', async () => {
++    described.set(HASH, 1);
++    await imported(failedAlready());
++    await standing(HASH, checkedFailed(13));
++    assert.deepEqual(received, []);
++  });
++
++  it('nor when the engine was given another configuration while it imported', async () => {
++    await imported(failedAlready(), () => {
++      applied = [{ ...B }];
++    });
++    assert.deepEqual(received, []);
++  });
++});
++
++describe('a release put back into the engine from a stream token', () => {
++  const token = () => ({ hash: HASH, nzb: 'https://indexer.example/get/1', filename: 'release', releaseKey: WD1 });
++  const adding = (r: any) => ({ add: async () => answers(r) }) as any;
++  const whole = () => release({ streamable: true, damage: null, files: [file(0)] });
++  const pairings = () => observations().filter((o) => !o.outcome).map((o) => o.keys);
++
++  it('pairs the token’s key with the post, with nothing missing', async () => {
++    const hash = await addIdentified(adding(whole()), token(), XML, { hash: HASH, meta: {} });
++    await settle();
++    assert.equal(hash, HASH);
++    assert.deepEqual(pairings(), [[NH1, WD1].sort()]);
++    assert.deepEqual(verdicts(), []);
++  });
++
++  it('and when the import is refused', async () => {
++    await assert.rejects(
++      addIdentified(adding(release({ files: [file(0, 'article_not_found')] })), token(), XML, { hash: HASH, meta: {} })
++    );
++    await settle();
++    assert.deepEqual(pairings(), [[NH1, WD1].sort()]);
++  });
++
++  it('once: a pairing accepted is not sent again', async () => {
++    await addIdentified(adding(whole()), token(), XML, { hash: HASH, meta: {} });
++    await settle();
++    await addIdentified(adding(whole()), token(), XML, { hash: HASH, meta: {} });
++    await settle();
++    assert.equal(pairings().length, 1);
++  });
++
++  it('sends nothing without a key, or while reports are off', async () => {
++    await addIdentified(adding(whole()), { ...token(), releaseKey: undefined }, XML, { hash: HASH, meta: {} });
++    await setEnv({});
++    await addIdentified(adding(whole()), token(), XML, { hash: HASH, meta: {} });
++    await settle();
++    assert.deepEqual(received, []);
++  });
++
++  it('nor when the post in hand is not the one the engine named', async () => {
++    const other = 'f'.repeat(40);
++    entry = { ...entry, nzbHash: other };
++    await addIdentified(adding(release({ hash: other, streamable: true, damage: null, files: [file(0)] })), { ...token(), hash: other }, XML, { hash: other, meta: {} });
++    await settle();
++    assert.deepEqual(received, []);
 +  });
 +});
 +
@@ -4309,10 +4544,10 @@ index 000000000..387f70323
 +});
 diff --git a/packages/core/src/usenet/integration/missing-evidence.ts b/packages/core/src/usenet/integration/missing-evidence.ts
 new file mode 100644
-index 000000000..3451f3578
+index 000000000..0018fb4cf
 --- /dev/null
 +++ b/packages/core/src/usenet/integration/missing-evidence.ts
-@@ -0,0 +1,721 @@
+@@ -0,0 +1,735 @@
 +import { onEngineMessage } from '../../engine/index.js';
 +import { createLogger } from '../../logging/logger.js';
 +import {
@@ -4328,6 +4563,8 @@ index 000000000..3451f3578
 +} from '../../release-blocklist/retention-relay.js';
 +import {
 +  appliedUsenetProviders,
++  forgetNamedReleasesForTests,
++  nameRelease,
 +  runningUsenetEngine,
 +  type EngineDamage,
 +  type EngineRelease,
@@ -4800,6 +5037,9 @@ index 000000000..3451f3578
 +  damage: EngineDamage,
 +  releaseKey: Promise<string | null | undefined>
 +): void {
++  // The engine holds a standing for the release: it is no longer unknown
++  // to it, however that came about.
++  nameRelease(nzbHash);
 +  const heard = word(nzbHash, damage);
 +  standings++;
 +  if (!heard) return;
@@ -4896,6 +5136,7 @@ index 000000000..3451f3578
 +  answer: EngineRelease,
 +  asked: ReturnType<typeof asking>
 +): { release: Release; overtaken: boolean } | undefined {
++  nameRelease(answer.hash);
 +  if (configuration() !== asked.config) {
 +    releases.delete(answer.hash);
 +    return undefined;
@@ -4944,6 +5185,9 @@ index 000000000..3451f3578
 +  add: () => Promise<R>
 +): Promise<{ release: R; evidence: ImportEvidence | undefined }> {
 +  const asked = asking();
++  // Nothing has named the release to the engine before: it holds no
++  // standing for it, and whatever it says of it now it found from here on.
++  const first = nameRelease(nzbHash);
 +  const answer = await add();
 +  const heard = answered(answer, asked);
 +  // This answer is the only time the engine has described the release.
@@ -4952,6 +5196,10 @@ index 000000000..3451f3578
 +    !answer.unavailable &&
 +    answer.hash === nzbHash &&
 +    reportEngine()?.timesDescribed(nzbHash) === 1;
++  // An import the engine ran now, of a release it knew nothing of, under
++  // the configuration it still has: a failure it tells of is this
++  // configuration's, already there in its answer or not.
++  if (heard && first && ranNow) heard.release.clear = true;
 +  // Nothing missing, or rebuilt since: nothing to report or to keep.
 +  if (!heard || !ranNow || heard.release.plays) {
 +    return { release: answer, evidence: undefined };
@@ -5028,6 +5276,7 @@ index 000000000..3451f3578
 +export function resetMissingEvidenceForTests(): void {
 +  releases.clear();
 +  standings = 0;
++  forgetNamedReleasesForTests();
 +}
 +
 +/** Resolves once nothing here is being read or sent. */
@@ -5182,57 +5431,140 @@ index 50c27ea25..a17130bb4 100644
    const outcome = await applyVerdict(entry, damage);
    if (wasChecking && !busy(damage)) {
 diff --git a/packages/core/src/usenet/integration/stream-session.ts b/packages/core/src/usenet/integration/stream-session.ts
-index df5680865..3ab502d90 100644
+index df5680865..2cdb22a15 100644
 --- a/packages/core/src/usenet/integration/stream-session.ts
 +++ b/packages/core/src/usenet/integration/stream-session.ts
-@@ -22,7 +22,8 @@ import {
+@@ -13,6 +13,7 @@ import {
+   onReleaseStanding,
+   usenetEngine,
+   usenetEngineConfig,
++  type NzbIdentity,
+   type UsenetEngine,
+ } from '../engine/index.js';
+ import { type UsenetStreamToken, decodeUsenetStreamToken } from './tokens.js';
+@@ -22,7 +23,9 @@ import {
    noEngine,
    toDebridError,
  } from './errors.js';
 -import { noteCheck } from './standing.js';
 +import { addNoted } from './standing.js';
 +import { reportImportDamage } from './missing-evidence.js';
++import { reportNzbPairing } from '../../release-blocklist/health-reports.js';
  import { condemnArrDownload } from './arr-bridge.js';
  import { markReleaseDeadForCode } from '../../release-blocklist/feedback.js';
  import { nzbContentKey } from '../../release-blocklist/keys.js';
-@@ -184,8 +185,9 @@ export function addToEngine(
+@@ -173,46 +176,76 @@ export function addToEngine(
+       xml,
+       indexerLabelFor(decoded.indexer, decoded.nzb)
      );
-     const password =
-       entry?.password ?? extractNzbPassword(parsed.meta, decoded.filename);
+-    // Tokens minted before the content-hash rekey carry a search-time hash.
+-    const hash = await canonicaliseNzbHash(
+-      decoded.hash,
+-      parsed.hash,
+-      decoded.nzb
+-    );
+-    const entry = await UsenetLibraryRepository.get(hash).catch(
+-      () => undefined
+-    );
+-    const password =
+-      entry?.password ?? extractNzbPassword(parsed.meta, decoded.filename);
 -    const release = await engine.add(xml, password);
 -    noteCheck(hash, release.damage);
-+    const { release, evidence } = await addNoted(hash, () =>
-+      engine.add(xml, password)
-+    );
-     if (release.unavailable) {
-       throw serviceError(
-         `Providers unavailable: ${release.unavailable}`,
-@@ -202,10 +204,25 @@ export function addToEngine(
-         entry?.name ?? decoded.filename,
-         code
-       ).catch(() => {});
-+      if (code === 'missing_on_providers') {
-+        reportImportDamage({
-+          evidence,
-+          releaseKey: decoded.releaseKey,
-+          xml,
-+          failed: true,
-+        });
-+      }
-       markReleaseDeadForCode(code, decoded.releaseKey, nzbContentKey(hash));
-       condemnArrDownload(hash, 'failed');
-       throw serviceError(reason, 404, 'NOT_FOUND');
-     }
-+    // Playable, but any article the import found missing can be repaired.
-+    reportImportDamage({
-+      evidence,
-+      releaseKey: decoded.releaseKey,
-+      xml,
-+      failed: false,
-+    });
-     canonicalHashes.set(decoded.hash, hash);
-     return hash;
+-    if (release.unavailable) {
+-      throw serviceError(
+-        `Providers unavailable: ${release.unavailable}`,
+-        503,
+-        'SERVICE_UNAVAILABLE'
+-      );
+-    }
+-    if (!release.streamable) {
+-      const { reason, code } =
+-        classifyAvailability(release) ?? classifyNoStreamable(release);
+-      await UsenetLibraryRepository.markFailed(
+-        hash,
+-        reason,
+-        entry?.name ?? decoded.filename,
+-        code
+-      ).catch(() => {});
+-      markReleaseDeadForCode(code, decoded.releaseKey, nzbContentKey(hash));
+-      condemnArrDownload(hash, 'failed');
+-      throw serviceError(reason, 404, 'NOT_FOUND');
+-    }
+-    canonicalHashes.set(decoded.hash, hash);
+-    return hash;
++    return addIdentified(engine, decoded, xml, parsed);
    })().finally(() => adding.delete(decoded.hash));
+   adding.set(decoded.hash, add);
+   return add;
+ }
+ 
++/**
++ * {@link addToEngine}, from the token's NZB once it is fetched and the
++ * engine has identified it.
++ */
++export async function addIdentified(
++  engine: Pick<UsenetEngine, 'add'>,
++  decoded: Pick<
++    UsenetStreamToken,
++    'hash' | 'nzb' | 'filename' | 'indexer' | 'releaseKey'
++  >,
++  xml: Buffer,
++  parsed: Pick<NzbIdentity, 'hash' | 'meta'>
++): Promise<string> {
++  // The token's search-time key and the post it resolved to, in hand
++  // together: paired here whatever the import finds, as a first resolve
++  // does. A pairing already accepted is not sent again.
++  void reportNzbPairing(xml, decoded.releaseKey, parsed.hash);
++  // Tokens minted before the content-hash rekey carry a search-time hash.
++  const hash = await canonicaliseNzbHash(decoded.hash, parsed.hash, decoded.nzb);
++  const entry = await UsenetLibraryRepository.get(hash).catch(() => undefined);
++  const password =
++    entry?.password ?? extractNzbPassword(parsed.meta, decoded.filename);
++  const { release, evidence } = await addNoted(hash, () =>
++    engine.add(xml, password)
++  );
++  if (release.unavailable) {
++    throw serviceError(
++      `Providers unavailable: ${release.unavailable}`,
++      503,
++      'SERVICE_UNAVAILABLE'
++    );
++  }
++  if (!release.streamable) {
++    const { reason, code } =
++      classifyAvailability(release) ?? classifyNoStreamable(release);
++    await UsenetLibraryRepository.markFailed(
++      hash,
++      reason,
++      entry?.name ?? decoded.filename,
++      code
++    ).catch(() => {});
++    if (code === 'missing_on_providers') {
++      reportImportDamage({
++        evidence,
++        releaseKey: decoded.releaseKey,
++        xml,
++        failed: true,
++      });
++    }
++    markReleaseDeadForCode(code, decoded.releaseKey, nzbContentKey(hash));
++    condemnArrDownload(hash, 'failed');
++    throw serviceError(reason, 404, 'NOT_FOUND');
++  }
++  // Playable, but any article the import found missing can be repaired.
++  reportImportDamage({
++    evidence,
++    releaseKey: decoded.releaseKey,
++    xml,
++    failed: false,
++  });
++  canonicalHashes.set(decoded.hash, hash);
++  return hash;
++}
++
+ /** The engine's selector for the token's file: an inner path or a posted file's index. */
+ async function selectorFor(
+   decoded: UsenetStreamToken,
 diff --git a/packages/core/src/utils/http/private-addresses.ts b/packages/core/src/utils/http/private-addresses.ts
 index 67260fc21..801928c54 100644
 --- a/packages/core/src/utils/http/private-addresses.ts
