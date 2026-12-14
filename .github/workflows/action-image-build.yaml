@@ -143,6 +143,28 @@ jobs:
         run: |
           cp -r containers-private/apps/* apps/
 
+      # The gha layer cache of this public repository can be restored by any
+      # workflow run here, including one from a fork pull request. With
+      # mode=max it holds every intermediate layer, so an app built from
+      # private inputs (private source, Dockerfile or patches) must never
+      # export to it. Builds called from containers-private keep their cache,
+      # which lives in that private repository.
+      - name: Decide whether to use the gha layer cache
+        id: cache
+        shell: bash
+        run: |
+          dir="containers-private/apps/${{ matrix.image.app }}"
+          private=false
+          if [ -d "$dir" ] && [ -n "$(find "$dir" -type f ! -name '*.md' ! -name '.gitattributes' -print -quit)" ]; then
+            private=true
+          fi
+          if [ "$private" = true ] && [ "${{ github.repository }}" != "elfhosted/containers-private" ]; then
+            echo "use_gha=false" >> "$GITHUB_OUTPUT"
+            echo "${{ matrix.image.app }} has private build inputs: building without the gha layer cache"
+          else
+            echo "use_gha=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Setup workflow Variables
         id: vars
         shell: bash
@@ -267,7 +289,7 @@ jobs:
       # patch-failure detection) can read/write the type=gha layer cache — this is
       # what docker/build-push-action does internally.
       - name: Expose GitHub Actions runtime for buildx gha cache
-        if: steps.dedupe.outputs.skip != 'true'
+        if: steps.dedupe.outputs.skip != 'true' && steps.cache.outputs.use_gha == 'true'
         uses: crazy-max/ghaction-github-runtime@v3
 
       - name: Setup GHCR
@@ -340,6 +362,10 @@ jobs:
           ZURG_GH_CREDS: ${{ secrets.ZURG_GH_CREDS }}
         run: |
           set -o pipefail
+          cache_args=()
+          if [ "${{ steps.cache.outputs.use_gha }}" = "true" ]; then
+            cache_args=(--cache-from type=gha --cache-to type=gha,mode=max)
+          fi
           docker buildx build \
             --build-arg VERSION="${{ steps.vars.outputs.chan_upstream_version }}" \
             --build-arg CHANNEL="${{ matrix.image.channel }}" \
@@ -349,8 +375,7 @@ jobs:
             --file "${{ steps.vars.outputs.chan_dockerfile }}" \
             --load \
             --tag "ghcr.io/${{ github.repository_owner }}/${{ steps.vars.outputs.chan_tag_testing }}" \
-            --cache-from type=gha \
-            --cache-to type=gha,mode=max \
+            "${cache_args[@]}" \
             --progress plain \
             . 2>&1 | tee "${RUNNER_TEMP}/testing-build.log"
 
@@ -844,8 +869,8 @@ jobs:
           tags: |-
             ghcr.io/${{ github.repository_owner }}/${{ steps.vars.outputs.chan_tag_rolling }}
             ghcr.io/${{ github.repository_owner }}/${{ steps.vars.outputs.chan_tag_version }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: ${{ steps.cache.outputs.use_gha == 'true' && 'type=gha' || '' }}
+          cache-to: ${{ steps.cache.outputs.use_gha == 'true' && 'type=gha,mode=max' || '' }}
 
       # If the testing or full build failed, look at the failed step's log
       # and decide whether the failure looks like a patch-apply failure
