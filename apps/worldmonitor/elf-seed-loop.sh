@@ -16,8 +16,10 @@
 #     the others.
 #     The default list, at upstream v2.11.11: seeders whose data expires within
 #     two hours, plus the inputs the combining seeders reject within two hours
-#     (earthquakes, news insights, unrest, forecasts), in dependency order: producers first, then military-cii,
-#     correlation, intelligence-findings and cross-source-signals. The 1800 s
+#     (earthquakes, news insights, unrest, forecasts) and the grid disruption
+#     clock and tension evidence, whose panels reject readings within the hour,
+#     in dependency order: producers first, then military-cii,
+#     correlation, intelligence-findings, cross-source-signals and tension-evidence. The 1800 s
 #     TTLs set the 1200 s default and the deadline (1800 - interval - 60 s
 #     margin), so consecutive writes stay under 1800 s apart. Data the relay already refreshes itself
 #     (crypto, weather alerts, climate news, spending) is not here; market and
@@ -57,14 +59,14 @@ SEED_NEVER="seed-infra seed-military-maritime-news seed-service-statuses seed-di
 # The fast lane's two time limits, in seconds from the start of a batch.
 : "${SEED_FAST_DEADLINE:=$((1740 - SEED_FAST_INTERVAL))}"
 : "${SEED_FAST_BUDGET:=$((SEED_FAST_DEADLINE - 210))}"
-SEED_FAST_CONSUMERS="seed-military-cii seed-correlation seed-intelligence-findings seed-cross-source-signals"
+SEED_FAST_CONSUMERS="seed-military-cii seed-correlation seed-intelligence-findings seed-cross-source-signals seed-tension-evidence"
 # prerequisite:dependent pairs among the producers. Whatever the batch order,
 # a prerequisite runs before its dependent (aviation rejects NOTAM closures
 # over 30 minutes old; conflict intel and unrest read the GDELT bulk
 # snapshots). Market and commodity quotes stay here although the relay
 # refreshes the main quote keys: their country-index and gold keys live 30 min.
 SEED_FAST_DEPS="seed-notam-nms:seed-aviation seed-gdelt-bulk-materializer:seed-conflict-intel seed-gdelt-bulk-materializer:seed-unrest-events"
-: "${SEED_FAST_SEEDERS:=seed-fire-detections seed-insights seed-alberta-emergency-alert seed-notam-nms seed-aviation seed-bc-emergency-info seed-gdelt-bulk-materializer seed-conflict-intel seed-earthquakes seed-commodity-quotes seed-economy seed-hyperliquid-flow seed-imd-cyclone-marine seed-internet-outages seed-market-quotes seed-portwatch-disruptions seed-provincial-511 seed-radiation-watch seed-saskalert seed-toronto-tfs seed-ttc-alerts seed-military-flights seed-unrest-events seed-forecasts seed-military-cii seed-correlation seed-intelligence-findings seed-cross-source-signals}"
+: "${SEED_FAST_SEEDERS:=seed-fire-detections seed-insights seed-alberta-emergency-alert seed-notam-nms seed-aviation seed-bc-emergency-info seed-gdelt-bulk-materializer seed-conflict-intel seed-earthquakes seed-commodity-quotes seed-economy seed-grid-disruption-clock seed-hyperliquid-flow seed-imd-cyclone-marine seed-internet-outages seed-market-quotes seed-portwatch-disruptions seed-provincial-511 seed-radiation-watch seed-saskalert seed-toronto-tfs seed-ttc-alerts seed-military-flights seed-unrest-events seed-forecasts seed-military-cii seed-correlation seed-intelligence-findings seed-cross-source-signals seed-tension-evidence}"
 SCRIPTS=/opt/worldmonitor/scripts
 POLL=30
 # One space-separated list, whatever whitespace an override used, each
