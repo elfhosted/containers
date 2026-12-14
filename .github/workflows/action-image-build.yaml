@@ -343,7 +343,7 @@ jobs:
           docker buildx build \
             --build-arg VERSION="${{ steps.vars.outputs.chan_upstream_version }}" \
             --build-arg CHANNEL="${{ matrix.image.channel }}" \
-            --build-arg ZURG_GH_CREDS="${ZURG_GH_CREDS}" \
+            --secret id=zurg_gh_creds,env=ZURG_GH_CREDS \
             --build-arg SOURCE_CACHE_BUSTER="${{ github.run_id }}-${{ github.run_attempt }}" \
             --platform linux/amd64 \
             --file "${{ steps.vars.outputs.chan_dockerfile }}" \
@@ -822,8 +822,11 @@ jobs:
           build-args: |-
             VERSION=${{ steps.vars.outputs.chan_upstream_version }}
             CHANNEL=${{ matrix.image.channel }}
-            ZURG_GH_CREDS=${{ secrets.ZURG_GH_CREDS }}
             SOURCE_CACHE_BUSTER=${{ github.run_id }}-${{ github.run_attempt }}
+          # The private-source token is a BuildKit secret, never a build arg:
+          # build args are recorded in the image's provenance attestation.
+          secrets: |-
+            zurg_gh_creds=${{ secrets.ZURG_GH_CREDS }}
           labels: |-
             ${{ steps.vars.outputs.chan_label_type }}.created="${{ steps.vars.outputs.chan_build_date }}"
             ${{ steps.vars.outputs.chan_label_type }}.title="${{ matrix.image.app }} (${{ matrix.image.channel }})"
