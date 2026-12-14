@@ -30,7 +30,7 @@
 #   - nginx: no query strings in the access log, SSO-sized header buffers.
 #   - The runtime user is elfie (568), not appuser, and tini is PID 1.
 
-FROM public.ecr.aws/docker/library/alpine:3.22 AS cloner
+FROM public.ecr.aws/docker/library/alpine:3.25 AS cloner
 ARG VERSION
 
 RUN apk add --no-cache git
