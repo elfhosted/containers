@@ -1,5 +1,5 @@
 diff --git a/addon/index.ts b/addon/index.ts
-index def7af7..8e2a3c3 100644
+index 2a67bca9..7403bd08 100644
 --- a/addon/index.ts
 +++ b/addon/index.ts
 @@ -36,6 +36,11 @@ const consola = require('consola');
@@ -14,7 +14,7 @@ index def7af7..8e2a3c3 100644
  const configApi = require('./lib/configApi');
  const database = require('./lib/database');
  const { loadConfigFromDatabase, loadRouteConfig, loadSharedConfig } = require('./lib/configApi');
-@@ -1578,7 +1583,7 @@ addon.post("/api/trakt/proxy", async (req, res) => {
+@@ -1587,7 +1592,7 @@ addon.post("/api/trakt/proxy", async (req, res) => {
        return res.status(400).json({ error: "endpoint must be a non-empty string" });
      }
  
@@ -23,7 +23,7 @@ index def7af7..8e2a3c3 100644
      const pathname = new URL(traktUrl).pathname;
  
      const authMode = resolveTraktProxyAuthMode(pathname);
-@@ -1653,7 +1658,7 @@ addon.get("/api/mdblist/user", async (req, res) => {
+@@ -1662,7 +1667,7 @@ addon.get("/api/mdblist/user", async (req, res) => {
      if (!apikey) {
        return res.status(400).json({ error: "apikey is required" });
      }
@@ -32,7 +32,7 @@ index def7af7..8e2a3c3 100644
      const response = await makeRateLimitedMDBListRequest(url, apikey, 'MDBList Proxy - Get User Info');
      res.json(response.data);
    } catch (error) {
-@@ -1683,8 +1688,8 @@ addon.get("/api/mdblist/lists/user", async (req, res) => {
+@@ -1692,8 +1697,8 @@ addon.get("/api/mdblist/lists/user", async (req, res) => {
      }
      
      let url = username 
@@ -43,7 +43,7 @@ index def7af7..8e2a3c3 100644
      
      if (sort) {
        url += `&sort=${sort}`;
-@@ -1721,7 +1726,7 @@ addon.get("/api/mdblist/lists/search", async (req, res) => {
+@@ -1730,7 +1735,7 @@ addon.get("/api/mdblist/lists/search", async (req, res) => {
  
      const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 40, 1), 100);
      const offset = Math.max(parseInt(req.query.offset, 10) || 0, 0);
@@ -52,7 +52,7 @@ index def7af7..8e2a3c3 100644
  
      const payload = await cacheWrapGlobal(
        mdblistCacheKey(['lists', 'search', query.toLowerCase(), String(limit), String(offset)], apikey),
-@@ -1753,7 +1758,7 @@ addon.get("/api/mdblist/lists/top", async (req, res) => {
+@@ -1762,7 +1767,7 @@ addon.get("/api/mdblist/lists/top", async (req, res) => {
        return res.status(400).json({ error: "apikey is required" });
      }
      
@@ -61,7 +61,7 @@ index def7af7..8e2a3c3 100644
      const response = await makeRateLimitedMDBListRequest(url, apikey, 'MDBList Proxy - Get Top Lists');
      res.json(response.data);
    } catch (error) {
-@@ -1771,7 +1776,7 @@ addon.get("/api/mdblist/lists/official", async (req, res) => {
+@@ -1780,7 +1785,7 @@ addon.get("/api/mdblist/lists/official", async (req, res) => {
        return res.status(400).json({ error: "apikey is required" });
      }
  
@@ -70,7 +70,7 @@ index def7af7..8e2a3c3 100644
      const payload = await cacheWrapGlobal(
        mdblistCacheKey(['lists', 'official'], apikey),
        async () => {
-@@ -1818,7 +1823,7 @@ addon.get("/api/mdblist/lists/:listId/items", async (req, res) => {
+@@ -1827,7 +1832,7 @@ addon.get("/api/mdblist/lists/:listId/items", async (req, res) => {
        params.set('limit', String(Math.min(parsedLimit, 50)));
      }
  
@@ -79,7 +79,7 @@ index def7af7..8e2a3c3 100644
      const items = await cacheWrapGlobal(
        mdblistCacheKey(['list', String(listId), 'items', params.get('limit') || 'all'], apikey),
        async () => {
-@@ -1852,7 +1857,7 @@ addon.get("/api/mdblist/lists/:username/:listname", async (req, res) => {
+@@ -1861,7 +1866,7 @@ addon.get("/api/mdblist/lists/:username/:listname", async (req, res) => {
        return res.status(400).json({ error: "apikey is required" });
      }
      
@@ -88,7 +88,7 @@ index def7af7..8e2a3c3 100644
      const response = await makeRateLimitedMDBListRequest(url, apikey, `MDBList Proxy - Get User List ${username}/${listname}`);
      res.json(response.data);
    } catch (error) {
-@@ -1872,7 +1877,7 @@ addon.get("/api/mdblist/lists/:listId", async (req, res) => {
+@@ -1881,7 +1886,7 @@ addon.get("/api/mdblist/lists/:listId", async (req, res) => {
        return res.status(400).json({ error: "apikey is required" });
      }
      
@@ -97,7 +97,7 @@ index def7af7..8e2a3c3 100644
      const response = await makeRateLimitedMDBListRequest(url, apikey, `MDBList Proxy - Get List ${listId}`);
      res.json(response.data);
    } catch (error) {
-@@ -2248,7 +2253,7 @@ addon.get("/api/anilist/discover/reference", async (req, res) => {
+@@ -2257,7 +2262,7 @@ addon.get("/api/anilist/discover/reference", async (req, res) => {
          }
        `;
  
@@ -106,7 +106,7 @@ index def7af7..8e2a3c3 100644
          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
          timeout: 15000
        });
-@@ -2933,7 +2938,7 @@ addon.get("/api/mdblist/external/lists/user", async (req, res) => {
+@@ -2942,7 +2947,7 @@ addon.get("/api/mdblist/external/lists/user", async (req, res) => {
        return res.status(400).json({ error: "apikey is required" });
      }
      
@@ -115,7 +115,7 @@ index def7af7..8e2a3c3 100644
      const response = await makeRateLimitedMDBListRequest(url, apikey, 'MDBList Proxy - Get External User Lists');
      res.json(response.data);
    } catch (error) {
-@@ -2953,7 +2958,7 @@ addon.get("/api/mdblist/external/lists/:listId", async (req, res) => {
+@@ -2962,7 +2967,7 @@ addon.get("/api/mdblist/external/lists/:listId", async (req, res) => {
      if (!apikey) {
        return res.status(400).json({ error: "apikey is required" });
      }
@@ -124,7 +124,7 @@ index def7af7..8e2a3c3 100644
      const response = await makeRateLimitedMDBListRequest(url, apikey, `MDBList Proxy - Get External List ${listId}`);
      res.json(response.data);
    } catch (error) {
-@@ -3374,7 +3379,7 @@ addon.get("/api/trakt/users/:username/stats", async (req, res) => {
+@@ -3383,7 +3388,7 @@ addon.get("/api/trakt/users/:username/stats", async (req, res) => {
      
  
      const { makeRateLimitedTraktRequest } = require('./utils/traktUtils');
@@ -133,7 +133,7 @@ index def7af7..8e2a3c3 100644
      const response = await makeRateLimitedTraktRequest(url, `Trakt Proxy - Get User Stats (${username})`);
      res.json(response.data);
    } catch (error) {
-@@ -3493,7 +3498,7 @@ addon.get("/api/trakt/users/:username/lists", async (req, res) => {
+@@ -3502,7 +3507,7 @@ addon.get("/api/trakt/users/:username/lists", async (req, res) => {
      
  
      const { makeRateLimitedTraktRequest } = require('./utils/traktUtils');
@@ -142,7 +142,7 @@ index def7af7..8e2a3c3 100644
      const response = await makeRateLimitedTraktRequest(url, `Trakt Proxy - Get User Lists (${username})`);
      res.json(response.data);
    } catch (error) {
-@@ -3514,7 +3519,7 @@ addon.get("/api/trakt/users/:username/lists/:slug", async (req, res) => {
+@@ -3523,7 +3528,7 @@ addon.get("/api/trakt/users/:username/lists/:slug", async (req, res) => {
      
  
      const { makeRateLimitedTraktRequest } = require('./utils/traktUtils');
@@ -151,7 +151,7 @@ index def7af7..8e2a3c3 100644
      const response = await makeRateLimitedTraktRequest(url, `Trakt Proxy - Get List Details (${username}/${slug})`);
      res.json(response.data);
    } catch (error) {
-@@ -3536,7 +3541,7 @@ addon.get("/api/trakt/lists/trending/:type", async (req, res) => {
+@@ -3545,7 +3550,7 @@ addon.get("/api/trakt/lists/trending/:type", async (req, res) => {
      
  
      const { makeRateLimitedTraktRequest } = require('./utils/traktUtils');
@@ -160,7 +160,7 @@ index def7af7..8e2a3c3 100644
      const response = await makeRateLimitedTraktRequest(url, `Trakt Proxy - Get Trending Lists (${type})`);
      res.json(response.data);
    } catch (error) {
-@@ -3558,7 +3563,7 @@ addon.get("/api/trakt/lists/popular/:type", async (req, res) => {
+@@ -3567,7 +3572,7 @@ addon.get("/api/trakt/lists/popular/:type", async (req, res) => {
      
  
      const { makeRateLimitedTraktRequest } = require('./utils/traktUtils');
@@ -169,7 +169,7 @@ index def7af7..8e2a3c3 100644
      const response = await makeRateLimitedTraktRequest(url, `Trakt Proxy - Get Popular Lists (${type})`);
      res.json(response.data);
    } catch (error) {
-@@ -6212,7 +6217,7 @@ addon.post("/stremio/:userUUID/rating", async function (req, res) {
+@@ -6318,7 +6323,7 @@ addon.post("/stremio/:userUUID/rating", async function (req, res) {
          if (!accessToken) {
            results.trakt.error = "Trakt token not found or expired";
          } else {
@@ -178,7 +178,7 @@ index def7af7..8e2a3c3 100644
            const traktType = type.toLowerCase() === 'series' ? 'shows' : 'movies';
            const tmdbId = allIds.tmdbId;
            const imdbId = allIds.imdbId;
-@@ -6359,7 +6364,7 @@ addon.post("/stremio/:userUUID/rating", async function (req, res) {
+@@ -6465,7 +6470,7 @@ addon.post("/stremio/:userUUID/rating", async function (req, res) {
            if (tvdbId) ids.tvdb = parseInt(tvdbId);
            
            // MDBList sync/ratings endpoint: POST /sync/ratings?apikey=...
@@ -188,7 +188,7 @@ index def7af7..8e2a3c3 100644
            // Build payload according to MDBList API format
            const payload = {
 diff --git a/addon/lib/anilist.ts b/addon/lib/anilist.ts
-index e20d681..9892831 100644
+index e20d6810..98928311 100644
 --- a/addon/lib/anilist.ts
 +++ b/addon/lib/anilist.ts
 @@ -53,7 +53,7 @@ class AniListAPI {
@@ -201,7 +201,7 @@ index e20d681..9892831 100644
      this.cacheTimeout = 60 * 60 * 1000; // 1 hour
      
 diff --git a/addon/lib/anilistTracker.js b/addon/lib/anilistTracker.js
-index 16c3144..709bcd7 100644
+index 16c31447..709bcd71 100644
 --- a/addon/lib/anilistTracker.js
 +++ b/addon/lib/anilistTracker.js
 @@ -20,7 +20,7 @@ const { ownTokenId } = require('./accounts');
@@ -214,10 +214,10 @@ index 16c3144..709bcd7 100644
  const ANILIST_TOKEN_URL = 'https://anilist.co/api/v2/oauth/token';
  
 diff --git a/addon/lib/configApi.js b/addon/lib/configApi.js
-index 8559eb6..7af803f 100644
+index b2c7b8f2..7cee1395 100644
 --- a/addon/lib/configApi.js
 +++ b/addon/lib/configApi.js
-@@ -1486,13 +1486,13 @@ class ConfigApi {
+@@ -1492,13 +1492,13 @@ class ConfigApi {
        },
  
        tmdb: async (key) => {
@@ -234,7 +234,7 @@ index 8559eb6..7af803f 100644
  
          const options = {
 diff --git a/addon/lib/getCatalog.ts b/addon/lib/getCatalog.ts
-index 39de939..69f7c2c 100644
+index 92b2ebe8..db69947f 100644
 --- a/addon/lib/getCatalog.ts
 +++ b/addon/lib/getCatalog.ts
 @@ -1405,7 +1405,7 @@ async function getTmdbAndMdbListCatalog(type: string, id: string, genre: string,
@@ -247,11 +247,11 @@ index 39de939..69f7c2c 100644
      const queryParams = new URLSearchParams();
      Object.keys(parameters).forEach(key => {
 diff --git a/addon/lib/getTmdb.ts b/addon/lib/getTmdb.ts
-index ee3c88a..f79ef4b 100644
+index 3e47e01d..ef24f6f4 100644
 --- a/addon/lib/getTmdb.ts
 +++ b/addon/lib/getTmdb.ts
-@@ -29,7 +29,7 @@ import {
- import { LRUCache } from 'lru-cache';
+@@ -30,7 +30,7 @@ import { LRUCache } from 'lru-cache';
+ import { envInt } from '../utils/envNumber';
  import { UserConfig } from '../types/index';
  
 -const TMDB_API_URL = 'https://api.themoviedb.org/3';
@@ -260,7 +260,7 @@ index ee3c88a..f79ef4b 100644
  const ACCOUNT_DETAILS_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
  const COMMA_LIST_QUERY_PARAMS = new Set([
 diff --git a/addon/lib/id-mapper.js b/addon/lib/id-mapper.js
-index 57c710f..fa6e775 100644
+index 57c710fe..fa6e775a 100644
 --- a/addon/lib/id-mapper.js
 +++ b/addon/lib/id-mapper.js
 @@ -12,6 +12,8 @@ const { resolveOneToOneSeasonEpisodeFallback } = require('./oneToOneSeasonEpisod
@@ -291,7 +291,7 @@ index 57c710f..fa6e775 100644
      
      const response = await httpGet(cinemetaUrl);
 diff --git a/addon/lib/id-resolver.ts b/addon/lib/id-resolver.ts
-index 3eb13d9..e254fd6 100644
+index 3eb13d94..e254fd63 100644
 --- a/addon/lib/id-resolver.ts
 +++ b/addon/lib/id-resolver.ts
 @@ -13,6 +13,9 @@ const { mappings }: any = require('./id-mappings.js');
@@ -332,7 +332,7 @@ index 3eb13d9..e254fd6 100644
    }
    return found;
 diff --git a/addon/lib/imdb.ts b/addon/lib/imdb.ts
-index 51ab91d..dcba43c 100644
+index 51ab91d0..dcba43cb 100644
 --- a/addon/lib/imdb.ts
 +++ b/addon/lib/imdb.ts
 @@ -7,6 +7,9 @@ const { cacheWrapGlobal }: any = require('./getCache');
@@ -364,7 +364,7 @@ index 51ab91d..dcba43c 100644
              const response = await httpGet(url);
              const meta = response.data?.meta;
 diff --git a/addon/lib/jellyfin/dropped.ts b/addon/lib/jellyfin/dropped.ts
-index 059d6b9..9358681 100644
+index 059d6b92..93586817 100644
 --- a/addon/lib/jellyfin/dropped.ts
 +++ b/addon/lib/jellyfin/dropped.ts
 @@ -5,6 +5,9 @@ import { LRUCache } from 'lru-cache';
@@ -396,7 +396,7 @@ index 059d6b9..9358681 100644
        logger.warn(`MDBList ${verb} failed: ${error?.message || error}`);
      }
 diff --git a/addon/lib/jellyfin/ratings.ts b/addon/lib/jellyfin/ratings.ts
-index 3d1c880..2430c41 100644
+index 3d1c880b..2430c41e 100644
 --- a/addon/lib/jellyfin/ratings.ts
 +++ b/addon/lib/jellyfin/ratings.ts
 @@ -4,6 +4,9 @@ import consola from 'consola';
@@ -445,7 +445,7 @@ index 3d1c880..2430c41 100644
      if (Array.isArray(errors) && errors.length) logger.warn(`MDBList ${clearing ? 'unrate' : 'rate'} not applied: ${JSON.stringify(errors).slice(0, 300)}`);
      return;
 diff --git a/addon/lib/jellyfin/resume.ts b/addon/lib/jellyfin/resume.ts
-index 5e3229d..efae22b 100644
+index 5e3229d7..efae22b0 100644
 --- a/addon/lib/jellyfin/resume.ts
 +++ b/addon/lib/jellyfin/resume.ts
 @@ -7,6 +7,8 @@ import { envInt } from '../../utils/envNumber';
@@ -467,7 +467,7 @@ index 5e3229d..efae22b 100644
    const rows: ResumeRow[] = [];
    for (const entry of Array.isArray(response?.data) ? response.data : []) {
 diff --git a/addon/lib/jellyfin/trackerMirror.ts b/addon/lib/jellyfin/trackerMirror.ts
-index 88fdb6a..3e9b824 100644
+index 88fdb6ae..3e9b8245 100644
 --- a/addon/lib/jellyfin/trackerMirror.ts
 +++ b/addon/lib/jellyfin/trackerMirror.ts
 @@ -4,6 +4,9 @@ import consola from 'consola';
@@ -499,7 +499,7 @@ index 88fdb6a..3e9b824 100644
        // Past the journal's thirty days only a full read is right.
        if (body?.requires_full_sync) return mdblistFull(key, apiKey, activities);
 diff --git a/addon/lib/jellyfin/watched.ts b/addon/lib/jellyfin/watched.ts
-index eaa9eb6..c4bcbb4 100644
+index eaa9eb67..c4bcbb4c 100644
 --- a/addon/lib/jellyfin/watched.ts
 +++ b/addon/lib/jellyfin/watched.ts
 @@ -9,6 +9,8 @@ import { credentialFor, sourceFor } from './trackerSource';
@@ -530,12 +530,12 @@ index eaa9eb6..c4bcbb4 100644
        // Sent with every page: the cursor alone carries on into older history.
        `${since ? `&since=${encodeURIComponent(since)}` : ''}` +
 diff --git a/addon/lib/jellyfin/watchlistSources.ts b/addon/lib/jellyfin/watchlistSources.ts
-index 2f82d99..f8066f3 100644
+index 476111ad..6ae9d967 100644
 --- a/addon/lib/jellyfin/watchlistSources.ts
 +++ b/addon/lib/jellyfin/watchlistSources.ts
-@@ -5,6 +5,9 @@ import { envInt } from '../../utils/envNumber';
- import { ACCOUNT_SERVICES, credentialOf, ownTokenId, trackerConfig } from '../accounts';
+@@ -6,6 +6,9 @@ import { ACCOUNT_SERVICES, credentialOf, ownTokenId, trackerConfig } from '../ac
  import { credentialFor } from './trackerSource';
+ import type { SortValues } from './items';
  
 +const MDBLIST_API_BASE = process.env.MDBLIST_API_BASE || 'https://api.mdblist.com';
 +const SIMKL_API_BASE = process.env.SIMKL_API_BASE || 'https://api.simkl.com';
@@ -543,7 +543,7 @@ index 2f82d99..f8066f3 100644
  const logger = consola.withTag('Jellyfin');
  
  export type WatchlistKind = 'movies' | 'series' | 'anime';
-@@ -236,7 +239,7 @@ export async function writeWatchlist(config: any, userUUID: string, ids: Watchli
+@@ -239,7 +242,7 @@ export async function writeWatchlist(config: any, userUUID: string, ids: Watchli
    if (takes('mdblist', shelf) && shouldTrackServiceMediaType(config, 'mdblist', mediaType) && config?.apiKeys?.mdblist) {
      try {
        const { makeRateLimitedMDBListPost } = require('../../utils/mdbList');
@@ -552,7 +552,7 @@ index 2f82d99..f8066f3 100644
      } catch (error: any) {
        logger.warn(`MDBList watchlist ${listed ? 'add' : 'remove'} failed: ${error?.message || error}`);
      }
-@@ -249,17 +252,17 @@ export async function writeWatchlist(config: any, userUUID: string, ids: Watchli
+@@ -252,17 +255,17 @@ export async function writeWatchlist(config: any, userUUID: string, ids: Watchli
        if (token?.access_token) {
          if (listed) {
            const planned = kind === 'movie' ? { movies: [{ ids, to: 'plantowatch' }] } : { shows: [{ ids, to: 'plantowatch' }] };
@@ -574,7 +574,7 @@ index 2f82d99..f8066f3 100644
        }
      } catch (error: any) {
 diff --git a/addon/lib/kitsu.ts b/addon/lib/kitsu.ts
-index e56c9b9..c154229 100644
+index e56c9b92..c1542292 100644
 --- a/addon/lib/kitsu.ts
 +++ b/addon/lib/kitsu.ts
 @@ -8,6 +8,10 @@ import { envInt } from '../utils/envNumber';
@@ -606,7 +606,7 @@ index e56c9b9..c154229 100644
      logger.debug(`Direct API URL: ${baseUrl}`);
      
 diff --git a/addon/lib/ratingProviders/publicMetaDb.ts b/addon/lib/ratingProviders/publicMetaDb.ts
-index 34dc9f8..5b74038 100644
+index 34dc9f84..5b740386 100644
 --- a/addon/lib/ratingProviders/publicMetaDb.ts
 +++ b/addon/lib/ratingProviders/publicMetaDb.ts
 @@ -6,7 +6,9 @@ import { RatingsPaused, ratingKey, type RatingRef, type RatingSource, type Ratin
@@ -621,7 +621,7 @@ index 34dc9f8..5b74038 100644
  
  const LABELS: Record<string, RatingSource> = {
 diff --git a/addon/lib/simkl.ts b/addon/lib/simkl.ts
-index ac5da95..0671f1a 100644
+index ac5da950..0671f1ac 100644
 --- a/addon/lib/simkl.ts
 +++ b/addon/lib/simkl.ts
 @@ -5,7 +5,7 @@ const { httpGet, httpPost } = require('../utils/httpClient.js');
@@ -643,7 +643,7 @@ index ac5da95..0671f1a 100644
          client_id: this.clientId,
          client_secret: this.clientSecret,
 diff --git a/addon/lib/trackers/mdblist.ts b/addon/lib/trackers/mdblist.ts
-index 2cb911d..7a06e2a 100644
+index 2cb911df..7a06e2a3 100644
 --- a/addon/lib/trackers/mdblist.ts
 +++ b/addon/lib/trackers/mdblist.ts
 @@ -7,6 +7,8 @@ import { sharesId, targetsFor, type CopyItem, type TmdbWatch, type WatchOutcome
@@ -713,7 +713,7 @@ index 2cb911d..7a06e2a 100644
    match: {
      async search(credential, query, kind) {
 diff --git a/addon/lib/trackers/simkl.ts b/addon/lib/trackers/simkl.ts
-index c7f7459..cac2298 100644
+index c7f7459e..cac22984 100644
 --- a/addon/lib/trackers/simkl.ts
 +++ b/addon/lib/trackers/simkl.ts
 @@ -7,6 +7,8 @@ import type { SimklMissed } from '../../utils/simklUtils';
@@ -771,7 +771,7 @@ index c7f7459..cac2298 100644
        const seasons = new Map<number, TargetSeason>();
        for (const entry of Array.isArray(response?.data) ? response.data : []) {
 diff --git a/addon/lib/trakt.ts b/addon/lib/trakt.ts
-index dd39b6d..a1f34a0 100644
+index dd39b6db..a1f34a0c 100644
 --- a/addon/lib/trakt.ts
 +++ b/addon/lib/trakt.ts
 @@ -5,7 +5,7 @@ const { httpGet, httpPost } = require('../utils/httpClient.js');
@@ -811,7 +811,7 @@ index dd39b6d..a1f34a0 100644
          token: accessToken,
          client_id: this.clientId,
 diff --git a/addon/lib/tvdb.ts b/addon/lib/tvdb.ts
-index 7022c98..98a9d3b 100644
+index 7022c981..98a9d3b5 100644
 --- a/addon/lib/tvdb.ts
 +++ b/addon/lib/tvdb.ts
 @@ -89,7 +89,7 @@ async function tvdbHttpRequest(url: string, options: any = {}, maxRetries: numbe
@@ -824,7 +824,7 @@ index 7022c98..98a9d3b 100644
  const TVDB_IMAGE_BASE = 'https://artworks.thetvdb.com/banners/images/';
  
 diff --git a/addon/lib/tvmaze.ts b/addon/lib/tvmaze.ts
-index 702a4f7..8ab7908 100644
+index 702a4f79..8ab79080 100644
 --- a/addon/lib/tvmaze.ts
 +++ b/addon/lib/tvmaze.ts
 @@ -6,7 +6,7 @@ const buildInfo = require('./buildInfo');
@@ -837,7 +837,7 @@ index 702a4f7..8ab7908 100644
  const providerEnvInt = (name: string, fallback: number, minimum: number): number => {
    const value = Number(process.env[name]);
 diff --git a/addon/utils/fanart.ts b/addon/utils/fanart.ts
-index 8395705..b3d9bb9 100644
+index 83957054..b3d9bb97 100644
 --- a/addon/utils/fanart.ts
 +++ b/addon/utils/fanart.ts
 @@ -26,6 +26,11 @@ function getFanartClient(config: any): any | null {
@@ -853,7 +853,7 @@ index 8395705..b3d9bb9 100644
        opts.clientKey = personalKey;
      }
 diff --git a/addon/utils/mdbList.ts b/addon/utils/mdbList.ts
-index ec72d24..67ca7b9 100644
+index 811c7d68..97930d91 100644
 --- a/addon/utils/mdbList.ts
 +++ b/addon/utils/mdbList.ts
 @@ -18,6 +18,8 @@ const { Agent, ProxyAgent } = require('undici');
@@ -865,7 +865,7 @@ index ec72d24..67ca7b9 100644
  /**
   * Sanitize URL by removing API key for safe logging
   * @param {string} url - URL that may contain an API key
-@@ -216,7 +218,7 @@ async function makeRateLimitedRequest<T>(
+@@ -210,7 +212,7 @@ async function makeRateLimitedRequest<T>(
      quotaError.code = 'MDBLIST_QUOTA_EXHAUSTED';
      quotaError.response = { status: 429 };
      logger.warn(`[MDBList] Quota exhausted, skipping request - ${context}`);
@@ -874,7 +874,7 @@ index ec72d24..67ca7b9 100644
      throw quotaError;
    }
  
-@@ -367,8 +369,8 @@ function listBlockSize(pageSize: number): number {
+@@ -361,8 +363,8 @@ function listBlockSize(pageSize: number): number {
  function buildListItemsUrl(opts: { listId: string; apiKey: string; limit: number; offset: number; sort?: string; order?: string; genre?: string; unified?: boolean; filterScoreMin?: number; filterScoreMax?: number; mediaTypeFilter?: string }): string {
    const { listId, apiKey, limit, offset } = opts;
    const base = listId === 'watchlist'
@@ -885,7 +885,7 @@ index ec72d24..67ca7b9 100644
    let url = `${base}?limit=${limit}&offset=${offset}&apikey=${apiKey}&append_to_response=genres,poster&unified=${opts.unified !== false}`;
  
    if (opts.sort && opts.sort.trim() !== '') url += `&sort=${opts.sort}`;
-@@ -586,7 +588,7 @@ async function getRatingsFromMDBList(apiKey: string): Promise<any[]> {
+@@ -580,7 +582,7 @@ async function getRatingsFromMDBList(apiKey: string): Promise<any[]> {
    let cursor: string | null = null;
  
    for (let page = 0; page < maxPages; page++) {
@@ -894,7 +894,7 @@ index ec72d24..67ca7b9 100644
      if (cursor) url += `&cursor=${encodeURIComponent(cursor)}`;
  
      const response: any = await makeRateLimitedRequest(
-@@ -621,7 +623,7 @@ async function getMediaRatingFromMDBList(mediaProvider: string, mediaType: strin
+@@ -615,7 +617,7 @@ async function getMediaRatingFromMDBList(mediaProvider: string, mediaType: strin
      return [];
    }
  
@@ -903,7 +903,7 @@ index ec72d24..67ca7b9 100644
    const context = `MDBList getMediaRatingFromMDBList (mediaProvider: ${mediaProvider}, mediaType: ${mediaType}, id: ${id})`;
  
    try {
-@@ -670,7 +672,7 @@ async function fetchMDBListBatchMediaInfo(mediaProvider: string, mediaType: stri
+@@ -664,7 +666,7 @@ async function fetchMDBListBatchMediaInfo(mediaProvider: string, mediaType: stri
      logger.debug(`Processing batch ${batchNumber}/${totalBatches} with ${batchIds.length} items`);
  
      try {
@@ -912,7 +912,7 @@ index ec72d24..67ca7b9 100644
        
        const requestBody = {
          ids: batchIds,
-@@ -916,7 +918,7 @@ async function fetchMDBListGenres(apiKey: string, isAnime: boolean = false): Pro
+@@ -910,7 +912,7 @@ async function fetchMDBListGenres(apiKey: string, isAnime: boolean = false): Pro
  
      const genresData: Array<{title: string, slug: string}> = await cacheWrapMDBListGenres(cacheKey, async () => {
        const animeParam = isAnime ? 1 : 0;
@@ -921,7 +921,7 @@ index ec72d24..67ca7b9 100644
  
        return await makeRateLimitedRequest(async () => {
          logger.debug(`Fetching MDBList genres from API (anime=${animeParam})`);
-@@ -958,7 +960,7 @@ async function fetchMDBListGenres(apiKey: string, isAnime: boolean = false): Pro
+@@ -952,7 +954,7 @@ async function fetchMDBListGenres(apiKey: string, isAnime: boolean = false): Pro
  }
  
  async function fetchMdbListSearchItems(query: string, type: string, apiKey: string): Promise<any[]> {
@@ -930,7 +930,7 @@ index ec72d24..67ca7b9 100644
  
    const res: Response = await makeRateLimitedRequest(async () => {
      return await fetch(url, { headers: { Accept: "application/json" } });
-@@ -1091,7 +1093,7 @@ async function fetchTvdbMap(tmdbId: number, apiKey: string): Promise<{ episodes:
+@@ -1085,7 +1087,7 @@ async function fetchTvdbMap(tmdbId: number, apiKey: string): Promise<{ episodes:
    return cacheWrapGlobal(`mdblist:tvdb-map:${tmdbId}`, async () => {
      try {
        const response: any = await makeRateLimitedRequest(
@@ -939,7 +939,7 @@ index ec72d24..67ca7b9 100644
          apiKey,
          `MDBList tvdb-map ${tmdbId}`
        );
-@@ -1175,7 +1177,7 @@ async function testMdblistKey(
+@@ -1169,7 +1171,7 @@ async function testMdblistKey(
      throw emptyKeyError;
    }
  
@@ -948,7 +948,7 @@ index ec72d24..67ca7b9 100644
    const response = await makeRateLimitedRequest(
      () => httpGet(url, { dispatcher: mdblistDispatcher, timeout: 5000 }),
      apiKey,
-@@ -1223,7 +1225,7 @@ async function fetchMDBListUpNext(
+@@ -1217,7 +1219,7 @@ async function fetchMDBListUpNext(
      // Ensure page is a number and calculate offset
      const pageNum = typeof page === 'number' ? page : parseInt(String(page), 10) || 1;
      const offset = (pageNum * pageSize) - pageSize;
@@ -957,7 +957,7 @@ index ec72d24..67ca7b9 100644
      if (hideUnreleased !== undefined) {
        url += `&hide_unreleased=${hideUnreleased}`;
      }
-@@ -1265,7 +1267,7 @@ async function fetchMDBListUpcoming(apiKey: string, days: number, limit: number
+@@ -1259,7 +1261,7 @@ async function fetchMDBListUpcoming(apiKey: string, days: number, limit: number
    const items: any[] = [];
    try {
      for (let page = 0; page < maxPages; page += 1) {
@@ -966,7 +966,7 @@ index ec72d24..67ca7b9 100644
        const response: any = await makeRateLimitedRequest(
          () => httpGet(url, { dispatcher: mdblistDispatcher }),
          apiKey,
-@@ -1458,7 +1460,7 @@ async function historySync(
+@@ -1452,7 +1454,7 @@ async function historySync(
  
    try {
      const response: any = await makeRateLimitedRequest(
@@ -975,7 +975,7 @@ index ec72d24..67ca7b9 100644
          headers: { 'Content-Type': 'application/json' },
          timeout: 10000,
          dispatcher: mdblistDispatcher,
-@@ -1470,7 +1472,7 @@ async function historySync(
+@@ -1464,7 +1466,7 @@ async function historySync(
      const missed = response?.data?.not_found;
      const missing = ['movies', 'shows', 'episodes'].reduce((n, key) => n + (Array.isArray(missed?.[key]) ? missed[key].length : 0), 0);
      if (missing > 0) {
@@ -984,7 +984,7 @@ index ec72d24..67ca7b9 100644
        logger.warn(`[MDBList] /sync/${path} did not find the title`, { ids: idInput, season, episode, not_found: missed });
        return false;
      }
-@@ -1484,7 +1486,7 @@ async function historySync(
+@@ -1478,7 +1480,7 @@ async function historySync(
  
  async function addHistoryBatch(writes: HistoryWrite[], apiKey: string): Promise<{ notFound: number; missed: any }> {
    const response: any = await makeRateLimitedRequest(
@@ -993,7 +993,7 @@ index ec72d24..67ca7b9 100644
        headers: { 'Content-Type': 'application/json' },
        timeout: 60000,
        dispatcher: mdblistDispatcher,
-@@ -1517,7 +1519,7 @@ export interface MdblistPlay {
+@@ -1511,7 +1513,7 @@ export interface MdblistPlay {
  async function historyPlays(kind: 'movie' | 'show', tmdbId: number, apiKey: string): Promise<MdblistPlay[] | null> {
    try {
      const response: any = await makeRateLimitedRequest(
@@ -1002,7 +1002,7 @@ index ec72d24..67ca7b9 100644
        apiKey,
        `MDBList /sync/history/${kind}/tmdb/${tmdbId}`
      );
-@@ -1531,7 +1533,7 @@ async function historyPlays(kind: 'movie' | 'show', tmdbId: number, apiKey: stri
+@@ -1525,7 +1527,7 @@ async function historyPlays(kind: 'movie' | 'show', tmdbId: number, apiKey: stri
  async function removePlays(playIds: number[], apiKey: string): Promise<boolean> {
    try {
      await makeRateLimitedRequest(
@@ -1011,7 +1011,7 @@ index ec72d24..67ca7b9 100644
          headers: { 'Content-Type': 'application/json' },
          timeout: 10000,
          dispatcher: mdblistDispatcher,
-@@ -1582,7 +1584,7 @@ async function clearScrobbleSession(
+@@ -1576,7 +1578,7 @@ async function clearScrobbleSession(
    // and logs it, and the usual answer here is 404. A title marked watched by
    // hand was never paused, so it holds no session, and that is not a failure.
    try {
@@ -1020,7 +1020,7 @@ index ec72d24..67ca7b9 100644
        headers: { 'Content-Type': 'application/json' },
        timeout: 10000,
        dispatcher: mdblistDispatcher,
-@@ -1614,7 +1616,7 @@ function scrobblePath(action: string): string {
+@@ -1608,7 +1610,7 @@ function scrobblePath(action: string): string {
  }
  
  function scrobbleUrl(action: string, apiKey: string): string {
@@ -1029,7 +1029,7 @@ index ec72d24..67ca7b9 100644
  }
  
  async function checkinMovie(
-@@ -1761,7 +1763,7 @@ async function fetchMDBListCatalog(
+@@ -1755,7 +1757,7 @@ async function fetchMDBListCatalog(
          }
        }
  
@@ -1038,7 +1038,7 @@ index ec72d24..67ca7b9 100644
        url.searchParams.set('apikey', apiKey);
        url.searchParams.set('limit', String(Math.min(pageSize, 100)));
        if (cursor) url.searchParams.set('cursor', cursor);
-@@ -1818,7 +1820,7 @@ async function fetchMdblistLastActivities(apiKey: string, fresh = false, attempt
+@@ -1812,7 +1814,7 @@ async function fetchMdblistLastActivities(apiKey: string, fresh = false, attempt
    return cacheWrapGlobal(
      `mdblist_last_activities:${keyHash}`,
      async () => {
@@ -1048,7 +1048,7 @@ index ec72d24..67ca7b9 100644
      },
      envInt('MDBLIST_ACTIVITIES_TTL', 300, 30),
 diff --git a/addon/utils/simklUtils.ts b/addon/utils/simklUtils.ts
-index 1d1487c..abc7349 100644
+index 1d1487cf..abc73494 100644
 --- a/addon/utils/simklUtils.ts
 +++ b/addon/utils/simklUtils.ts
 @@ -20,7 +20,7 @@ const logger = consola.withTag('Simkl');
@@ -1091,7 +1091,7 @@ index 1d1487c..abc7349 100644
            () => httpGet(url, { dispatcher: simklDispatcher }),
            `Simkl Calendar (${type} ${year}-${month})`
 diff --git a/addon/utils/traktUtils.ts b/addon/utils/traktUtils.ts
-index ecd0b7f..b03a82b 100644
+index ecd0b7f5..b03a82bd 100644
 --- a/addon/utils/traktUtils.ts
 +++ b/addon/utils/traktUtils.ts
 @@ -1226,7 +1226,7 @@ const TRAKT_REDIRECT_URI = (() => {

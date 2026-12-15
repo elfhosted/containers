@@ -1,5 +1,5 @@
 diff --git a/addon/index.ts b/addon/index.ts
-index d1d95c4..2f64db3 100644
+index 4fe2dad9..cf3b8bd9 100644
 --- a/addon/index.ts
 +++ b/addon/index.ts
 @@ -8,6 +8,9 @@ const crypto = require('crypto');
@@ -28,8 +28,8 @@ index d1d95c4..2f64db3 100644
 +  rehostMissingPosters(data);
    applyImageCachePrefix(data);
  
-   stripReleaseAvailabilityForResponse(data);
-@@ -6812,7 +6818,7 @@ function warnRefusedOrigin(context, message) {
+   // Jellyfin's own reads stay in the process and date films by their home release.
+@@ -6918,7 +6924,7 @@ function warnRefusedOrigin(context, message) {
  const handlePosterProxy = async function (req, res) {
    const { type, id } = req.params;
    const { fallback, lang, key, url: customUrl, sig } = req.query;
@@ -38,7 +38,7 @@ index d1d95c4..2f64db3 100644
    const sendFallback = () => (followable ? res.redirect(302, followable) : res.status(404).end());
    if (!key && !customUrl) {
      return sendFallback();
-@@ -6881,7 +6887,7 @@ function streamArtWithFallback(assetName) {
+@@ -6987,7 +6993,7 @@ function streamArtWithFallback(assetName) {
    return async function (req, res) {
      const { id } = req.params;
      const { url: customUrl, sig } = req.query;
@@ -47,7 +47,7 @@ index d1d95c4..2f64db3 100644
      if (!customUrl) {
        return followable ? res.redirect(302, followable) : res.status(404).end();
      }
-@@ -7124,7 +7130,7 @@ addon.get("/stremio/:userUUID/rating", async function (req, res) {
+@@ -7230,7 +7236,7 @@ addon.get("/stremio/:userUUID/rating", async function (req, res) {
          if (metadataStr) {
            const metadata = JSON.parse(metadataStr);
            metaTitle = metadata.title || metadata.name || '';
@@ -57,7 +57,7 @@ index d1d95c4..2f64db3 100644
          }
        } catch (error) {
 diff --git a/addon/lib/jellyfin/index.ts b/addon/lib/jellyfin/index.ts
-index 7a1bcb7..141231a 100644
+index 5abf213f..f9a8cf58 100644
 --- a/addon/lib/jellyfin/index.ts
 +++ b/addon/lib/jellyfin/index.ts
 @@ -4,6 +4,7 @@ import express from 'express';
@@ -68,7 +68,7 @@ index 7a1bcb7..141231a 100644
  import { tmdbBackdropSize, tmdbLandscapeSize, tmdbLogoSize, tmdbPosterSize } from '../../utils/tmdbImageSize';
  import { mapWithConcurrency } from '../../utils/concurrency';
  import { hasAgeRatingCap } from '../../utils/ageRating';
-@@ -3021,6 +3022,7 @@ export function createJellyfinRouter(options: { loginRateLimit?: any } = {}): an
+@@ -3065,6 +3066,7 @@ export function createJellyfinRouter(options: { loginRateLimit?: any } = {}): an
      if (named && (!url || imageTag(url) !== named)) {
        url = (await recallArt(named)) ?? url;
      }
@@ -78,7 +78,7 @@ index 7a1bcb7..141231a 100644
        res.status(404).end();
 diff --git a/addon/lib/missingPoster.ts b/addon/lib/missingPoster.ts
 new file mode 100644
-index 0000000..9b6a37a
+index 00000000..9b6a37a4
 --- /dev/null
 +++ b/addon/lib/missingPoster.ts
 @@ -0,0 +1,63 @@
