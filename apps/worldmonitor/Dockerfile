@@ -27,7 +27,8 @@
 #   - elf-patch-sources.mjs: edits to upstream's API sidecar, relay and Redis
 #     REST proxy (logging without query strings, the relay calling the local
 #     API, the proxy running the seeders' scripts). See the script.
-#   - nginx: no query strings in the access log, SSO-sized header buffers.
+#   - nginx: no query strings in the access log, SSO-sized header buffers,
+#     relative redirects, /pro sent to worldmonitor.app.
 #   - The runtime user is elfie (568), not appuser, and tini is PID 1.
 
 FROM public.ecr.aws/docker/library/alpine:3.22 AS cloner
@@ -132,6 +133,17 @@ RUN grep -q "\"\$request\"" /etc/nginx/nginx.conf.template && \
     grep -q '^error_log /dev/stderr warn;' /etc/nginx/nginx.conf.template && \
     sed -i 's|^error_log /dev/stderr warn;|error_log /dev/stderr crit;|' /etc/nginx/nginx.conf.template && \
     grep -q '^error_log /dev/stderr crit;' /etc/nginx/nginx.conf.template
+# Two more, for running behind Traefik:
+#   - relative redirects, so nginx's own (/pro -> /pro/) never names its
+#     internal port and scheme (http://host:8080/...);
+#   - /pro is upstream's plan page, whose checkout needs worldmonitor.app's
+#     accounts. Upgrade links go to the real one, where a subscriber gets the
+#     desktop key that unlocks Pro here (SELF_HOSTING.md).
+RUN test "$(grep -c '^    listen 8080;$' /etc/nginx/nginx.conf.template)" = 1 && \
+    ! grep -q 'absolute_redirect' /etc/nginx/nginx.conf.template && \
+    sed -i 's|^    listen 8080;$|    listen 8080;\n    absolute_redirect off;\n    location = /pro { return 302 https://worldmonitor.app/pro$is_args$args; }\n    location ^~ /pro/ { return 302 https://worldmonitor.app$request_uri; }|' /etc/nginx/nginx.conf.template && \
+    grep -q '^    absolute_redirect off;$' /etc/nginx/nginx.conf.template && \
+    test "$(grep -c 'return 302 https://worldmonitor.app' /etc/nginx/nginx.conf.template)" = 2
 COPY --from=cloner /source/docker/supervisord.conf /etc/supervisor/conf.d/worldmonitor.conf
 COPY --from=cloner --chown=elfie:elfie --chmod=755 /source/docker/entrypoint.sh /app/entrypoint.sh
 COPY --from=cloner --chown=elfie:elfie /source/docker/render-nginx-realip.mjs /app/render-nginx-realip.mjs
