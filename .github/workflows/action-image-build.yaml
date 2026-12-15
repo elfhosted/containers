@@ -278,6 +278,47 @@ jobs:
       # - name: Setup QEMU
       #   uses: docker/setup-qemu-action@v2
 
+      # whisperx (about 16GB unpacked) still ran out of disk after the cleanup
+      # below: the runner's / has about 36GB free, and `--load` holds the
+      # buildx cache, the exported tarball and the containerd copy at once.
+      # Hosted runners mount a second disk at /mnt that nothing here uses, so
+      # Docker and containerd keep their data there instead. This must run
+      # before "Setup Docker Buildx", because the buildx builder container
+      # and its cache volume live in Docker's data root. Skipped, with the
+      # reason logged, on runners without a large enough /mnt; if the move
+      # fails midway it is undone and Docker restarts on /.
+      - name: Move Docker storage to the runner's second disk
+        if: steps.dedupe.outputs.skip != 'true'
+        shell: bash
+        run: |
+          df -h / /mnt 2>/dev/null || true
+          if ! mountpoint -q /mnt; then
+            echo "no /mnt mount, leaving Docker storage on /"; exit 0
+          fi
+          avail_gb=$(df -BG --output=avail /mnt | tail -1 | tr -dc '0-9')
+          if [ "${avail_gb:-0}" -lt 40 ]; then
+            echo "/mnt has ${avail_gb}G free, leaving Docker storage on /"; exit 0
+          fi
+          sudo systemctl stop docker.socket docker containerd || true
+          moved=yes
+          for d in docker containerd; do
+            if [ "$moved" = yes ]; then
+              sudo mkdir -p "/mnt/$d" "/var/lib/$d" \
+                && sudo rsync -a "/var/lib/$d/" "/mnt/$d/" \
+                && sudo mount --bind "/mnt/$d" "/var/lib/$d" \
+                || moved=no
+            fi
+          done
+          if [ "$moved" = no ]; then
+            echo "moving Docker storage failed, undoing it"
+            for d in containerd docker; do
+              mountpoint -q "/var/lib/$d" && sudo umount "/var/lib/$d" || true
+            done
+          fi
+          sudo systemctl start containerd docker
+          docker info --format '{{.DockerRootDir}} {{.Driver}}'
+          df -h /var/lib/docker /var/lib/containerd
+
       - name: Setup Docker Buildx
         if: steps.dedupe.outputs.skip != 'true'
         id: buildx
@@ -465,6 +506,33 @@ jobs:
             docker run --rm --network "$NET" postgres:16-alpine \
               pg_isready -h "$PG" -U mediastorm -d mediastorm
             DGOSS_RUN_ARGS+=(--network "$NET" -e DATABASE_URL="postgres://mediastorm:mediastorm@$PG:5432/mediastorm?sslmode=disable")
+          elif [[ "${{ matrix.image.app }}" == "mybibliotheca" ]]; then
+            # v3.x serves "/" as 503 until it runs on PostgreSQL. Throwaway
+            # sidecar with the same env the myprecious chart sets.
+            NET="${NAME}-net"
+            PG="${NAME}-postgres"
+            docker network create "$NET"
+            docker run -d --name "$PG" --network "$NET" \
+              -e POSTGRES_DB=mybibliotheca \
+              -e POSTGRES_USER=mybibliotheca \
+              -e POSTGRES_PASSWORD=mybibliotheca \
+              postgres:17-alpine
+            for i in {1..60}; do
+              if docker exec "$PG" pg_isready -U mybibliotheca -d mybibliotheca >/dev/null 2>&1; then
+                break
+              fi
+              sleep 1
+            done
+            DGOSS_RUN_ARGS+=(
+              --network "$NET"
+              -e POSTGRES_HOST="$PG"
+              -e POSTGRES_PORT=5432
+              -e POSTGRES_DB=mybibliotheca
+              -e POSTGRES_USER=mybibliotheca
+              -e POSTGRES_PASSWORD=mybibliotheca
+              -e DISABLE_SCHEMA_PREFLIGHT=true
+              -e WORKERS=1
+            )
           elif [[ "${{ matrix.image.app }}" == "hound" ]]; then
             NET="${NAME}-net"
             PG="${NAME}-postgres"
@@ -577,6 +645,9 @@ jobs:
               docker rm -f "${NAME}-mongo" >/dev/null 2>&1 || true
               docker network rm "${NAME}-net" >/dev/null 2>&1 || true
             elif [[ "${{ matrix.image.app }}" == "mediastorm" ]]; then
+              docker rm -f "${NAME}-postgres" >/dev/null 2>&1 || true
+              docker network rm "${NAME}-net" >/dev/null 2>&1 || true
+            elif [[ "${{ matrix.image.app }}" == "mybibliotheca" ]]; then
               docker rm -f "${NAME}-postgres" >/dev/null 2>&1 || true
               docker network rm "${NAME}-net" >/dev/null 2>&1 || true
             elif [[ "${{ matrix.image.app }}" == "hound" ]]; then
