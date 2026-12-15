@@ -24,7 +24,7 @@ are published here under the same terms as the files they modify.
 ## Reproducing the build
 
 ```sh
-docker build --build-arg VERSION=v4.2.2 -f apps/aiometadata/Dockerfile .
+docker build --build-arg VERSION=v4.3.1 -f apps/aiometadata/Dockerfile .
 ```
 
 The cloner stage runs each patch with `git apply` and `set -e`, so any patch that
@@ -52,7 +52,7 @@ upstream's behaviour in place.
 | `BUILT_IN_AI_MODEL` | Model name sent to `BUILT_IN_AI_BASE_URL`. When empty, the model the caller asked for is sent. |
 | `BUILT_IN_AI_API_KEY` | Bearer token sent to `BUILT_IN_AI_BASE_URL`. Empty by default. The built-in Gemini key is never sent there. |
 | `TMDB_REQUEST_TIMEOUT_MS`, `TMDB_MAX_RETRIES`, and `*_REQUEST_TIMEOUT_MS` / `*_MAX_RETRIES` for `ANILIST`, `ANILIST_TRACKER`, `IMDB`, `JIKAN` (timeout only), `TVDB` (retries only), `TVMAZE`, `LETTERBOXD`, `MDBLIST` and `TRAKT` | Per-request timeout and attempt count for that provider. **These default to 5000 ms and 2 attempts**, shorter than upstream's values, so a slow provider fails sooner. Set them to upstream's values to restore its behaviour. See `04-tmdb-request-timeouts.patch` and `05-provider-request-timeouts.patch`. |
-| `TMDB_DETAIL_TTL` | Cache TTL in seconds for TMDB movie, TV and collection detail responses. Defaults to one day, as upstream. |
+| `TMDB_DETAIL_TTL` | Cache TTL in seconds for TMDB movie, TV and collection detail responses. Unset, it follows upstream's `TMDB_API_CACHE_TTL` (default one day). Minimum 60. |
 | `ALLOW_UNSCOPED_CACHE_CLEAR` | **Wildcard and whole-keyspace cache clears are refused unless this is `true`**, because cache keys are not namespaced per instance and a shared Redis would lose other instances' entries. Exact-key deletes and clearing one title by its id still work. See `15-cache-clear-guards.patch`. |
 | `LOG_FILE` (or `AIOMETADATA_LOG_FILE`), `LOG_FILE_MAX_BYTES`, `LOG_FILE_MAX_FILES`, `LOG_FILE_MAX_QUEUE_BYTES` | Also write log entries, redacted as for the dashboard, to this file, rotated at `LOG_FILE_MAX_BYTES` (default 10 MiB) keeping `LOG_FILE_MAX_FILES` files (default 5). Off when unset. |
 | `TRUST_PROXY` | Express's `trust proxy` setting, so `req.ip` and the protocol come from the forwarding headers of a trusted reverse proxy: `true`, a hop count, or a comma-separated list of addresses, subnets or the names `loopback`, `linklocal`, `uniquelocal`. Unset or `false`: not trusted, as upstream. See `31-trust-proxy-from-env.patch`. |
