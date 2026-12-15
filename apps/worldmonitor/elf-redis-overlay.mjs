@@ -805,7 +805,8 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
   // would mask the plane's fresher data with it; some of that data is also the
   // only copy of a history. So a pod reads from the plane only if it has never
   // run full: its store records the mode it started in, and a store that holds
-  // no local copy of a shared key (a new install) starts thin. Once full, the
+  // no local copy of a shared key (a new install) starts thin if the plane
+  // answers a PING within ELF_PLANE_PROBE_MS, full if not. Once full, the
   // pod stays full until its data is reset. Nothing is deleted. The seeder
   // reads the recorded mode through this proxy, so the two always agree.
   // Redis still loading its snapshot is retried; a store that cannot be read
@@ -828,6 +829,15 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
         }
         if (held) break;
       }
+      // A new store goes thin only if the plane answers now: the chart names
+      // the plane on every cluster, and where there is none, or no policy
+      // lets this pod reach it, the pod collects its own data as before.
+      if (!held && !(await planeAnswers())) {
+        await record('full');
+        overlay = false;
+        console.log('Overlay: off; the shared store did not answer, so this pod collects its own data');
+        return;
+      }
       if (!held) {
         await record('thin');
         console.log('Overlay: a new store, so this pod reads from the shared store');
@@ -842,6 +852,27 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
   // Redis restart restores the marker with the data. A save already running
   // fails this attempt, and the next one saves again.
   const record = async (mode) => { await client.set(MODE_KEY, mode); await client.save(); };
+  // PING with the read-only token, retried for a while so a plane that is
+  // restarting does not make a new pod full for good. Never throws.
+  const probeMs = msEnv(env, 'ELF_PLANE_PROBE_MS', 20_000, 0, 50_000);
+  async function planeAnswers() {
+    const until = Date.now() + probeMs;
+    for (;;) {
+      try {
+        const resp = await fetch(sharedUrl, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${sharedToken}`, 'content-type': 'application/json' },
+          body: JSON.stringify(['PING']),
+          signal: AbortSignal.timeout(2000),
+        });
+        if (resp.ok && (await resp.json()).result === 'PONG') return true;
+      } catch {
+        // unreachable, refused or slow: try again until the window closes
+      }
+      if (Date.now() + 2000 > until) return false;
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
   // Attempts run one after another, each only once the last has failed, so
   // two can never decide at once; past the deadline the proxy stops (its
   // restart starts over) rather than leaving an attempt running.
