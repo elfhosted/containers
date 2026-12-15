@@ -24,6 +24,8 @@
 #     chart always passes a stored one; this lets a bare container boot).
 #   - elf-seed-loop.sh: runs upstream's seeders in a slow and a fast lane.
 #   - elf-redis-ready.sh: a PING through the Redis REST proxy, for readiness.
+#   - elf-patch-frontend.mjs: the dashboard switcher (World, Tech, Finance...)
+#     changes dashboard in place instead of linking to upstream's subdomains.
 #   - elf-patch-sources.mjs: edits to upstream's API sidecar, relay and Redis
 #     REST proxy (logging without query strings, the relay calling the local
 #     API, the proxy running the seeders' scripts). See the script.
@@ -57,6 +59,10 @@ COPY --from=cloner /source/. .
 RUN npm run build:crawlable-corpus && npm run build:sitemap
 RUN node scripts/generate-inventory-facts.mjs
 RUN node docker/build-handlers.mjs
+
+# Dashboard switching stays on the tenant's address (see the script).
+COPY apps/worldmonitor/elf-patch-frontend.mjs /tmp/elf-patch-frontend.mjs
+RUN node /tmp/elf-patch-frontend.mjs
 
 ARG VITE_ANALYTICS_ENABLED=false
 ARG VITE_LIVE_MEDIA_PANELS_ENABLED=true
@@ -138,12 +144,13 @@ RUN grep -q "\"\$request\"" /etc/nginx/nginx.conf.template && \
 #     internal port and scheme (http://host:8080/...);
 #   - /pro is upstream's plan page, whose checkout needs worldmonitor.app's
 #     accounts. Upgrade links go to the real one, where a subscriber gets the
-#     desktop key that unlocks Pro here (SELF_HOSTING.md).
+#     desktop key that unlocks Pro here (SELF_HOSTING.md). rewrite keeps the
+#     query string without naming it (goss refuses $args and friends).
 RUN test "$(grep -c '^    listen 8080;$' /etc/nginx/nginx.conf.template)" = 1 && \
     ! grep -q 'absolute_redirect' /etc/nginx/nginx.conf.template && \
-    sed -i 's|^    listen 8080;$|    listen 8080;\n    absolute_redirect off;\n    location = /pro { return 302 https://worldmonitor.app/pro$is_args$args; }\n    location ^~ /pro/ { return 302 https://worldmonitor.app$request_uri; }|' /etc/nginx/nginx.conf.template && \
+    sed -i 's|^    listen 8080;$|    listen 8080;\n    absolute_redirect off;\n    location = /pro { rewrite ^ https://worldmonitor.app$uri redirect; }\n    location ^~ /pro/ { rewrite ^ https://worldmonitor.app$uri redirect; }|' /etc/nginx/nginx.conf.template && \
     grep -q '^    absolute_redirect off;$' /etc/nginx/nginx.conf.template && \
-    test "$(grep -c 'return 302 https://worldmonitor.app' /etc/nginx/nginx.conf.template)" = 2
+    test "$(grep -c 'rewrite ^ https://worldmonitor.app$uri redirect;' /etc/nginx/nginx.conf.template)" = 2
 COPY --from=cloner /source/docker/supervisord.conf /etc/supervisor/conf.d/worldmonitor.conf
 COPY --from=cloner --chown=elfie:elfie --chmod=755 /source/docker/entrypoint.sh /app/entrypoint.sh
 COPY --from=cloner --chown=elfie:elfie /source/docker/render-nginx-realip.mjs /app/render-nginx-realip.mjs
