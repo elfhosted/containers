@@ -24,6 +24,8 @@
 #     chart always passes a stored one; this lets a bare container boot).
 #   - elf-seed-loop.sh: runs upstream's seeders in a slow and a fast lane.
 #   - elf-redis-ready.sh: a PING through the Redis REST proxy, for readiness.
+#   - elf-patch-frontend.mjs: the dashboard switcher (World, Tech, Finance...)
+#     changes dashboard in place instead of linking to upstream's subdomains.
 #   - elf-patch-sources.mjs: edits to upstream's API sidecar, relay and Redis
 #     REST proxy (logging without query strings, the relay calling the local
 #     API, the proxy running the seeders' scripts). See the script.
@@ -57,6 +59,10 @@ COPY --from=cloner /source/. .
 RUN npm run build:crawlable-corpus && npm run build:sitemap
 RUN node scripts/generate-inventory-facts.mjs
 RUN node docker/build-handlers.mjs
+
+# Dashboard switching stays on the tenant's address (see the script).
+COPY apps/worldmonitor/elf-patch-frontend.mjs /tmp/elf-patch-frontend.mjs
+RUN node /tmp/elf-patch-frontend.mjs
 
 ARG VITE_ANALYTICS_ENABLED=false
 ARG VITE_LIVE_MEDIA_PANELS_ENABLED=true
