@@ -138,12 +138,13 @@ RUN grep -q "\"\$request\"" /etc/nginx/nginx.conf.template && \
 #     internal port and scheme (http://host:8080/...);
 #   - /pro is upstream's plan page, whose checkout needs worldmonitor.app's
 #     accounts. Upgrade links go to the real one, where a subscriber gets the
-#     desktop key that unlocks Pro here (SELF_HOSTING.md).
+#     desktop key that unlocks Pro here (SELF_HOSTING.md). rewrite keeps the
+#     query string without naming it (goss refuses $args and friends).
 RUN test "$(grep -c '^    listen 8080;$' /etc/nginx/nginx.conf.template)" = 1 && \
     ! grep -q 'absolute_redirect' /etc/nginx/nginx.conf.template && \
-    sed -i 's|^    listen 8080;$|    listen 8080;\n    absolute_redirect off;\n    location = /pro { return 302 https://worldmonitor.app/pro$is_args$args; }\n    location ^~ /pro/ { return 302 https://worldmonitor.app$request_uri; }|' /etc/nginx/nginx.conf.template && \
+    sed -i 's|^    listen 8080;$|    listen 8080;\n    absolute_redirect off;\n    location = /pro { rewrite ^ https://worldmonitor.app$uri redirect; }\n    location ^~ /pro/ { rewrite ^ https://worldmonitor.app$uri redirect; }|' /etc/nginx/nginx.conf.template && \
     grep -q '^    absolute_redirect off;$' /etc/nginx/nginx.conf.template && \
-    test "$(grep -c 'return 302 https://worldmonitor.app' /etc/nginx/nginx.conf.template)" = 2
+    test "$(grep -c 'rewrite ^ https://worldmonitor.app$uri redirect;' /etc/nginx/nginx.conf.template)" = 2
 COPY --from=cloner /source/docker/supervisord.conf /etc/supervisor/conf.d/worldmonitor.conf
 COPY --from=cloner --chown=elfie:elfie --chmod=755 /source/docker/entrypoint.sh /app/entrypoint.sh
 COPY --from=cloner --chown=elfie:elfie /source/docker/render-nginx-realip.mjs /app/render-nginx-realip.mjs
