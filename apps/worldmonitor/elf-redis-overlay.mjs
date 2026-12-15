@@ -244,6 +244,8 @@ function prefixList(defaults, extra) {
   return [...new Set([...defaults, ...String(extra || '').split(/\s+/).filter(Boolean)])];
 }
 const DEPLOY_PREFIX = /^[^:]+:[^:]{1,8}:/;
+// This pod's own record of the mode it runs in (start()): never shared.
+const MODE_KEY = 'elf:overlay:mode';
 // The key as stored and, when it has one, without its deployment prefix.
 const keyForms = (k) => { const s = String(k); const l = s.replace(DEPLOY_PREFIX, ''); return l === s || !l ? [s] : [s, l]; };
 const anyForm = (list, k) => keyForms(k).some((f) => list.some((p) => f.startsWith(p)));
@@ -355,7 +357,8 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
     if (!/^[\x21-\x7e]+$/.test(sharedToken)) throw new Error('ELF_SHARED_REST_URL needs ELF_SHARED_REST_TOKEN (visible ASCII, no spaces)');
     if (typeof commandForExecution !== 'function') throw new Error('overlay needs the proxy command gate');
   }
-  const overlay = Boolean(sharedUrl);
+  // Cleared by start() for a pod that has run full before.
+  let overlay = Boolean(sharedUrl);
   // Deadlines, local work included. The plane gets what is left of the overall
   // one (under the API's own: 1.5 s per command, 3 s for bootstrap's
   // pipelines), at most its own timeout. Local work stops at the API's longest
@@ -476,7 +479,19 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
 
   // Overlay: no write to a shared-only key, by any route. A script's declared
   // suppression lists are mirrored for its run (wrapScript), not written.
+  // The mode marker has one writer, start(): every route refuses commands that
+  // would change or delete it (a cache purge included), in either mode.
+  function protectMode(args) {
+    if (!Array.isArray(args) || typeof args[0] !== 'string') return args;
+    const verb = args[0].toUpperCase();
+    if (!WRITES.has(verb) && verb !== 'DEL' && verb !== 'UNLINK' && verb !== 'RENAME' && verb !== 'RENAMENX') return args;
+    const keys = verb === 'RENAME' || verb === 'RENAMENX' ? args.slice(1, 3).map(String) : writtenKeys(args);
+    if (keys.some((k) => keyForms(k).includes(MODE_KEY))) throw refuse(verb, "on this pod's mode record");
+    return args;
+  }
+
   function guard(args) {
+    protectMode(args);
     if (!overlay || !Array.isArray(args) || typeof args[0] !== 'string') return args;
     const verb = args[0].toUpperCase();
     if (!WRITES.has(verb)) return args;
@@ -730,6 +745,7 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
 
   // One command, as POST / and the path routes run it.
   async function run(readOnly, args) {
+    if (!readOnly) protectMode(args);
     if (readOnly) {
       assertReadOnly(args);
       if (requestGone()) throw goneError();
@@ -750,6 +766,7 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
         if (requestGone()) { results.push({ error: goneError().message }); continue; }
         try {
           if (readOnly) assertReadOnly(cmd);
+          else protectMode(cmd);
           results.push({ result: await runCommand(cmd) });
         } catch (err) {
           results.push({ error: err.message });
@@ -757,7 +774,14 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
       }
       return results;
     }
-    return (await overlayMany(commands, pipelineDeadlineMs, pipelineTimeoutMs)).map((r) => (r.error !== undefined ? { error: r.error } : { result: r.result }));
+    const refused = commands.map((cmd) => { try { protectMode(cmd); return null; } catch (err) { return err.message; } });
+    const ran = await overlayMany(commands.filter((_, i) => refused[i] === null), pipelineDeadlineMs, pipelineTimeoutMs);
+    let next = 0;
+    return refused.map((msg) => {
+      if (msg !== null) return { error: msg };
+      const r = ran[next++];
+      return r.error !== undefined ? { error: r.error } : { result: r.result };
+    });
   }
 
   // POST /multi-exec, overlay. A transaction runs on the pod's Redis alone,
@@ -776,5 +800,82 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
     return asIs;
   }
 
-  return { checkReadOnly, accessLog, parseBody, run, pipeline, guard, checkTransaction, readOnlyError: (what) => refuse(what, 'with the read-only token') };
+  // Decided once, before the proxy serves anything. The overlay answers from
+  // local copies first, so a store that ever held a full pod's seeded data
+  // would mask the plane's fresher data with it; some of that data is also the
+  // only copy of a history. So a pod reads from the plane only if it has never
+  // run full: its store records the mode it started in, and a store that holds
+  // no local copy of a shared key (a new install) starts thin. Once full, the
+  // pod stays full until its data is reset. Nothing is deleted. The seeder
+  // reads the recorded mode through this proxy, so the two always agree.
+  // Redis still loading its snapshot is retried; a store that cannot be read
+  // or marked stops the proxy rather than guessing.
+  async function decideMode() {
+    const mode = await client.get(MODE_KEY);
+    if (!overlay) {
+      if (mode !== 'full') await record('full');
+      return;
+    }
+    if (mode === 'thin') return;
+    if (mode !== 'full') {
+      let held = false;
+      for await (const k of client.scanIterator({ COUNT: 1000 })) {
+        for (const key of Array.isArray(k) ? k : [k]) {
+          // A thin pod writes no plane-only key, so one of those (a CII
+          // history, a freshness record) proves a full run as much as a
+          // snapshot does.
+          if (key !== MODE_KEY && isPublished(key) && !isPrivate(key)) held = true;
+        }
+        if (held) break;
+      }
+      if (!held) {
+        await record('thin');
+        console.log('Overlay: a new store, so this pod reads from the shared store');
+        return;
+      }
+      await record('full');
+    }
+    overlay = false;
+    console.log('Overlay: off; this pod has run full before, so it collects its own data until its data is reset');
+  }
+  // Saved before serving (a blocking SAVE, only when the mode changes), so a
+  // Redis restart restores the marker with the data. A save already running
+  // fails this attempt, and the next one saves again.
+  const record = async (mode) => { await client.set(MODE_KEY, mode); await client.save(); };
+  // Attempts run one after another, each only once the last has failed, so
+  // two can never decide at once; past the deadline the proxy stops (its
+  // restart starts over) rather than leaving an attempt running.
+  async function start() {
+    // The plane itself (a read-only token, no overlay) has no mode.
+    if (roToken && !overlay) return;
+    const deadline = Date.now() + 60_000;
+    let timer;
+    const expired = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('no decision within 60 s')), 60_000);
+    });
+    try {
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          await Promise.race([decideMode(), expired]);
+          break;
+        } catch (e) {
+          const msg = e && e.message ? e.message : String(e);
+          if (msg === 'no decision within 60 s' || Date.now() + 2000 > deadline) throw new Error(`Overlay: could not read or record this pod's mode: ${msg}`);
+          console.warn(`Overlay: could not read or record this pod's mode (${msg}); retrying`);
+          await new Promise((r) => setTimeout(r, 2000));
+        }
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+    // Redis runs in its own container and may come back from an older
+    // snapshot: on a lost connection this process stops, and its restart
+    // decides again before serving.
+    client.on('reconnecting', () => {
+      console.error('Overlay: lost the connection to Redis; restarting to decide the mode again');
+      process.exit(1);
+    });
+  }
+
+  return { start, checkReadOnly, accessLog, parseBody, run, pipeline, guard, checkTransaction, readOnlyError: (what) => refuse(what, 'with the read-only token') };
 }

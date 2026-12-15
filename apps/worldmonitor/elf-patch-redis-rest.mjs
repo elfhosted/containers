@@ -37,7 +37,8 @@ edit("  'TTL', 'EXPIRE', 'EXPIREAT', 'PEXPIRE', 'EXISTS', 'TYPE',\n", "  'TTL', 
 edit(
   'async function runCommand(args) {\n  return client.sendCommand(commandForExecution(args));\n}\n',
   "async function runCommand(args) {\n  return client.sendCommand(commandForExecution(args));\n}\n" +
-    "const __elf = (await import('./elf-redis-overlay.mjs')).createElf({ client, runCommand, commandForExecution });\n",
+    "const __elf = (await import('./elf-redis-overlay.mjs')).createElf({ client, runCommand, commandForExecution });\n" +
+    "await __elf.start();\n",
   1,
 );
 // Which token the request carried: the full one, the read-only one, or none;
