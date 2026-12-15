@@ -26,9 +26,14 @@
 #   - elf-redis-ready.sh: a PING through the Redis REST proxy, for readiness.
 #   - elf-patch-frontend.mjs: the dashboard switcher (World, Tech, Finance...)
 #     changes dashboard in place instead of linking to upstream's subdomains.
-#   - elf-patch-sources.mjs: edits to upstream's API sidecar, relay and Redis
-#     REST proxy (logging without query strings, the relay calling the local
-#     API, the proxy running the seeders' scripts). See the script.
+#   - elf-patch-sources.mjs: edits to upstream's API sidecar and relay
+#     (logging without query strings, the relay calling the local API). See
+#     the script.
+#   - elf-patch-redis-rest.mjs + elf-redis-overlay.mjs: the Redis REST proxy
+#     runs the seeders' scripts, takes a read-only token (the shared data
+#     plane) and, in a thin tenant pod, answers reads the pod's Redis misses
+#     from the shared plane, for the keys elf-published-keys.mjs lists from
+#     upstream's own registries at build time. See the files.
 #   - nginx: no query strings in the access log, SSO-sized header buffers,
 #     relative redirects, /pro sent to worldmonitor.app.
 #   - The runtime user is elfie (568), not appuser, and tini is PID 1.
@@ -177,6 +182,14 @@ COPY --chmod=755 apps/worldmonitor/elf-redis-ready.sh /usr/local/bin/elf-redis-r
 # Edits to upstream's API sidecar, relay and REST proxy (see the script).
 COPY apps/worldmonitor/elf-patch-sources.mjs /tmp/elf-patch-sources.mjs
 RUN node /tmp/elf-patch-sources.mjs && rm /tmp/elf-patch-sources.mjs
+# The REST proxy's read-only token and tenant overlay (see both files).
+COPY apps/worldmonitor/elf-redis-overlay.mjs /opt/redis-rest/elf-redis-overlay.mjs
+COPY apps/worldmonitor/elf-patch-redis-rest.mjs /tmp/elf-patch-redis-rest.mjs
+RUN node /tmp/elf-patch-redis-rest.mjs && rm /tmp/elf-patch-redis-rest.mjs
+# The keys upstream's registries publish: all a tenant pod reads from the plane.
+COPY apps/worldmonitor/elf-published-keys.mjs /tmp/elf-published-keys.mjs
+RUN env -i PATH="$PATH" IRAN_EVENTS_ENABLED=true ORBITAL_WATCH_ENABLED=true node /tmp/elf-published-keys.mjs /app /opt/redis-rest/elf-published-keys.json && \
+    rm /tmp/elf-published-keys.mjs
 
 USER 568
 
