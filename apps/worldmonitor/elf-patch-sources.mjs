@@ -122,17 +122,3 @@ edit('/opt/worldmonitor/scripts/_widget-data-policy.cjs', [
     count: 1,
   },
 ]);
-
-// Upstream's REST proxy allows EVAL only for script texts pinned in its own
-// copy, which lags the scripts its seeders send (v2.11.11: bundle turns,
-// country history, scorecards, supply vulnerability). Here the proxy, Redis
-// and every caller are one tenant's pod, on 127.0.0.1 with a per-pod token,
-// so ELF_REDIS_REST_ALLOW_EVAL=1 lets any script through. Every other command
-// stays on the allowlist.
-edit('/opt/redis-rest/redis-rest-proxy.mjs', [
-  {
-    from: 'function isAllowedEval(args) {\n',
-    to: "function isAllowedEval(args) {\n  if (process.env.ELF_REDIS_REST_ALLOW_EVAL === '1') return args.length >= 2;\n",
-    count: 1,
-  },
-]);
