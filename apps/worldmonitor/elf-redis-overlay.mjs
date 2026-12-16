@@ -246,6 +246,7 @@ function prefixList(defaults, extra) {
 const DEPLOY_PREFIX = /^[^:]+:[^:]{1,8}:/;
 // This pod's own record of the mode it runs in (start()): never shared.
 const MODE_KEY = 'elf:overlay:mode';
+const NO_PROBE_TIME = 'no time left in the startup deadline to ask the shared store';
 // The key as stored and, when it has one, without its deployment prefix.
 const keyForms = (k) => { const s = String(k); const l = s.replace(DEPLOY_PREFIX, ''); return l === s || !l ? [s] : [s, l]; };
 const anyForm = (list, k) => keyForms(k).some((f) => list.some((p) => f.startsWith(p)));
@@ -882,7 +883,7 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
     const until = Math.min(Date.now() + (probeMs || readMs), probeDeadline);
     // No time for one whole first attempt (Redis took the startup budget): that is
     // no answer about the plane, so decide nothing and let the restart ask.
-    if (probeDeadline - Date.now() < Math.min(readMs, probeMs || readMs)) throw new Error('no time left in the startup deadline to ask the shared store');
+    if (probeDeadline - Date.now() < Math.min(readMs, probeMs || readMs)) throw new Error(NO_PROBE_TIME);
     for (;;) {
       // One clock reading per attempt. Its end is checked again after the
       // reply: a stalled event loop can deliver one after its abort timer
@@ -906,8 +907,11 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
         // unreachable, refused or slow: try again while the window lasts
       }
       if (probeMs === 0) return false;
-      const wait = Math.min(2000, until - Date.now());
-      if (wait <= 0) return false;
+      // Back off up to 2 s, but always leave room for one more whole attempt
+      // before the window closes (at least 100 ms apart).
+      const left = until - Date.now();
+      if (left <= 0) return false;
+      const wait = left > readMs ? Math.min(2000, left - readMs) : Math.min(100, left);
       await new Promise((r) => setTimeout(r, wait));
     }
   }
@@ -939,7 +943,8 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
           break;
         } catch (e) {
           const msg = e && e.message ? e.message : String(e);
-          if (msg === 'no decision within 60 s' || Date.now() + 2000 > deadline) throw new Error(`Overlay: could not read or record this pod's mode: ${msg}`);
+          // Out of time for a probe only gets worse on retry: restart now.
+          if (msg === 'no decision within 60 s' || msg === NO_PROBE_TIME || Date.now() + 2000 > deadline) throw new Error(`Overlay: could not read or record this pod's mode: ${msg}`);
           console.warn(`Overlay: could not read or record this pod's mode (${msg}); retrying`);
           await new Promise((r) => setTimeout(r, 2000));
         }
