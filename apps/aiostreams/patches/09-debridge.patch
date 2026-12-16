@@ -24,7 +24,7 @@ index d5bdd6253..3bd942cd1 100644
      }
      this.api = new NewznabApi(
 diff --git a/packages/core/src/db/schemas.ts b/packages/core/src/db/schemas.ts
-index 9708d915e..2e634b2d9 100644
+index 03ba2dc04..f73a398d6 100644
 --- a/packages/core/src/db/schemas.ts
 +++ b/packages/core/src/db/schemas.ts
 @@ -371,6 +371,7 @@ const AddonSchema = z.object({

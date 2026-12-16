@@ -58,10 +58,10 @@ index 594d8bf1c..a7b5c6b29 100644
      }
    }
 diff --git a/packages/server/src/server.ts b/packages/server/src/server.ts
-index 8570120a3..84906ac56 100644
+index a3b426dd2..744871b3c 100644
 --- a/packages/server/src/server.ts
 +++ b/packages/server/src/server.ts
-@@ -430,8 +430,13 @@ function registerReleaseBlocklistTasks() {
+@@ -431,8 +431,13 @@ function registerReleaseBlocklistTasks() {
  }
  
  async function initialiseRedis() {

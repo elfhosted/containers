@@ -344,10 +344,10 @@ index 3f14fc358..5502ff3b8 100644
    },
  } as const satisfies RuntimeConfigSection;
 diff --git a/packages/server/src/server.ts b/packages/server/src/server.ts
-index 11d02bc62..9db9dfa05 100644
+index 2e301e9d4..de65e95d2 100644
 --- a/packages/server/src/server.ts
 +++ b/packages/server/src/server.ts
-@@ -592,6 +592,7 @@ async function start() {
+@@ -593,6 +593,7 @@ async function start() {
  
  async function shutdown() {
    TaskManager.stopAll();

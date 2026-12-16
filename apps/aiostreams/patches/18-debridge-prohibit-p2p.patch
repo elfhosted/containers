@@ -111,10 +111,10 @@ index 000000000..05c033514
 +  });
 +});
 diff --git a/packages/core/src/main/resources.ts b/packages/core/src/main/resources.ts
-index d7cff3030..49a8c2e13 100644
+index e50ce68e1..1a6f770ca 100644
 --- a/packages/core/src/main/resources.ts
 +++ b/packages/core/src/main/resources.ts
-@@ -338,6 +338,20 @@ export async function processStreams(
+@@ -337,6 +337,20 @@ export async function processStreams(
      serviceWrapTimings = resolvedResults.serviceTimings;
    }
  

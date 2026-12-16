@@ -97,10 +97,10 @@ index 25897f5b2..b3a7c79ef 100644
 +  },
  } as const satisfies RuntimeConfigSection;
 diff --git a/packages/core/src/db/schemas.ts b/packages/core/src/db/schemas.ts
-index 2e634b2d9..fbf83e0d9 100644
+index f73a398d6..e5f2a3470 100644
 --- a/packages/core/src/db/schemas.ts
 +++ b/packages/core/src/db/schemas.ts
-@@ -1978,6 +1978,11 @@ const StatusResponseSchema = z.object({
+@@ -1979,6 +1979,11 @@ const StatusResponseSchema = z.object({
      community: z.object({
        url: z.string().nullable(),
      }),

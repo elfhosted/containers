@@ -250,7 +250,7 @@ index cbc94210a..d5bdd6253 100644
        e.type?.toLowerCase().includes('nzb')
      );
 diff --git a/packages/core/src/config/schema/builtins.ts b/packages/core/src/config/schema/builtins.ts
-index 4fcd7a90c..596fd0af5 100644
+index b649d2db7..a6bb3248f 100644
 --- a/packages/core/src/config/schema/builtins.ts
 +++ b/packages/core/src/config/schema/builtins.ts
 @@ -679,6 +679,26 @@ export const builtinsSchema = {

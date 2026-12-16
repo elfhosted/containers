@@ -228,10 +228,10 @@ index 5d9ecedd4..dc3a33651 100644
    internalUrl: Env.INTERNAL_URL,
    internalSecret: Env.INTERNAL_SECRET,
 diff --git a/packages/core/src/main/resources.ts b/packages/core/src/main/resources.ts
-index 49a8c2e13..9648d7f6c 100644
+index 1a6f770ca..a14a8780e 100644
 --- a/packages/core/src/main/resources.ts
 +++ b/packages/core/src/main/resources.ts
-@@ -47,6 +47,7 @@ import {
+@@ -46,6 +46,7 @@ import {
    withQualifiedCollection,
  } from './catalog.js';
  import {
@@ -239,7 +239,7 @@ index 49a8c2e13..9648d7f6c 100644
    hmac,
    sampleConfigFeatures,
    track,
-@@ -1026,8 +1027,13 @@ export async function getStreams(
+@@ -1025,8 +1026,13 @@ export async function getStreams(
  
    if (ctx.userData?.uuid) {
      const serviceIds: string[] = [];
@@ -254,7 +254,7 @@ index 49a8c2e13..9648d7f6c 100644
      }
      const presetTypes: string[] = [];
      for (const p of ctx.userData.presets ?? []) {
-@@ -1036,6 +1042,7 @@ export async function getStreams(
+@@ -1035,6 +1041,7 @@ export async function getStreams(
      sampleConfigFeatures({
        uuid: ctx.userData.uuid,
        serviceIds,
@@ -473,10 +473,10 @@ index 000000000..f542e2caf
 +  server = null;
 +}
 diff --git a/packages/server/src/server.ts b/packages/server/src/server.ts
-index 85c676d21..8570120a3 100644
+index af14b013a..a3b426dd2 100644
 --- a/packages/server/src/server.ts
 +++ b/packages/server/src/server.ts
-@@ -11,6 +11,7 @@ import {
+@@ -12,6 +12,7 @@ import {
  import { attachPartyRelay, closePartyRelay } from './party/relay.js';
  import { startNfsShare, stopNfsShare } from './nfs.js';
  import { startFuseMount, stopFuseMount } from './fuse.js';
@@ -484,7 +484,7 @@ index 85c676d21..8570120a3 100644
  
  import {
    Env,
-@@ -542,6 +543,7 @@ async function start() {
+@@ -543,6 +544,7 @@ async function start() {
      void torrentEngine();
      await startNfsShare();
      await startFuseMount();
@@ -492,7 +492,7 @@ index 85c676d21..8570120a3 100644
      const server = app.listen(appConfig.bootstrap.port, (error) => {
        if (error) {
          logger.error('Failed to start server:', error);
-@@ -567,6 +569,7 @@ async function shutdown() {
+@@ -568,6 +570,7 @@ async function shutdown() {
    await stopFuseMount().catch(() => undefined);
    await stopNfsShare().catch(() => undefined);
    await stopEngine().catch(() => undefined);
