@@ -813,13 +813,15 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
   // or marked stops the proxy rather than guessing.
   async function decideMode() {
     const mode = await client.get(MODE_KEY);
-    // A marker this pod trusts must be one Redis restores: an earlier start
-    // (this process or one before it) may have set it and failed to save.
-    if (mode === 'thin' || mode === 'full') await durable();
+    // A marker this pod keeps must be one Redis restores: an earlier start
+    // (this process or one before it) may have set it and failed to save. A
+    // marker about to be replaced is saved by record() instead.
     if (!overlay) {
-      if (mode !== 'full') await record('full');
+      if (mode === 'full') await durable();
+      else await record('full');
       return;
     }
+    if (mode === 'thin' || mode === 'full') await durable();
     if (mode === 'thin') return;
     if (mode !== 'full') {
       let held = false;
@@ -875,6 +877,9 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
     const until = Date.now() + probeMs;
     for (;;) {
       const ms = Math.min(readMs, Math.max(until - Date.now(), 0)) || readMs;
+      // Checked again after the reply: a stalled event loop can deliver a
+      // reply after its abort timer should have fired.
+      const attemptEnd = Date.now() + ms;
       try {
         const resp = await fetch(`${sharedUrl}/pipeline`, {
           method: 'POST',
@@ -883,7 +888,7 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
           signal: AbortSignal.timeout(ms),
         });
         const out = resp.ok ? await resp.json() : null;
-        if (Array.isArray(out) && out.length === 1 && out[0] && out[0].result === 'PONG' && (probeMs === 0 || Date.now() <= until)) return true;
+        if (Array.isArray(out) && out.length === 1 && out[0] && out[0].result === 'PONG' && Date.now() <= attemptEnd && (probeMs === 0 || Date.now() <= until)) return true;
       } catch {
         // unreachable, refused or slow: try again while the window lasts
       }
@@ -899,6 +904,14 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
   async function start() {
     // The plane itself (a read-only token, no overlay) has no mode.
     if (roToken && !overlay) return;
+    // Redis runs in its own container and may come back from an older
+    // snapshot: on a lost connection, during the decision (the plane probe
+    // takes up to ELF_PLANE_PROBE_MS) or after it, this process stops, and
+    // its restart decides again before serving.
+    client.on('reconnecting', () => {
+      console.error('Overlay: lost the connection to Redis; restarting to decide the mode again');
+      process.exit(1);
+    });
     const deadline = Date.now() + 60_000;
     let timer;
     const expired = new Promise((_, reject) => {
@@ -919,13 +932,6 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
     } finally {
       clearTimeout(timer);
     }
-    // Redis runs in its own container and may come back from an older
-    // snapshot: on a lost connection this process stops, and its restart
-    // decides again before serving.
-    client.on('reconnecting', () => {
-      console.error('Overlay: lost the connection to Redis; restarting to decide the mode again');
-      process.exit(1);
-    });
   }
 
   return { start, checkReadOnly, accessLog, parseBody, run, pipeline, guard, checkTransaction, readOnlyError: (what) => refuse(what, 'with the read-only token') };
