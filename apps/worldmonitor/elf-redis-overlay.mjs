@@ -812,6 +812,9 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
   // Redis still loading its snapshot is retried; a store that cannot be read
   // or marked stops the proxy rather than guessing.
   async function decideMode() {
+    // An earlier attempt that set the marker but failed to save it saves now,
+    // so the mode this pod serves is always the one Redis restores.
+    if (unsaved) { await client.save(); unsaved = false; }
     const mode = await client.get(MODE_KEY);
     if (!overlay) {
       if (mode !== 'full') await record('full');
@@ -851,26 +854,34 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
   // Saved before serving (a blocking SAVE, only when the mode changes), so a
   // Redis restart restores the marker with the data. A save already running
   // fails this attempt, and the next one saves again.
-  const record = async (mode) => { await client.set(MODE_KEY, mode); await client.save(); };
-  // PING with the read-only token, retried for a while so a plane that is
-  // restarting does not make a new pod full for good. Never throws.
+  let unsaved = false;
+  const record = async (mode) => { unsaved = true; await client.set(MODE_KEY, mode); await client.save(); unsaved = false; };
+  // A PING through the plane's pipeline route, the one every overlay read
+  // uses, within a single read's timeout: a plane too slow for reads is no
+  // plane. Retried until ELF_PLANE_PROBE_MS has passed, so a plane that is
+  // restarting does not make a new pod full for good; no attempt runs, and no
+  // answer counts, past that window. Never throws.
   const probeMs = msEnv(env, 'ELF_PLANE_PROBE_MS', 20_000, 0, 50_000);
   async function planeAnswers() {
     const until = Date.now() + probeMs;
     for (;;) {
+      const ms = Math.min(timeoutMs, Math.max(until - Date.now(), 0)) || timeoutMs;
       try {
-        const resp = await fetch(sharedUrl, {
+        const resp = await fetch(`${sharedUrl}/pipeline`, {
           method: 'POST',
-          headers: { authorization: `Bearer ${sharedToken}`, 'content-type': 'application/json' },
-          body: JSON.stringify(['PING']),
-          signal: AbortSignal.timeout(2000),
+          headers: { Authorization: `Bearer ${sharedToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify([['PING']]),
+          signal: AbortSignal.timeout(ms),
         });
-        if (resp.ok && (await resp.json()).result === 'PONG') return true;
+        const out = resp.ok ? await resp.json() : null;
+        if (Array.isArray(out) && out.length === 1 && out[0] && out[0].result === 'PONG' && (probeMs === 0 || Date.now() <= until)) return true;
       } catch {
-        // unreachable, refused or slow: try again until the window closes
+        // unreachable, refused or slow: try again while the window lasts
       }
-      if (Date.now() + 2000 > until) return false;
-      await new Promise((r) => setTimeout(r, 2000));
+      const wait = Math.min(2000, until - Date.now());
+      if (wait <= 0) return false;
+      await new Promise((r) => setTimeout(r, wait));
+      if (Date.now() >= until) return false;
     }
   }
   // Attempts run one after another, each only once the last has failed, so
