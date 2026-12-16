@@ -812,10 +812,10 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
   // Redis still loading its snapshot is retried; a store that cannot be read
   // or marked stops the proxy rather than guessing.
   async function decideMode() {
-    // An earlier attempt that set the marker but failed to save it saves now,
-    // so the mode this pod serves is always the one Redis restores.
-    if (unsaved) { await client.save(); unsaved = false; }
     const mode = await client.get(MODE_KEY);
+    // A marker this pod trusts must be one Redis restores: an earlier start
+    // (this process or one before it) may have set it and failed to save.
+    if (mode === 'thin' || mode === 'full') await durable();
     if (!overlay) {
       if (mode !== 'full') await record('full');
       return;
@@ -854,18 +854,27 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
   // Saved before serving (a blocking SAVE, only when the mode changes), so a
   // Redis restart restores the marker with the data. A save already running
   // fails this attempt, and the next one saves again.
-  let unsaved = false;
-  const record = async (mode) => { unsaved = true; await client.set(MODE_KEY, mode); await client.save(); unsaved = false; };
+  const record = async (mode) => { await client.set(MODE_KEY, mode); await client.save(); };
+  // Saves only if Redis holds changes since its last save, which a marker
+  // that never got saved would be among. Once per proxy start.
+  async function durable() {
+    const info = await client.info('persistence');
+    const m = /rdb_changes_since_last_save:(\d+)/.exec(info);
+    if (!m) throw new Error('no rdb_changes_since_last_save in INFO persistence');
+    if (Number(m[1]) > 0) await client.save();
+  }
   // A PING through the plane's pipeline route, the one every overlay read
-  // uses, within a single read's timeout: a plane too slow for reads is no
+  // uses, within a single read's budget: a plane too slow for reads is no
   // plane. Retried until ELF_PLANE_PROBE_MS has passed, so a plane that is
   // restarting does not make a new pod full for good; no attempt runs, and no
   // answer counts, past that window. Never throws.
   const probeMs = msEnv(env, 'ELF_PLANE_PROBE_MS', 20_000, 0, 50_000);
+  // A single read gets the smaller of its timeout and the overall deadline.
+  const readMs = Math.min(timeoutMs, deadlineMs);
   async function planeAnswers() {
     const until = Date.now() + probeMs;
     for (;;) {
-      const ms = Math.min(timeoutMs, Math.max(until - Date.now(), 0)) || timeoutMs;
+      const ms = Math.min(readMs, Math.max(until - Date.now(), 0)) || readMs;
       try {
         const resp = await fetch(`${sharedUrl}/pipeline`, {
           method: 'POST',
