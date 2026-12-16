@@ -875,15 +875,19 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
   const probeMs = msEnv(env, 'ELF_PLANE_PROBE_MS', 20_000, 0, 40_000);
   // A single read gets the smaller of its timeout and the overall deadline.
   const readMs = Math.min(timeoutMs, deadlineMs, 40_000);
+  // start()'s own deadline, less the time to record the mode after the probe.
+  let probeDeadline = Infinity;
   async function planeAnswers() {
-    // A zero window still allows one attempt of a single read's budget.
-    const until = Date.now() + (probeMs || readMs);
+    // A zero window allows exactly one attempt of a single read's budget.
+    const until = Math.min(Date.now() + (probeMs || readMs), probeDeadline);
     for (;;) {
-      const ms = Math.min(readMs, until - Date.now());
+      // One clock reading per attempt. Its end is checked again after the
+      // reply: a stalled event loop can deliver one after its abort timer
+      // should have fired.
+      const now = Date.now();
+      const ms = Math.min(readMs, until - now);
       if (ms <= 0) return false;
-      // Checked again after the reply: a stalled event loop can deliver a
-      // reply after its abort timer should have fired.
-      const attemptEnd = Date.now() + ms;
+      const attemptEnd = now + ms;
       try {
         const resp = await fetch(`${sharedUrl}/pipeline`, {
           method: 'POST',
@@ -898,6 +902,7 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
       } catch {
         // unreachable, refused or slow: try again while the window lasts
       }
+      if (probeMs === 0) return false;
       const wait = Math.min(2000, until - Date.now());
       if (wait <= 0) return false;
       await new Promise((r) => setTimeout(r, wait));
@@ -919,6 +924,7 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
       process.exit(1);
     });
     const deadline = Date.now() + 60_000;
+    probeDeadline = deadline - 10_000;
     let timer;
     const expired = new Promise((_, reject) => {
       timer = setTimeout(() => reject(new Error('no decision within 60 s')), 60_000);
