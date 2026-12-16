@@ -1,5 +1,5 @@
 diff --git a/addon/lib/anilist.ts b/addon/lib/anilist.ts
-index 112b2e1..e20d681 100644
+index 112b2e10..e20d6810 100644
 --- a/addon/lib/anilist.ts
 +++ b/addon/lib/anilist.ts
 @@ -21,6 +21,14 @@ const host = process.env.HOST_NAME && process.env.HOST_NAME.startsWith('http')
@@ -126,7 +126,7 @@ index 112b2e1..e20d681 100644
        );
  
 diff --git a/addon/lib/anilistTracker.js b/addon/lib/anilistTracker.js
-index 6c1d2a9..16c3144 100644
+index 6c1d2a92..16c31447 100644
 --- a/addon/lib/anilistTracker.js
 +++ b/addon/lib/anilistTracker.js
 @@ -31,11 +31,15 @@ const ANILIST_CLIENT_SECRET = process.env.ANILIST_CLIENT_SECRET;
@@ -149,7 +149,7 @@ index 6c1d2a9..16c3144 100644
  
  /**
 diff --git a/addon/lib/imdb.ts b/addon/lib/imdb.ts
-index aac56a0..51ab91d 100644
+index aac56a07..51ab91d0 100644
 --- a/addon/lib/imdb.ts
 +++ b/addon/lib/imdb.ts
 @@ -7,6 +7,13 @@ const { cacheWrapGlobal }: any = require('./getCache');
@@ -176,7 +176,7 @@ index aac56a0..51ab91d 100644
  
          if (response.status >= 400) {
 diff --git a/addon/lib/mal.ts b/addon/lib/mal.ts
-index 6f86200..82b7664 100644
+index 99a01ef3..1c0d1329 100644
 --- a/addon/lib/mal.ts
 +++ b/addon/lib/mal.ts
 @@ -90,6 +90,14 @@ setInterval(() => {
@@ -194,7 +194,7 @@ index 6f86200..82b7664 100644
  const MAL_SOCKS_PROXY_URL = process.env.MAL_SOCKS_PROXY_URL;
  const HTTP_PROXY_URL = process.env.HTTPS_PROXY ?? process.env.HTTP_PROXY;
  let malDispatcher: any;
-@@ -123,10 +131,10 @@ if (!malDispatcher) {
+@@ -117,10 +125,10 @@ if (!malDispatcher) {
        logger.info('Using global HTTP proxy for Jikan API.');
      } catch (error: any) {
        logger.warn(`Invalid HTTP_PROXY URL. Using direct connection. Error: ${error.message}`);
@@ -208,7 +208,7 @@ index 6f86200..82b7664 100644
    }
  }
 diff --git a/addon/lib/tvdb.ts b/addon/lib/tvdb.ts
-index d4afd2b..d44f171 100644
+index d4afd2bf..d44f1711 100644
 --- a/addon/lib/tvdb.ts
 +++ b/addon/lib/tvdb.ts
 @@ -20,8 +20,15 @@ import {
@@ -229,7 +229,7 @@ index d4afd2b..d44f171 100644
    const startTime = Date.now();
    
 diff --git a/addon/lib/tvmaze.ts b/addon/lib/tvmaze.ts
-index ef2932c..702a4f7 100644
+index ef2932c4..702a4f79 100644
 --- a/addon/lib/tvmaze.ts
 +++ b/addon/lib/tvmaze.ts
 @@ -7,8 +7,13 @@ import { Agent, ProxyAgent } from 'undici';
@@ -249,7 +249,7 @@ index ef2932c..702a4f7 100644
  const RATE_LIMIT_FALLBACK_DELAY = 10000; // 10 seconds fallback if Retry-After header is missing
  const RETRY_AFTER_BUFFER = 1000; // Add 1 second buffer to Retry-After value
 diff --git a/addon/utils/letterboxdUtils.ts b/addon/utils/letterboxdUtils.ts
-index 9e30735..1b4cec6 100644
+index 9e307359..1b4cec66 100644
 --- a/addon/utils/letterboxdUtils.ts
 +++ b/addon/utils/letterboxdUtils.ts
 @@ -11,6 +11,14 @@ const buildInfo = require('../lib/buildInfo');
@@ -288,7 +288,7 @@ index 9e30735..1b4cec6 100644
  };
 -
 diff --git a/addon/utils/mdbList.ts b/addon/utils/mdbList.ts
-index 04cc522..ec72d24 100644
+index 43723f9e..811c7d68 100644
 --- a/addon/utils/mdbList.ts
 +++ b/addon/utils/mdbList.ts
 @@ -29,6 +29,14 @@ function sanitizeUrlForLogging(url: string): string {
@@ -306,7 +306,7 @@ index 04cc522..ec72d24 100644
  // MDBList dispatcher configuration
  // Priority: MDBLIST_SOCKS_PROXY_URL > HTTPS_PROXY/HTTP_PROXY > direct connection
  const MDBLIST_SOCKS_PROXY_URL = process.env.MDBLIST_SOCKS_PROXY_URL;
-@@ -67,10 +75,10 @@ if (!mdblistDispatcher) {
+@@ -61,10 +69,10 @@ if (!mdblistDispatcher) {
        logger.info('[MDBList] Using global HTTP proxy.');
      } catch (error: any) {
        logger.error(`[MDBList] Invalid HTTP_PROXY URL. Using direct connection. Error: ${error.message}`);
@@ -319,7 +319,7 @@ index 04cc522..ec72d24 100644
      logger.debug('[MDBList] undici agent is enabled for direct connections.');
    }
  }
-@@ -90,7 +98,7 @@ const host = process.env.HOST_NAME?.startsWith('http')
+@@ -84,7 +92,7 @@ const host = process.env.HOST_NAME?.startsWith('http')
  
  // Rate limiting configuration for MDBList API
  const RATE_LIMIT_CONFIG = {
@@ -328,13 +328,13 @@ index 04cc522..ec72d24 100644
    baseDelay: 1000,
    maxDelay: 30000,
    maxRetryAfter: 120000,
-@@ -1906,4 +1914,3 @@ export {
+@@ -1900,4 +1908,3 @@ export {
    clearScrobbleSession as clearPlayback,
    fetchMDBListCatalog
  };
 -
 diff --git a/addon/utils/traktUtils.ts b/addon/utils/traktUtils.ts
-index 21628b1..ecd0b7f 100644
+index 21628b17..ecd0b7f5 100644
 --- a/addon/utils/traktUtils.ts
 +++ b/addon/utils/traktUtils.ts
 @@ -33,9 +33,16 @@ function sanitizeUrlForLogging(url: string): string {

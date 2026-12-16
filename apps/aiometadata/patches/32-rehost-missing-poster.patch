@@ -1,5 +1,5 @@
 diff --git a/addon/index.ts b/addon/index.ts
-index 4fe2dad9..cf3b8bd9 100644
+index 256a7e13..62609216 100644
 --- a/addon/index.ts
 +++ b/addon/index.ts
 @@ -8,6 +8,9 @@ const crypto = require('crypto');
@@ -12,7 +12,7 @@ index 4fe2dad9..cf3b8bd9 100644
  // Honor X-Forwarded-* headers from reverse proxies (e.g., Traefik) so req.protocol reflects HTTPS
  //addon.set('trust proxy', true);
  
-@@ -379,6 +382,8 @@ const { serveStoreResult, servePassThrough, openArtStream } = require('./lib/pos
+@@ -380,6 +383,8 @@ const { serveStoreResult, servePassThrough, openArtStream } = require('./lib/pos
  function POSTER_PROXY_PREFIX_URL() { return posterCacheConfig.getPosterProxyPrefix(); }
  
  
@@ -21,7 +21,7 @@ index 4fe2dad9..cf3b8bd9 100644
  function applyImageCachePrefix(data) {
    const prefix = POSTER_PROXY_PREFIX_URL();
    if (!prefix || !data) return;
-@@ -667,6 +672,7 @@ const respond = function (req, res, data, opts?) {
+@@ -656,6 +661,7 @@ const respond = function (req, res, data, opts?) {
    res.setHeader("Access-Control-Allow-Headers", "*");
    res.setHeader("Content-Type", "application/json");
  
@@ -29,7 +29,7 @@ index 4fe2dad9..cf3b8bd9 100644
    applyImageCachePrefix(data);
  
    // Jellyfin's own reads stay in the process and date films by their home release.
-@@ -6918,7 +6924,7 @@ function warnRefusedOrigin(context, message) {
+@@ -6908,7 +6914,7 @@ function warnRefusedOrigin(context, message) {
  const handlePosterProxy = async function (req, res) {
    const { type, id } = req.params;
    const { fallback, lang, key, url: customUrl, sig } = req.query;
@@ -38,7 +38,7 @@ index 4fe2dad9..cf3b8bd9 100644
    const sendFallback = () => (followable ? res.redirect(302, followable) : res.status(404).end());
    if (!key && !customUrl) {
      return sendFallback();
-@@ -6987,7 +6993,7 @@ function streamArtWithFallback(assetName) {
+@@ -6977,7 +6983,7 @@ function streamArtWithFallback(assetName) {
    return async function (req, res) {
      const { id } = req.params;
      const { url: customUrl, sig } = req.query;
@@ -47,7 +47,7 @@ index 4fe2dad9..cf3b8bd9 100644
      if (!customUrl) {
        return followable ? res.redirect(302, followable) : res.status(404).end();
      }
-@@ -7230,7 +7236,7 @@ addon.get("/stremio/:userUUID/rating", async function (req, res) {
+@@ -7220,7 +7226,7 @@ addon.get("/stremio/:userUUID/rating", async function (req, res) {
          if (metadataStr) {
            const metadata = JSON.parse(metadataStr);
            metaTitle = metadata.title || metadata.name || '';
@@ -57,7 +57,7 @@ index 4fe2dad9..cf3b8bd9 100644
          }
        } catch (error) {
 diff --git a/addon/lib/jellyfin/index.ts b/addon/lib/jellyfin/index.ts
-index 5abf213f..f9a8cf58 100644
+index 1e5a3818..a7b52225 100644
 --- a/addon/lib/jellyfin/index.ts
 +++ b/addon/lib/jellyfin/index.ts
 @@ -4,6 +4,7 @@ import express from 'express';
@@ -67,8 +67,8 @@ index 5abf213f..f9a8cf58 100644
 +import { rehostMissingPoster } from '../missingPoster';
  import { tmdbBackdropSize, tmdbLandscapeSize, tmdbLogoSize, tmdbPosterSize } from '../../utils/tmdbImageSize';
  import { mapWithConcurrency } from '../../utils/concurrency';
- import { hasAgeRatingCap } from '../../utils/ageRating';
-@@ -3065,6 +3066,7 @@ export function createJellyfinRouter(options: { loginRateLimit?: any } = {}): an
+ import { sendJson } from '../../utils/sendJsonText';
+@@ -3066,6 +3067,7 @@ export function createJellyfinRouter(options: { loginRateLimit?: any } = {}): an
      if (named && (!url || imageTag(url) !== named)) {
        url = (await recallArt(named)) ?? url;
      }

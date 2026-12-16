@@ -1,10 +1,10 @@
 diff --git a/addon/index.ts b/addon/index.ts
-index 2a67bca9..7403bd08 100644
+index 2d896374..f7165200 100644
 --- a/addon/index.ts
 +++ b/addon/index.ts
-@@ -36,6 +36,11 @@ const consola = require('consola');
- const aiCatalogLogger = consola.withTag('AICatalog');
+@@ -37,6 +37,11 @@ const aiCatalogLogger = consola.withTag('AICatalog');
  const { stripReleaseAvailabilityForResponse } = require('./utils/releaseAvailability');
+ const { sendJson } = require('./utils/sendJsonText');
  
 +// Provider API base URLs, overridable by environment. Defaults are the providers' own.
 +const TRAKT_API_BASE_URL = process.env.TRAKT_API_BASE || 'https://api.trakt.tv';
@@ -14,7 +14,7 @@ index 2a67bca9..7403bd08 100644
  const configApi = require('./lib/configApi');
  const database = require('./lib/database');
  const { loadConfigFromDatabase, loadRouteConfig, loadSharedConfig } = require('./lib/configApi');
-@@ -1587,7 +1592,7 @@ addon.post("/api/trakt/proxy", async (req, res) => {
+@@ -1580,7 +1585,7 @@ addon.post("/api/trakt/proxy", async (req, res) => {
        return res.status(400).json({ error: "endpoint must be a non-empty string" });
      }
  
@@ -23,7 +23,7 @@ index 2a67bca9..7403bd08 100644
      const pathname = new URL(traktUrl).pathname;
  
      const authMode = resolveTraktProxyAuthMode(pathname);
-@@ -1662,7 +1667,7 @@ addon.get("/api/mdblist/user", async (req, res) => {
+@@ -1655,7 +1660,7 @@ addon.get("/api/mdblist/user", async (req, res) => {
      if (!apikey) {
        return res.status(400).json({ error: "apikey is required" });
      }
@@ -32,7 +32,7 @@ index 2a67bca9..7403bd08 100644
      const response = await makeRateLimitedMDBListRequest(url, apikey, 'MDBList Proxy - Get User Info');
      res.json(response.data);
    } catch (error) {
-@@ -1692,8 +1697,8 @@ addon.get("/api/mdblist/lists/user", async (req, res) => {
+@@ -1685,8 +1690,8 @@ addon.get("/api/mdblist/lists/user", async (req, res) => {
      }
      
      let url = username 
@@ -43,7 +43,7 @@ index 2a67bca9..7403bd08 100644
      
      if (sort) {
        url += `&sort=${sort}`;
-@@ -1730,7 +1735,7 @@ addon.get("/api/mdblist/lists/search", async (req, res) => {
+@@ -1723,7 +1728,7 @@ addon.get("/api/mdblist/lists/search", async (req, res) => {
  
      const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 40, 1), 100);
      const offset = Math.max(parseInt(req.query.offset, 10) || 0, 0);
@@ -52,7 +52,7 @@ index 2a67bca9..7403bd08 100644
  
      const payload = await cacheWrapGlobal(
        mdblistCacheKey(['lists', 'search', query.toLowerCase(), String(limit), String(offset)], apikey),
-@@ -1762,7 +1767,7 @@ addon.get("/api/mdblist/lists/top", async (req, res) => {
+@@ -1755,7 +1760,7 @@ addon.get("/api/mdblist/lists/top", async (req, res) => {
        return res.status(400).json({ error: "apikey is required" });
      }
      
@@ -61,7 +61,7 @@ index 2a67bca9..7403bd08 100644
      const response = await makeRateLimitedMDBListRequest(url, apikey, 'MDBList Proxy - Get Top Lists');
      res.json(response.data);
    } catch (error) {
-@@ -1780,7 +1785,7 @@ addon.get("/api/mdblist/lists/official", async (req, res) => {
+@@ -1773,7 +1778,7 @@ addon.get("/api/mdblist/lists/official", async (req, res) => {
        return res.status(400).json({ error: "apikey is required" });
      }
  
@@ -70,7 +70,7 @@ index 2a67bca9..7403bd08 100644
      const payload = await cacheWrapGlobal(
        mdblistCacheKey(['lists', 'official'], apikey),
        async () => {
-@@ -1827,7 +1832,7 @@ addon.get("/api/mdblist/lists/:listId/items", async (req, res) => {
+@@ -1820,7 +1825,7 @@ addon.get("/api/mdblist/lists/:listId/items", async (req, res) => {
        params.set('limit', String(Math.min(parsedLimit, 50)));
      }
  
@@ -79,7 +79,7 @@ index 2a67bca9..7403bd08 100644
      const items = await cacheWrapGlobal(
        mdblistCacheKey(['list', String(listId), 'items', params.get('limit') || 'all'], apikey),
        async () => {
-@@ -1861,7 +1866,7 @@ addon.get("/api/mdblist/lists/:username/:listname", async (req, res) => {
+@@ -1854,7 +1859,7 @@ addon.get("/api/mdblist/lists/:username/:listname", async (req, res) => {
        return res.status(400).json({ error: "apikey is required" });
      }
      
@@ -88,7 +88,7 @@ index 2a67bca9..7403bd08 100644
      const response = await makeRateLimitedMDBListRequest(url, apikey, `MDBList Proxy - Get User List ${username}/${listname}`);
      res.json(response.data);
    } catch (error) {
-@@ -1881,7 +1886,7 @@ addon.get("/api/mdblist/lists/:listId", async (req, res) => {
+@@ -1874,7 +1879,7 @@ addon.get("/api/mdblist/lists/:listId", async (req, res) => {
        return res.status(400).json({ error: "apikey is required" });
      }
      
@@ -97,7 +97,7 @@ index 2a67bca9..7403bd08 100644
      const response = await makeRateLimitedMDBListRequest(url, apikey, `MDBList Proxy - Get List ${listId}`);
      res.json(response.data);
    } catch (error) {
-@@ -2257,7 +2262,7 @@ addon.get("/api/anilist/discover/reference", async (req, res) => {
+@@ -2250,7 +2255,7 @@ addon.get("/api/anilist/discover/reference", async (req, res) => {
          }
        `;
  
@@ -106,7 +106,7 @@ index 2a67bca9..7403bd08 100644
          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
          timeout: 15000
        });
-@@ -2942,7 +2947,7 @@ addon.get("/api/mdblist/external/lists/user", async (req, res) => {
+@@ -2935,7 +2940,7 @@ addon.get("/api/mdblist/external/lists/user", async (req, res) => {
        return res.status(400).json({ error: "apikey is required" });
      }
      
@@ -115,7 +115,7 @@ index 2a67bca9..7403bd08 100644
      const response = await makeRateLimitedMDBListRequest(url, apikey, 'MDBList Proxy - Get External User Lists');
      res.json(response.data);
    } catch (error) {
-@@ -2962,7 +2967,7 @@ addon.get("/api/mdblist/external/lists/:listId", async (req, res) => {
+@@ -2955,7 +2960,7 @@ addon.get("/api/mdblist/external/lists/:listId", async (req, res) => {
      if (!apikey) {
        return res.status(400).json({ error: "apikey is required" });
      }
@@ -124,7 +124,7 @@ index 2a67bca9..7403bd08 100644
      const response = await makeRateLimitedMDBListRequest(url, apikey, `MDBList Proxy - Get External List ${listId}`);
      res.json(response.data);
    } catch (error) {
-@@ -3383,7 +3388,7 @@ addon.get("/api/trakt/users/:username/stats", async (req, res) => {
+@@ -3376,7 +3381,7 @@ addon.get("/api/trakt/users/:username/stats", async (req, res) => {
      
  
      const { makeRateLimitedTraktRequest } = require('./utils/traktUtils');
@@ -133,7 +133,7 @@ index 2a67bca9..7403bd08 100644
      const response = await makeRateLimitedTraktRequest(url, `Trakt Proxy - Get User Stats (${username})`);
      res.json(response.data);
    } catch (error) {
-@@ -3502,7 +3507,7 @@ addon.get("/api/trakt/users/:username/lists", async (req, res) => {
+@@ -3495,7 +3500,7 @@ addon.get("/api/trakt/users/:username/lists", async (req, res) => {
      
  
      const { makeRateLimitedTraktRequest } = require('./utils/traktUtils');
@@ -142,7 +142,7 @@ index 2a67bca9..7403bd08 100644
      const response = await makeRateLimitedTraktRequest(url, `Trakt Proxy - Get User Lists (${username})`);
      res.json(response.data);
    } catch (error) {
-@@ -3523,7 +3528,7 @@ addon.get("/api/trakt/users/:username/lists/:slug", async (req, res) => {
+@@ -3516,7 +3521,7 @@ addon.get("/api/trakt/users/:username/lists/:slug", async (req, res) => {
      
  
      const { makeRateLimitedTraktRequest } = require('./utils/traktUtils');
@@ -151,7 +151,7 @@ index 2a67bca9..7403bd08 100644
      const response = await makeRateLimitedTraktRequest(url, `Trakt Proxy - Get List Details (${username}/${slug})`);
      res.json(response.data);
    } catch (error) {
-@@ -3545,7 +3550,7 @@ addon.get("/api/trakt/lists/trending/:type", async (req, res) => {
+@@ -3538,7 +3543,7 @@ addon.get("/api/trakt/lists/trending/:type", async (req, res) => {
      
  
      const { makeRateLimitedTraktRequest } = require('./utils/traktUtils');
@@ -160,7 +160,7 @@ index 2a67bca9..7403bd08 100644
      const response = await makeRateLimitedTraktRequest(url, `Trakt Proxy - Get Trending Lists (${type})`);
      res.json(response.data);
    } catch (error) {
-@@ -3567,7 +3572,7 @@ addon.get("/api/trakt/lists/popular/:type", async (req, res) => {
+@@ -3560,7 +3565,7 @@ addon.get("/api/trakt/lists/popular/:type", async (req, res) => {
      
  
      const { makeRateLimitedTraktRequest } = require('./utils/traktUtils');
@@ -169,7 +169,7 @@ index 2a67bca9..7403bd08 100644
      const response = await makeRateLimitedTraktRequest(url, `Trakt Proxy - Get Popular Lists (${type})`);
      res.json(response.data);
    } catch (error) {
-@@ -6318,7 +6323,7 @@ addon.post("/stremio/:userUUID/rating", async function (req, res) {
+@@ -6308,7 +6313,7 @@ addon.post("/stremio/:userUUID/rating", async function (req, res) {
          if (!accessToken) {
            results.trakt.error = "Trakt token not found or expired";
          } else {
@@ -178,7 +178,7 @@ index 2a67bca9..7403bd08 100644
            const traktType = type.toLowerCase() === 'series' ? 'shows' : 'movies';
            const tmdbId = allIds.tmdbId;
            const imdbId = allIds.imdbId;
-@@ -6465,7 +6470,7 @@ addon.post("/stremio/:userUUID/rating", async function (req, res) {
+@@ -6455,7 +6460,7 @@ addon.post("/stremio/:userUUID/rating", async function (req, res) {
            if (tvdbId) ids.tvdb = parseInt(tvdbId);
            
            // MDBList sync/ratings endpoint: POST /sync/ratings?apikey=...

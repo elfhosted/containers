@@ -1,8 +1,8 @@
 diff --git a/addon/index.ts b/addon/index.ts
-index 4adb067..5052ea2 100644
+index e21274bd..1290aa94 100644
 --- a/addon/index.ts
 +++ b/addon/index.ts
-@@ -664,8 +664,9 @@ const respond = function (req, res, data, opts?) {
+@@ -658,8 +658,9 @@ const respond = function (req, res, data, opts?) {
        rpdb: getSetting('RPDB_API_KEY'),
        mdblist: getSetting('MDBLIST_API_KEY'),
        gemini: getSetting('GEMINI_API_KEY'),
@@ -15,7 +15,7 @@ index 4adb067..5052ea2 100644
        simklV2: Boolean(getSetting('SIMKL_V2_CLIENT_ID')),
        simklAuthMode: simklAuth.simklAuthMode(),
 diff --git a/configure/src/components/accounts/SimklConnect.tsx b/configure/src/components/accounts/SimklConnect.tsx
-index 418c815..7e71406 100644
+index 418c815f..7e714062 100644
 --- a/configure/src/components/accounts/SimklConnect.tsx
 +++ b/configure/src/components/accounts/SimklConnect.tsx
 @@ -6,7 +6,7 @@ import { useDeviceAuth } from "@/hooks/useDeviceAuth";
@@ -46,7 +46,7 @@ index 418c815..7e71406 100644
            hint="They enter the code at simkl.com/pin, on any device."
            onStart={pin.start}
 diff --git a/configure/src/components/sections/DiscoverBuilderDialog.tsx b/configure/src/components/sections/DiscoverBuilderDialog.tsx
-index 21d450c..39066be 100644
+index 21d450c7..39066bee 100644
 --- a/configure/src/components/sections/DiscoverBuilderDialog.tsx
 +++ b/configure/src/components/sections/DiscoverBuilderDialog.tsx
 @@ -1000,16 +1000,17 @@ export function DiscoverBuilderDialog({ isOpen, onClose, editingCatalog, customi
@@ -82,7 +82,7 @@ index 21d450c..39066be 100644
      anilist: 'public-api',
      mdblist: mdblistApiKey,
 diff --git a/configure/src/components/sections/SimklIntegration.tsx b/configure/src/components/sections/SimklIntegration.tsx
-index 4b88138..2102248 100644
+index 4b881389..2102248d 100644
 --- a/configure/src/components/sections/SimklIntegration.tsx
 +++ b/configure/src/components/sections/SimklIntegration.tsx
 @@ -46,7 +46,7 @@ interface SimklIntegrationProps {
@@ -161,7 +161,7 @@ index 4b88138..2102248 100644
                    </Button>
                  </div>
 diff --git a/configure/src/components/sections/TraktIntegration.tsx b/configure/src/components/sections/TraktIntegration.tsx
-index 785fcf6..9e145a6 100644
+index 785fcf62..9e145a62 100644
 --- a/configure/src/components/sections/TraktIntegration.tsx
 +++ b/configure/src/components/sections/TraktIntegration.tsx
 @@ -83,13 +83,13 @@ const getDisplayTypeOverride = (
@@ -274,7 +274,7 @@ index 785fcf6..9e145a6 100644
                    </Button>
                  </div>
 diff --git a/docs/ENVIRONMENT_VARIABLES.md b/docs/ENVIRONMENT_VARIABLES.md
-index 09ceeba..2ba9c9e 100644
+index e9af516c..7716786b 100644
 --- a/docs/ENVIRONMENT_VARIABLES.md
 +++ b/docs/ENVIRONMENT_VARIABLES.md
 @@ -178,12 +178,15 @@ to every visitor, so which one you reach for depends on who uses the instance.
@@ -300,7 +300,7 @@ index 09ceeba..2ba9c9e 100644
  #### `TMDB_API_KEY`
  - **Required**: Yes
 diff --git a/docs/self-hosting.md b/docs/self-hosting.md
-index e663bfd..d1ace00 100644
+index e663bfd8..d1ace000 100644
 --- a/docs/self-hosting.md
 +++ b/docs/self-hosting.md
 @@ -122,8 +122,10 @@ node addon/server.js

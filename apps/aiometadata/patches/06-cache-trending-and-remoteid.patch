@@ -1,8 +1,8 @@
 diff --git a/addon/lib/getTmdb.ts b/addon/lib/getTmdb.ts
-index 026f9a4..ee3c88a 100644
+index cff6bc87..3e47e01d 100644
 --- a/addon/lib/getTmdb.ts
 +++ b/addon/lib/getTmdb.ts
-@@ -1125,8 +1125,14 @@ export async function getTmdbSeriesLogo(tmdbId: string, config: UserConfig) {
+@@ -1143,8 +1143,14 @@ export async function getTmdbSeriesLogo(tmdbId: string, config: UserConfig) {
    }
  }
  
@@ -19,7 +19,7 @@ index 026f9a4..ee3c88a 100644
  
  export async function seasonInfo(params: any, config: UserConfig) {
 diff --git a/addon/lib/tvdb.ts b/addon/lib/tvdb.ts
-index d44f171..7022c98 100644
+index d44f1711..7022c981 100644
 --- a/addon/lib/tvdb.ts
 +++ b/addon/lib/tvdb.ts
 @@ -899,62 +899,66 @@ function tvdbIdFromRemoteIdResults(results: any[], type: string): number | null

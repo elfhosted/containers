@@ -1,5 +1,5 @@
 diff --git a/addon/utils/imdbSuggestions.ts b/addon/utils/imdbSuggestions.ts
-index c5874aa..7cb983e 100644
+index c5874aa2..7cb983e2 100644
 --- a/addon/utils/imdbSuggestions.ts
 +++ b/addon/utils/imdbSuggestions.ts
 @@ -7,7 +7,12 @@ const logger = consola.withTag('ImdbSuggestions');

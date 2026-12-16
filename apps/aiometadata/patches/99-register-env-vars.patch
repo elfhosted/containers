@@ -1,5 +1,5 @@
 diff --git a/scripts/check-env-registry.ts b/scripts/check-env-registry.ts
-index 395cb2a..bc5936c 100644
+index 395cb2aa..bc5936c4 100644
 --- a/scripts/check-env-registry.ts
 +++ b/scripts/check-env-registry.ts
 @@ -15,6 +15,73 @@ const INTERNAL_ALLOWLIST = new Set<string>([

@@ -1,5 +1,5 @@
 diff --git a/.env.example b/.env.example
-index 4fd920d..dae106f 100644
+index 59b4d903..f6ca09c7 100644
 --- a/.env.example
 +++ b/.env.example
 @@ -202,6 +202,10 @@ TRAKT_CLIENT_ID=
@@ -14,10 +14,10 @@ index 4fd920d..dae106f 100644
  
  ## Disable trakt as a search option (recommended on public instances)
 diff --git a/addon/index.ts b/addon/index.ts
-index d19c7a6..4adb067 100644
+index 4b8a2ab4..e21274bd 100644
 --- a/addon/index.ts
 +++ b/addon/index.ts
-@@ -60,7 +60,7 @@ const { resolveDynamicTmdbDiscoverParams } = require('./lib/tmdbDiscoverDateToke
+@@ -61,7 +61,7 @@ const { resolveDynamicTmdbDiscoverParams } = require('./lib/tmdbDiscoverDateToke
  const { applyCatalogKeyArgs, applyCatalogKeyStamps, hiddenCatalogGenre } = require('./lib/catalogKeyArgs');
  const { blurImage, convertBannerToBackground, normaliseBannerOptions } = require('./utils/imageProcessor');
  const { getAiTriggerKeyword, applyAiTrigger } = require('./utils/aiSearchTrigger');
@@ -26,7 +26,7 @@ index d19c7a6..4adb067 100644
  const movielens = require('./lib/movielens');
  const {
    createAniListOAuthState,
-@@ -96,6 +96,21 @@ const usedAnilistCodes = new Set();
+@@ -97,6 +97,21 @@ const usedAnilistCodes = new Set();
  const ANILIST_OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
  const SIMKL_OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
  
@@ -48,7 +48,7 @@ index d19c7a6..4adb067 100644
  const usedMalCodes = new Set();
  const MAL_OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
  
-@@ -244,6 +259,9 @@ addon.use(
+@@ -245,6 +260,9 @@ addon.use(
    [
      '/api/auth/trakt/authorize',
      '/api/auth/trakt/callback',
@@ -58,7 +58,7 @@ index d19c7a6..4adb067 100644
      '/api/auth/simkl/authorize',
      '/api/auth/simkl/callback',
      '/api/auth/simkl/pin',
-@@ -648,6 +666,7 @@ const respond = function (req, res, data, opts?) {
+@@ -642,6 +660,7 @@ const respond = function (req, res, data, opts?) {
        gemini: getSetting('GEMINI_API_KEY'),
        trakt: getSetting('TRAKT_CLIENT_ID'),
        simkl: getSetting('SIMKL_CLIENT_ID') || getSetting('SIMKL_V2_CLIENT_ID'),
@@ -66,7 +66,7 @@ index d19c7a6..4adb067 100644
        simklV2: Boolean(getSetting('SIMKL_V2_CLIENT_ID')),
        simklAuthMode: simklAuth.simklAuthMode(),
        simklListMinTTL: parseInt(getSetting('SIMKL_LIST_MIN_TTL'), 10) || 300,
-@@ -753,6 +772,65 @@ addon.get("/api/auth/trakt/authorize", async (req, res) => {
+@@ -752,6 +771,65 @@ addon.get("/api/auth/trakt/authorize", async (req, res) => {
    }
  });
  
@@ -132,7 +132,7 @@ index d19c7a6..4adb067 100644
  // Coalesce duplicate exchanges handled by this process only.
  const pendingTraktExchanges = new Map();
  
-@@ -915,35 +993,9 @@ addon.get("/api/auth/trakt/callback", async (req, res) => {
+@@ -914,35 +992,9 @@ addon.get("/api/auth/trakt/callback", async (req, res) => {
  
  
      const user = await traktClient.getMe(tokens.access_token);
@@ -170,7 +170,7 @@ index d19c7a6..4adb067 100644
        return res.status(500).send(renderOAuthPage({
          provider: 'trakt',
          status: 'error',
-@@ -953,22 +1005,6 @@ addon.get("/api/auth/trakt/callback", async (req, res) => {
+@@ -952,22 +1004,6 @@ addon.get("/api/auth/trakt/callback", async (req, res) => {
        }));
      }
  
@@ -193,7 +193,7 @@ index d19c7a6..4adb067 100644
      res.send(renderOAuthPage({
        provider: 'trakt',
        status: 'success',
-@@ -990,7 +1026,6 @@ addon.get("/api/auth/trakt/callback", async (req, res) => {
+@@ -989,7 +1025,6 @@ addon.get("/api/auth/trakt/callback", async (req, res) => {
    }
  });
  
@@ -201,7 +201,7 @@ index d19c7a6..4adb067 100644
  const configCache = require('./lib/configCache');
  
  // Generic OAuth token info endpoint
-@@ -1184,6 +1219,11 @@ const {
+@@ -1186,6 +1221,11 @@ const {
    pollTooSoon,
    widenPollGap,
    deviceAuthRateLimit,
@@ -213,7 +213,7 @@ index d19c7a6..4adb067 100644
  } = require('./lib/deviceAuth');
  
  const SIMKL_PIN_NOT_ENABLED = 'Simkl PIN authentication is not enabled on this instance.';
-@@ -1197,7 +1237,7 @@ function simklCodeFlowClient() {
+@@ -1199,7 +1239,7 @@ function simklCodeFlowClient() {
    return v1ClientId ? { v2: false, clientId: v1ClientId } : null;
  }
  
@@ -222,7 +222,7 @@ index d19c7a6..4adb067 100644
    if (!simklAuth.simklCodeFlowOffered()) {
      return res.status(404).json({ error: SIMKL_PIN_NOT_ENABLED });
    }
-@@ -1296,6 +1336,194 @@ addon.post("/api/auth/simkl/pin/cancel", async (req, res) => {
+@@ -1298,6 +1338,194 @@ addon.post("/api/auth/simkl/pin/cancel", async (req, res) => {
    }
  });
  
@@ -418,7 +418,7 @@ index d19c7a6..4adb067 100644
    return normalizeRedirectUri(process.env.SIMKL_REDIRECT_URI || `${process.env.HOST_NAME}/api/auth/simkl/callback`);
  }
 diff --git a/addon/lib/deviceAuth.ts b/addon/lib/deviceAuth.ts
-index ef9f43e..22a5ee7 100644
+index ef9f43e5..22a5ee73 100644
 --- a/addon/lib/deviceAuth.ts
 +++ b/addon/lib/deviceAuth.ts
 @@ -26,6 +26,13 @@ export interface DeviceAuthSession {
@@ -611,7 +611,7 @@ index ef9f43e..22a5ee7 100644
 +  });
 +}
 diff --git a/addon/lib/settingsRegistry.ts b/addon/lib/settingsRegistry.ts
-index b59315a..bfe3101 100644
+index d1d68bc2..571bde24 100644
 --- a/addon/lib/settingsRegistry.ts
 +++ b/addon/lib/settingsRegistry.ts
 @@ -336,6 +336,16 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
@@ -632,7 +632,7 @@ index b59315a..bfe3101 100644
      key: 'SIMKL_REDIRECT_URI',
      envVar: 'SIMKL_REDIRECT_URI',
 diff --git a/addon/lib/trakt.ts b/addon/lib/trakt.ts
-index a1f34a0..a6f9e61 100644
+index a1f34a0c..a6f9e613 100644
 --- a/addon/lib/trakt.ts
 +++ b/addon/lib/trakt.ts
 @@ -7,6 +7,28 @@ const logger = consola.withTag('Trakt');
@@ -872,7 +872,7 @@ index a1f34a0..a6f9e61 100644
          token: accessToken,
          client_id: this.clientId,
 diff --git a/configure/src/components/sections/TraktIntegration.tsx b/configure/src/components/sections/TraktIntegration.tsx
-index cd9b518..785fcf6 100644
+index cd9b518c..785fcf62 100644
 --- a/configure/src/components/sections/TraktIntegration.tsx
 +++ b/configure/src/components/sections/TraktIntegration.tsx
 @@ -15,6 +15,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
@@ -982,7 +982,7 @@ index cd9b518..785fcf6 100644
                    <div className="space-y-2">
                      <Label htmlFor="trakt-token">Step 2: Paste Token ID</Label>
 diff --git a/configure/src/hooks/useDeviceAuth.ts b/configure/src/hooks/useDeviceAuth.ts
-index 9775f9f..02ed549 100644
+index 9775f9f2..02ed549a 100644
 --- a/configure/src/hooks/useDeviceAuth.ts
 +++ b/configure/src/hooks/useDeviceAuth.ts
 @@ -124,6 +124,11 @@ export function useDeviceAuth({ startPath, statusPath, cancelPath, active, provi
@@ -998,7 +998,7 @@ index 9775f9f..02ed549 100644
            // A 404 without a status: the code flow is not offered here any more.
            setCode(null);
 diff --git a/docs/ENVIRONMENT_VARIABLES.md b/docs/ENVIRONMENT_VARIABLES.md
-index 4a6cff2..09ceeba 100644
+index 00947e3d..e9af516c 100644
 --- a/docs/ENVIRONMENT_VARIABLES.md
 +++ b/docs/ENVIRONMENT_VARIABLES.md
 @@ -227,6 +227,12 @@ to every visitor, so which one you reach for depends on who uses the instance.
