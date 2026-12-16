@@ -1,8 +1,8 @@
 diff --git a/addon/index.ts b/addon/index.ts
-index 8e2a3c3..d19c7a6 100644
+index f7165200..4b8a2ab4 100644
 --- a/addon/index.ts
 +++ b/addon/index.ts
-@@ -4788,6 +4788,19 @@ addon.post("/api/cache/health/log", requireDashboardAdmin, (req, res) => {
+@@ -4790,6 +4790,19 @@ addon.post("/api/cache/health/log", requireDashboardAdmin, (req, res) => {
  });
  
  // Clear specific cache key
@@ -22,7 +22,7 @@ index 8e2a3c3..d19c7a6 100644
  addon.delete("/api/cache/clear/:key", requireDashboardAdmin, async (req, res) => {
    
    const { key } = req.params;
-@@ -4795,6 +4808,11 @@ addon.delete("/api/cache/clear/:key", requireDashboardAdmin, async (req, res) =>
+@@ -4797,6 +4810,11 @@ addon.delete("/api/cache/clear/:key", requireDashboardAdmin, async (req, res) =>
    
    try {
      if (pattern === 'true') {
@@ -34,7 +34,7 @@ index 8e2a3c3..d19c7a6 100644
        // Clear all keys matching pattern (safe SCAN-based deletion)
        const deleted = await deleteKeysByPattern(key);
        if (deleted > 0) {
-@@ -8024,7 +8042,8 @@ addon.post("/api/dashboard/cache/clear", requireDashboardAdmin, (req, res) => {
+@@ -8172,7 +8190,8 @@ addon.post("/api/dashboard/cache/clear", requireDashboardAdmin, (req, res) => {
      
      const dashboardApi = getDashboardAPI();
      dashboardApi.clearCache(type)
@@ -45,7 +45,7 @@ index 8e2a3c3..d19c7a6 100644
          consola.error('[Dashboard API] Error:', error);
          res.status(500).json({ error: 'Failed to clear cache' });
 diff --git a/addon/lib/dashboardApi.js b/addon/lib/dashboardApi.js
-index f3a66df..00c18ba 100644
+index 390bc7d2..ee42cc71 100644
 --- a/addon/lib/dashboardApi.js
 +++ b/addon/lib/dashboardApi.js
 @@ -62,6 +62,22 @@ const PRESERVED_CACHE_KEYS = [
@@ -71,7 +71,7 @@ index f3a66df..00c18ba 100644
  const isPreservedCacheKey = (key) =>
    PRESERVED_CACHE_KEYS.some((p) => (p.endsWith(':') ? key.startsWith(p) : key === p));
  
-@@ -2286,6 +2302,11 @@ class DashboardAPI {
+@@ -2088,6 +2104,11 @@ class DashboardAPI {
        // Anything else (catalog ids, partial ids, free text) keeps substring
        // matching — catalog ids sit mid-key and would be missed by an exact match.
        const matchMode = isCompleteMediaId(trimmed) ? 'exact' : 'substring';
@@ -83,7 +83,7 @@ index f3a66df..00c18ba 100644
  
        const titleInfo = matchMode === 'exact' ? await this.lookupTitleForMetaId(trimmed) : null;
  
-@@ -2426,6 +2447,7 @@ class DashboardAPI {
+@@ -2228,6 +2249,7 @@ class DashboardAPI {
        
        switch (type) {
          case "all":
@@ -91,15 +91,8 @@ index f3a66df..00c18ba 100644
            do {
              const reply = await this.cache.scan(cursor, 'COUNT', 1000);
              cursor = reply[0];
-@@ -2450,12 +2472,14 @@ class DashboardAPI {
+@@ -2252,6 +2274,7 @@ class DashboardAPI {
            break;
-           
-         case "expired": {
-+          if (unscopedClearRefusal(`type="${type}"`)) return unscopedClearRefusal(`type="${type}"`);
-           const cleanupResult = await this.scanExpiringKeys({ deleteKeys: true });
-           deletedCount = cleanupResult.deletedCount;
-           break;
-         }
            
          case "metadata":
 +          if (unscopedClearRefusal(`type="${type}"`)) return unscopedClearRefusal(`type="${type}"`);

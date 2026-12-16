@@ -1,5 +1,5 @@
 diff --git a/addon/lib/getSearch.ts b/addon/lib/getSearch.ts
-index 186682c..b3b6459 100644
+index 186682c2..b3b64599 100644
 --- a/addon/lib/getSearch.ts
 +++ b/addon/lib/getSearch.ts
 @@ -1459,7 +1459,13 @@ async function matchAndEnrichFromTMDB(suggestion: { title: string; year: string
@@ -18,7 +18,7 @@ index 186682c..b3b6459 100644
      ? (config.search?.ai_model || 'google/gemini-2.5-flash')
      : resolveGeminiModel(config.search?.ai_model);
 diff --git a/addon/lib/logBuffer.ts b/addon/lib/logBuffer.ts
-index af8dae3..ef53845 100644
+index af8dae33..ef538458 100644
 --- a/addon/lib/logBuffer.ts
 +++ b/addon/lib/logBuffer.ts
 @@ -193,7 +193,7 @@ const SECRET_ENV_KEYS = [
@@ -31,7 +31,7 @@ index af8dae3..ef53845 100644
  let secretValues: string[] = [];
  function refreshSecrets(): void {
 diff --git a/addon/utils/gemini-client.ts b/addon/utils/gemini-client.ts
-index 0172b6a..01e47fc 100644
+index 0172b6a7..01e47fca 100644
 --- a/addon/utils/gemini-client.ts
 +++ b/addon/utils/gemini-client.ts
 @@ -11,6 +11,9 @@ interface GenerateContentOptions {
@@ -107,7 +107,7 @@ index 0172b6a..01e47fc 100644
 +export { generateContent, getAgentStats, closeAgent, isBuiltInAiCall };
 +module.exports = { generateContent, getAgentStats, closeAgent, isBuiltInAiCall };
 diff --git a/addon/utils/gemini-service.ts b/addon/utils/gemini-service.ts
-index f1cb9ad..9a02a77 100644
+index f1cb9ad0..9a02a77b 100644
 --- a/addon/utils/gemini-service.ts
 +++ b/addon/utils/gemini-service.ts
 @@ -1,7 +1,7 @@
@@ -129,7 +129,7 @@ index f1cb9ad..9a02a77 100644
    const timeout = useGrounding ? 45000 : 30000;
  
 diff --git a/addon/utils/openrouter-client.ts b/addon/utils/openrouter-client.ts
-index cf1e890..eededb3 100644
+index cf1e890b..eededb34 100644
 --- a/addon/utils/openrouter-client.ts
 +++ b/addon/utils/openrouter-client.ts
 @@ -39,6 +39,15 @@ function createOpenRouterDispatcher() {
@@ -193,7 +193,7 @@ index cf1e890..eededb3 100644
        bodyTimeout: timeout,
      });
 diff --git a/addon/utils/recommendations/provider.ts b/addon/utils/recommendations/provider.ts
-index 31cafd2..1abb449 100644
+index 31cafd29..1abb4496 100644
 --- a/addon/utils/recommendations/provider.ts
 +++ b/addon/utils/recommendations/provider.ts
 @@ -116,7 +116,10 @@ export function resolveProvider(config: any): ResolvedProvider | null {

@@ -1,5 +1,5 @@
 diff --git a/addon/cache-cleanup.ts b/addon/cache-cleanup.ts
-index 739406e..b568a6e 100644
+index 739406ea..b568a6ee 100644
 --- a/addon/cache-cleanup.ts
 +++ b/addon/cache-cleanup.ts
 @@ -9,6 +9,10 @@ const logger = consola.withTag('Cache-Cleanup');

@@ -1,5 +1,5 @@
 diff --git a/addon/utils/mdbList.ts b/addon/utils/mdbList.ts
-index 67ca7b9..66e96f5 100644
+index 97930d91..8bb1e95c 100644
 --- a/addon/utils/mdbList.ts
 +++ b/addon/utils/mdbList.ts
 @@ -20,6 +20,14 @@ const logger = consola.withTag('MDBList');
@@ -17,7 +17,7 @@ index 67ca7b9..66e96f5 100644
  /**
   * Sanitize URL by removing API key for safe logging
   * @param {string} url - URL that may contain an API key
-@@ -407,7 +415,7 @@ async function fetchListBlock(opts: { listId: string; apiKey: string; keyScope:
+@@ -401,7 +409,7 @@ async function fetchListBlock(opts: { listId: string; apiKey: string; keyScope:
      logger.debug(`MDBList block request URL: ${sanitizeUrlForLogging(url)}`);
  
      const response: any = await makeRateLimitedRequest(
@@ -26,7 +26,7 @@ index 67ca7b9..66e96f5 100644
        opts.apiKey,
        `MDBList fetchListBlock (listId: ${listId}, offset: ${blockOffset}, blockSize: ${blockSize})`
      );
-@@ -477,7 +485,7 @@ async function fetchMDBListItems(listId: string, apiKey: string, language: strin
+@@ -471,7 +479,7 @@ async function fetchMDBListItems(listId: string, apiKey: string, language: strin
          logger.debug(`MDBList request URL: ${sanitizeUrlForLogging(url)}`);
  
          const response: any = await makeRateLimitedRequest(
@@ -35,7 +35,7 @@ index 67ca7b9..66e96f5 100644
            apiKey,
            `MDBList fetchMDBListItems (listId: ${listId}, page: ${page}, pageSize: ${pageSize}, sort: ${sort}, order: ${order}, genre: ${genre})`
          );
-@@ -1778,7 +1786,7 @@ async function fetchMDBListCatalog(
+@@ -1772,7 +1780,7 @@ async function fetchMDBListCatalog(
        logger.debug(`[MDBList Catalog] Request URL: ${sanitizeUrlForLogging(url.toString())}`);
  
        const response: any = await makeRateLimitedRequest(

@@ -1,8 +1,8 @@
 diff --git a/addon/index.ts b/addon/index.ts
-index 5052ea2..197abfb 100644
+index 1290aa94..91d44635 100644
 --- a/addon/index.ts
 +++ b/addon/index.ts
-@@ -681,6 +681,8 @@ const respond = function (req, res, data, opts?) {
+@@ -675,6 +675,8 @@ const respond = function (req, res, data, opts?) {
        hasBuiltInGemini: !!getSetting('BUILT_IN_GEMINI_API_KEY'),
        aiCustomEndpoint: require('./utils/ai-endpoint').isCustomAiEndpoint(),
        webSearch: require('./utils/webSearch').webSearchInfo(),
@@ -12,7 +12,7 @@ index 5052ea2..197abfb 100644
        maxCatalogs: parseInt(getSetting('MAX_CATALOGS') || '', 10) || null,
        collectionImportCatalogCap: parseInt(getSetting('COLLECTION_IMPORT_CATALOG_CAP') || '', 10) || 400,
 diff --git a/configure/src/components/AICatalogDialog.tsx b/configure/src/components/AICatalogDialog.tsx
-index 73e624e..df2c22c 100644
+index 73e624e4..df2c22cf 100644
 --- a/configure/src/components/AICatalogDialog.tsx
 +++ b/configure/src/components/AICatalogDialog.tsx
 @@ -79,7 +79,7 @@ const EXAMPLE_PROMPTS: Record<AICatalogGenerationMode, string[]> = {
@@ -60,7 +60,7 @@ index 73e624e..df2c22c 100644
                )}
                <Button
 diff --git a/configure/src/components/sections/RecommendationsIntegration.tsx b/configure/src/components/sections/RecommendationsIntegration.tsx
-index 6f9950d..9c07776 100644
+index 6f9950d5..9c077769 100644
 --- a/configure/src/components/sections/RecommendationsIntegration.tsx
 +++ b/configure/src/components/sections/RecommendationsIntegration.tsx
 @@ -107,7 +107,7 @@ function Avatar({ viewer, index }: { viewer: Viewer; index: number }) {
@@ -146,7 +146,7 @@ index 6f9950d..9c07776 100644
                          id="recommendation-web-search-engine"
                          own={usingOpenRouter ? 'OpenRouter' : 'Google'}
 diff --git a/configure/src/components/sections/SearchSettings.tsx b/configure/src/components/sections/SearchSettings.tsx
-index 7f3f835..5370f14 100644
+index 7f3f8350..5370f14f 100644
 --- a/configure/src/components/sections/SearchSettings.tsx
 +++ b/configure/src/components/sections/SearchSettings.tsx
 @@ -169,11 +169,13 @@ function SortableEngineRow(props: EngineRowProps) {
@@ -194,7 +194,7 @@ index 7f3f835..5370f14 100644
                            <Input
                              id="ai-model"
 diff --git a/configure/src/contexts/ConfigContext.tsx b/configure/src/contexts/ConfigContext.tsx
-index 35b9f86..a14986d 100644
+index 35b9f868..a14986d3 100644
 --- a/configure/src/contexts/ConfigContext.tsx
 +++ b/configure/src/contexts/ConfigContext.tsx
 @@ -41,6 +41,7 @@ interface ConfigContextType {
