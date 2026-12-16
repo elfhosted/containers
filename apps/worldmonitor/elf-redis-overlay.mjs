@@ -870,13 +870,17 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
   // plane. Retried until ELF_PLANE_PROBE_MS has passed, so a plane that is
   // restarting does not make a new pod full for good; no attempt runs, and no
   // answer counts, past that window. Never throws.
-  const probeMs = msEnv(env, 'ELF_PLANE_PROBE_MS', 20_000, 0, 50_000);
+  // Both bounded at 40 s, so the probe and the save that follows fit inside
+  // start()'s 60 s deadline whatever the timeouts are set to.
+  const probeMs = msEnv(env, 'ELF_PLANE_PROBE_MS', 20_000, 0, 40_000);
   // A single read gets the smaller of its timeout and the overall deadline.
-  const readMs = Math.min(timeoutMs, deadlineMs);
+  const readMs = Math.min(timeoutMs, deadlineMs, 40_000);
   async function planeAnswers() {
-    const until = Date.now() + probeMs;
+    // A zero window still allows one attempt of a single read's budget.
+    const until = Date.now() + (probeMs || readMs);
     for (;;) {
-      const ms = Math.min(readMs, Math.max(until - Date.now(), 0)) || readMs;
+      const ms = Math.min(readMs, until - Date.now());
+      if (ms <= 0) return false;
       // Checked again after the reply: a stalled event loop can deliver a
       // reply after its abort timer should have fired.
       const attemptEnd = Date.now() + ms;
@@ -888,16 +892,18 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
           signal: AbortSignal.timeout(ms),
         });
         const out = resp.ok ? await resp.json() : null;
-        if (Array.isArray(out) && out.length === 1 && out[0] && out[0].result === 'PONG' && Date.now() <= attemptEnd && (probeMs === 0 || Date.now() <= until)) return true;
+        // The same entry check every overlay read applies (sharedResult).
+        const e = Array.isArray(out) && out.length === 1 ? out[0] : null;
+        if (e && typeof e === 'object' && e.error === undefined && e.result === 'PONG' && Date.now() <= attemptEnd) return true;
       } catch {
         // unreachable, refused or slow: try again while the window lasts
       }
       const wait = Math.min(2000, until - Date.now());
       if (wait <= 0) return false;
       await new Promise((r) => setTimeout(r, wait));
-      if (Date.now() >= until) return false;
     }
   }
+
   // Attempts run one after another, each only once the last has failed, so
   // two can never decide at once; past the deadline the proxy stops (its
   // restart starts over) rather than leaving an attempt running.
