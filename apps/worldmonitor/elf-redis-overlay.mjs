@@ -881,9 +881,6 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
   async function planeAnswers() {
     // A zero window allows exactly one attempt of a single read's budget.
     const until = Math.min(Date.now() + (probeMs || readMs), probeDeadline);
-    // No time for one whole first attempt (Redis took the startup budget): that is
-    // no answer about the plane, so decide nothing and let the restart ask.
-    if (probeDeadline - Date.now() < Math.min(readMs, probeMs || readMs)) throw new Error(NO_PROBE_TIME);
     let asked = false;
     for (;;) {
       // One clock reading per attempt. Its end is checked again after the
@@ -891,7 +888,10 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
       // should have fired.
       const now = Date.now();
       const ms = Math.min(readMs, until - now);
-      // Expired before the first request went out: no answer about the plane.
+      // No time for one whole first attempt (Redis took the startup budget, or
+      // the process was paused): no answer about the plane, so decide nothing
+      // and let the restart ask. Judged on this attempt's own clock reading.
+      if (!asked && probeDeadline - now < Math.min(readMs, probeMs || readMs)) throw new Error(NO_PROBE_TIME);
       if (ms <= 0) { if (asked) return false; throw new Error(NO_PROBE_TIME); }
       asked = true;
       const attemptEnd = now + ms;
