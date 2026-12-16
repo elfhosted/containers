@@ -880,9 +880,9 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
   async function planeAnswers() {
     // A zero window allows exactly one attempt of a single read's budget.
     const until = Math.min(Date.now() + (probeMs || readMs), probeDeadline);
-    // No time for even one attempt (Redis took the startup budget): that is
+    // No time for one whole first attempt (Redis took the startup budget): that is
     // no answer about the plane, so decide nothing and let the restart ask.
-    if (probeDeadline - Date.now() < Math.min(readMs, 1000)) throw new Error('no time left in the startup deadline to ask the shared store');
+    if (probeDeadline - Date.now() < Math.min(readMs, probeMs || readMs)) throw new Error('no time left in the startup deadline to ask the shared store');
     for (;;) {
       // One clock reading per attempt. Its end is checked again after the
       // reply: a stalled event loop can deliver one after its abort timer
