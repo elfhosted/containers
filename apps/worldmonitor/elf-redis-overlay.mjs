@@ -884,13 +884,16 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
     // No time for one whole first attempt (Redis took the startup budget): that is
     // no answer about the plane, so decide nothing and let the restart ask.
     if (probeDeadline - Date.now() < Math.min(readMs, probeMs || readMs)) throw new Error(NO_PROBE_TIME);
+    let asked = false;
     for (;;) {
       // One clock reading per attempt. Its end is checked again after the
       // reply: a stalled event loop can deliver one after its abort timer
       // should have fired.
       const now = Date.now();
       const ms = Math.min(readMs, until - now);
-      if (ms <= 0) return false;
+      // Expired before the first request went out: no answer about the plane.
+      if (ms <= 0) { if (asked) return false; throw new Error(NO_PROBE_TIME); }
+      asked = true;
       const attemptEnd = now + ms;
       try {
         const resp = await fetch(`${sharedUrl}/pipeline`, {
