@@ -246,6 +246,7 @@ function prefixList(defaults, extra) {
 const DEPLOY_PREFIX = /^[^:]+:[^:]{1,8}:/;
 // This pod's own record of the mode it runs in (start()): never shared.
 const MODE_KEY = 'elf:overlay:mode';
+const NO_PROBE_TIME = 'no time left in the startup deadline to ask the shared store';
 // The key as stored and, when it has one, without its deployment prefix.
 const keyForms = (k) => { const s = String(k); const l = s.replace(DEPLOY_PREFIX, ''); return l === s || !l ? [s] : [s, l]; };
 const anyForm = (list, k) => keyForms(k).some((f) => list.some((p) => f.startsWith(p)));
@@ -805,17 +806,23 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
   // would mask the plane's fresher data with it; some of that data is also the
   // only copy of a history. So a pod reads from the plane only if it has never
   // run full: its store records the mode it started in, and a store that holds
-  // no local copy of a shared key (a new install) starts thin. Once full, the
+  // no local copy of a shared key (a new install) starts thin if the plane
+  // answers a PING within ELF_PLANE_PROBE_MS, full if not. Once full, the
   // pod stays full until its data is reset. Nothing is deleted. The seeder
   // reads the recorded mode through this proxy, so the two always agree.
   // Redis still loading its snapshot is retried; a store that cannot be read
   // or marked stops the proxy rather than guessing.
   async function decideMode() {
     const mode = await client.get(MODE_KEY);
+    // A marker this pod keeps must be one Redis restores: an earlier start
+    // (this process or one before it) may have set it and failed to save. A
+    // marker about to be replaced is saved by record() instead.
     if (!overlay) {
-      if (mode !== 'full') await record('full');
+      if (mode === 'full') await durable();
+      else await record('full');
       return;
     }
+    if (mode === 'thin' || mode === 'full') await durable();
     if (mode === 'thin') return;
     if (mode !== 'full') {
       let held = false;
@@ -827,6 +834,15 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
           if (key !== MODE_KEY && isPublished(key) && !isPrivate(key)) held = true;
         }
         if (held) break;
+      }
+      // A new store goes thin only if the plane answers now: the chart names
+      // the plane on every cluster, and where there is none, or no policy
+      // lets this pod reach it, the pod collects its own data as before.
+      if (!held && !(await planeAnswers())) {
+        await record('full');
+        overlay = false;
+        console.log('Overlay: off; the shared store did not answer, so this pod collects its own data');
+        return;
       }
       if (!held) {
         await record('thin');
@@ -842,13 +858,83 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
   // Redis restart restores the marker with the data. A save already running
   // fails this attempt, and the next one saves again.
   const record = async (mode) => { await client.set(MODE_KEY, mode); await client.save(); };
+  // Saves only if Redis holds changes since its last save, which a marker
+  // that never got saved would be among. Once per proxy start.
+  async function durable() {
+    const info = await client.info('persistence');
+    const m = /rdb_changes_since_last_save:(\d+)/.exec(info);
+    if (!m) throw new Error('no rdb_changes_since_last_save in INFO persistence');
+    if (Number(m[1]) > 0) await client.save();
+  }
+  // A PING through the plane's pipeline route, the one every overlay read
+  // uses, within a single read's budget: a plane too slow for reads is no
+  // plane. Retried until ELF_PLANE_PROBE_MS has passed, so a plane that is
+  // restarting does not make a new pod full for good; no attempt runs, and no
+  // answer counts, past that window. Never throws.
+  // Both bounded at 40 s, so the probe and the save that follows fit inside
+  // start()'s 60 s deadline whatever the timeouts are set to.
+  const probeMs = msEnv(env, 'ELF_PLANE_PROBE_MS', 20_000, 0, 40_000);
+  // A single read gets the smaller of its timeout and the overall deadline.
+  const readMs = Math.min(timeoutMs, deadlineMs, 40_000);
+  // start()'s own deadline, less the time to record the mode after the probe.
+  let probeDeadline = Infinity;
+  async function planeAnswers() {
+    // A zero window allows exactly one attempt of a single read's budget.
+    const until = Math.min(Date.now() + (probeMs || readMs), probeDeadline);
+    let asked = false;
+    for (;;) {
+      // One clock reading per attempt. Its end is checked again after the
+      // reply: a stalled event loop can deliver one after its abort timer
+      // should have fired.
+      const now = Date.now();
+      const ms = Math.min(readMs, until - now);
+      // No time for one whole first attempt (Redis took the startup budget, or
+      // the process was paused): no answer about the plane, so decide nothing
+      // and let the restart ask. Judged on this attempt's own clock reading.
+      if (!asked && probeDeadline - now < Math.min(readMs, probeMs || readMs)) throw new Error(NO_PROBE_TIME);
+      if (ms <= 0) { if (asked) return false; throw new Error(NO_PROBE_TIME); }
+      asked = true;
+      const attemptEnd = now + ms;
+      try {
+        const resp = await fetch(`${sharedUrl}/pipeline`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${sharedToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify([['PING']]),
+          signal: AbortSignal.timeout(ms),
+        });
+        const out = resp.ok ? await resp.json() : null;
+        // The same entry check every overlay read applies (sharedResult).
+        const e = Array.isArray(out) && out.length === 1 ? out[0] : null;
+        if (e && typeof e === 'object' && e.error === undefined && e.result === 'PONG' && Date.now() <= attemptEnd) return true;
+      } catch {
+        // unreachable, refused or slow: try again while the window lasts
+      }
+      if (probeMs === 0) return false;
+      // Back off up to 2 s, but always leave room for one more whole attempt
+      // before the window closes (at least 100 ms apart).
+      const left = until - Date.now();
+      if (left <= 0) return false;
+      const wait = left > readMs ? Math.min(2000, left - readMs) : Math.min(100, left);
+      await new Promise((r) => setTimeout(r, wait));
+    }
+  }
+
   // Attempts run one after another, each only once the last has failed, so
   // two can never decide at once; past the deadline the proxy stops (its
   // restart starts over) rather than leaving an attempt running.
   async function start() {
     // The plane itself (a read-only token, no overlay) has no mode.
     if (roToken && !overlay) return;
+    // Redis runs in its own container and may come back from an older
+    // snapshot: on a lost connection, during the decision (the plane probe
+    // takes up to ELF_PLANE_PROBE_MS) or after it, this process stops, and
+    // its restart decides again before serving.
+    client.on('reconnecting', () => {
+      console.error('Overlay: lost the connection to Redis; restarting to decide the mode again');
+      process.exit(1);
+    });
     const deadline = Date.now() + 60_000;
+    probeDeadline = deadline - 10_000;
     let timer;
     const expired = new Promise((_, reject) => {
       timer = setTimeout(() => reject(new Error('no decision within 60 s')), 60_000);
@@ -860,7 +946,8 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
           break;
         } catch (e) {
           const msg = e && e.message ? e.message : String(e);
-          if (msg === 'no decision within 60 s' || Date.now() + 2000 > deadline) throw new Error(`Overlay: could not read or record this pod's mode: ${msg}`);
+          // Out of time for a probe only gets worse on retry: restart now.
+          if (msg === 'no decision within 60 s' || msg === NO_PROBE_TIME || Date.now() + 2000 > deadline) throw new Error(`Overlay: could not read or record this pod's mode: ${msg}`);
           console.warn(`Overlay: could not read or record this pod's mode (${msg}); retrying`);
           await new Promise((r) => setTimeout(r, 2000));
         }
@@ -868,13 +955,6 @@ export function createElf({ client, runCommand, commandForExecution, env = proce
     } finally {
       clearTimeout(timer);
     }
-    // Redis runs in its own container and may come back from an older
-    // snapshot: on a lost connection this process stops, and its restart
-    // decides again before serving.
-    client.on('reconnecting', () => {
-      console.error('Overlay: lost the connection to Redis; restarting to decide the mode again');
-      process.exit(1);
-    });
   }
 
   return { start, checkReadOnly, accessLog, parseBody, run, pipeline, guard, checkTransaction, readOnlyError: (what) => refuse(what, 'with the read-only token') };
