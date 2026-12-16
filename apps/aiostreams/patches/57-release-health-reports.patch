@@ -2374,7 +2374,7 @@ index 20ee433bd..449a3af91 100644
    type EngineDamage,
    type EngineInnerFile,
 diff --git a/packages/core/src/usenet/integration/library.ts b/packages/core/src/usenet/integration/library.ts
-index 65f1a7c9c..7fe30edbd 100644
+index 4e3d36f08..11a26740a 100644
 --- a/packages/core/src/usenet/integration/library.ts
 +++ b/packages/core/src/usenet/integration/library.ts
 @@ -37,7 +37,15 @@ import {
@@ -2402,7 +2402,7 @@ index 65f1a7c9c..7fe30edbd 100644
    onCensusSettled,
    type CensusOutcome,
  } from './standing.js';
-@@ -439,13 +447,12 @@ async function importNzb(
+@@ -438,13 +446,12 @@ async function importNzb(
      );
  
      let release: EngineRelease;
@@ -2420,7 +2420,7 @@ index 65f1a7c9c..7fe30edbd 100644
      } catch (err) {
        if (jobSignal.aborted) throw toDebridError(err);
        const friendly = friendlyUsenetError(err);
-@@ -463,7 +470,6 @@ async function importNzb(
+@@ -462,7 +469,6 @@ async function importNzb(
        }
        throw toDebridError(err);
      }
@@ -2428,7 +2428,7 @@ index 65f1a7c9c..7fe30edbd 100644
      if (spec.timings) {
        const inspectedAt = Date.now();
        logger.debug(
-@@ -505,6 +511,12 @@ async function importNzb(
+@@ -504,6 +510,12 @@ async function importNzb(
          { nzbHash, sampled: release.dead?.[0], missing: release.dead?.[1] },
          'nzb failed availability verification'
        );
@@ -2441,7 +2441,7 @@ index 65f1a7c9c..7fe30edbd 100644
        markReleaseDead(spec.releaseKey, nzbContentKey(nzbHash));
        recordOnce('failed', { errorCode: availFail.code });
        throw await failImport(nzbHash, name, availFail.reason, availFail.code, {
-@@ -540,6 +552,22 @@ async function importNzb(
+@@ -539,6 +551,22 @@ async function importNzb(
          'no streamable files in nzb'
        );
        const { reason, code } = classifyNoStreamable(release);
@@ -2464,7 +2464,7 @@ index 65f1a7c9c..7fe30edbd 100644
        // A provider-verified article miss is backbone-scoped; a compressed/
        // solid/unsupported archive is dead for everyone (global). Other codes
        // never feed the blocklist.
-@@ -582,6 +610,13 @@ async function importNzb(
+@@ -581,6 +609,13 @@ async function importNzb(
      // The release demonstrably exists (degraded still plays), so any dead
      // verdict for it is wrong.
      retractRelease(spec.releaseKey, nzbContentKey(nzbHash));
@@ -2478,7 +2478,7 @@ index 65f1a7c9c..7fe30edbd 100644
      if (origin === 'sabnzbd') {
        const row = await UsenetLibraryRepository.get(nzbHash);
        if (row) onArrDownloadReady(row);
-@@ -737,6 +772,12 @@ export async function resolveFileList(
+@@ -729,6 +764,12 @@ export async function resolveFileList(
      nzb.hash,
      playbackInfo.nzb
    );
@@ -2491,7 +2491,7 @@ index 65f1a7c9c..7fe30edbd 100644
  
    // The canonical row may already exist: reuse its verdict before paying
    // for an inspect. The alias recorded above makes the next attempt for this
-@@ -779,7 +820,8 @@ export async function resolveFileList(
+@@ -771,7 +812,8 @@ export async function resolveFileList(
      await holdRelease(
        contentHash,
        xml,
@@ -2501,7 +2501,7 @@ index 65f1a7c9c..7fe30edbd 100644
      ).catch(() => undefined);
      return {
        files: toDebridFiles(existing.files),
-@@ -829,11 +871,20 @@ export async function resolveFileList(
+@@ -822,11 +864,20 @@ export async function resolveFileList(
  async function holdRelease(
    hash: string,
    xml: Buffer,
@@ -7072,10 +7072,10 @@ index df5680865..bcd79848a 100644
  async function selectorFor(
    decoded: UsenetStreamToken,
 diff --git a/packages/core/src/utils/http/private-addresses.ts b/packages/core/src/utils/http/private-addresses.ts
-index 67260fc21..801928c54 100644
+index 6aab9b5e5..340e6289e 100644
 --- a/packages/core/src/utils/http/private-addresses.ts
 +++ b/packages/core/src/utils/http/private-addresses.ts
-@@ -67,6 +67,8 @@ function collect(value: unknown, out: Set<string>, depth = 0): void {
+@@ -68,6 +68,8 @@ function collect(value: unknown, out: Set<string>, depth = 0): void {
   */
  const EXACT_URL_SETTINGS: ReadonlyArray<readonly [string, string]> = [
    ['releaseBlocklist', 'subscriptionUrl'],

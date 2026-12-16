@@ -146,10 +146,10 @@ index 28df047ea..1e73ea096 100644
  app.get('*splat', staticRateLimiter, (req, res, next) => {
    if (req.method !== 'GET' || !req.accepts('html')) {
 diff --git a/packages/server/src/server.ts b/packages/server/src/server.ts
-index 84906ac56..ae2dd9be9 100644
+index 744871b3c..5086e1cf8 100644
 --- a/packages/server/src/server.ts
 +++ b/packages/server/src/server.ts
-@@ -12,6 +12,10 @@ import { attachPartyRelay, closePartyRelay } from './party/relay.js';
+@@ -13,6 +13,10 @@ import { attachPartyRelay, closePartyRelay } from './party/relay.js';
  import { startNfsShare, stopNfsShare } from './nfs.js';
  import { startFuseMount, stopFuseMount } from './fuse.js';
  import { startMetricsServer, stopMetricsServer } from './metrics.js';
@@ -160,7 +160,7 @@ index 84906ac56..ae2dd9be9 100644
  
  import {
    Env,
-@@ -505,10 +509,6 @@ async function start() {
+@@ -506,10 +510,6 @@ async function start() {
      await initialiseTemplates();
      logStartupInfo();
      await initialiseRedis();
@@ -171,7 +171,7 @@ index 84906ac56..ae2dd9be9 100644
      RegexAccess.initialise();
      SelAccess.initialise();
      await initialiseProwlarr();
-@@ -561,6 +561,26 @@ async function start() {
+@@ -562,6 +562,26 @@ async function start() {
      });
      attachJellyfinWebSocket(server);
      attachPartyRelay(server);

@@ -469,10 +469,10 @@ index 000000000..18374d5ee
 +  });
 +});
 diff --git a/packages/core/src/utils/http/private-addresses.ts b/packages/core/src/utils/http/private-addresses.ts
-index eafb0d13d..071b566b7 100644
+index b2fe1ae5d..e16853fc6 100644
 --- a/packages/core/src/utils/http/private-addresses.ts
 +++ b/packages/core/src/utils/http/private-addresses.ts
-@@ -1,13 +1,21 @@
+@@ -1,14 +1,22 @@
  import { lookup as dnsLookup, type LookupAddress } from 'node:dns';
  import { isIP, type LookupFunction } from 'node:net';
 -import { Agent, buildConnector, setGlobalDispatcher } from 'undici';
@@ -487,6 +487,7 @@ index eafb0d13d..071b566b7 100644
    config as appConfig,
    settingsStore,
  } from '../../config/index.js';
+ import { KEEP_ALIVE_MS } from './dispatcher.js';
 +import { createLogger } from '../../logging/logger.js';
  import { isBlockedAddress } from './url-safety.js';
  
@@ -495,7 +496,7 @@ index eafb0d13d..071b566b7 100644
  const DEFAULT_PORTS: Record<string, string> = {
    'http:': '80',
    'https:': '443',
-@@ -22,6 +30,15 @@ export class PrivateAddressError extends Error {
+@@ -23,6 +31,15 @@ export class PrivateAddressError extends Error {
    }
  }
  
@@ -511,7 +512,7 @@ index eafb0d13d..071b566b7 100644
  const bare = (host: string) => host.replace(/^\[|\]$/g, '').toLowerCase();
  const destination = (host: string, port: string) => `${bare(host)}:${port}`;
  
-@@ -119,11 +136,174 @@ const connect: buildConnector.connector = (options, callback) => {
+@@ -120,11 +137,176 @@ const connect: buildConnector.connector = (options, callback) => {
  };
  
  let guarded = false;
@@ -682,8 +683,10 @@ index eafb0d13d..071b566b7 100644
  /** Not applied behind an outbound proxy, which reaches the target itself. */
  export function installPrivateAddressGuard(): void {
    guarded = true;
--  setGlobalDispatcher(new Agent({ connect }));
-+  setGlobalDispatcher(new Agent({ connect }).compose(pathGuard));
+-  setGlobalDispatcher(new Agent({ connect, keepAliveTimeout: KEEP_ALIVE_MS }));
++  setGlobalDispatcher(
++    new Agent({ connect, keepAliveTimeout: KEEP_ALIVE_MS }).compose(pathGuard),
++  );
  }
  
  /**

@@ -105,10 +105,10 @@ index dd65d0b92..94a16b05b 100644
      schema: z.boolean(),
      default: true,
 diff --git a/packages/core/src/db/schemas.ts b/packages/core/src/db/schemas.ts
-index fbf83e0d9..fc05f7b4f 100644
+index e5f2a3470..dff5fd38a 100644
 --- a/packages/core/src/db/schemas.ts
 +++ b/packages/core/src/db/schemas.ts
-@@ -1977,6 +1977,8 @@ const StatusResponseSchema = z.object({
+@@ -1978,6 +1978,8 @@ const StatusResponseSchema = z.object({
      protected: z.boolean(),
      community: z.object({
        url: z.string().nullable(),

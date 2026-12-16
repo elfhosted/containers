@@ -1,5 +1,5 @@
 diff --git a/packages/core/src/main/resources.ts b/packages/core/src/main/resources.ts
-index 9648d7f6c..080b8f7f2 100644
+index a14a8780e..8849fbf63 100644
 --- a/packages/core/src/main/resources.ts
 +++ b/packages/core/src/main/resources.ts
 @@ -22,7 +22,10 @@ import { resolveStoredMediaInfo } from '../media-info/lookup.js';
@@ -14,7 +14,7 @@ index 9648d7f6c..080b8f7f2 100644
  import type { PrecomputeSubTimings } from '../streams/precomputer.js';
  import { StreamSelector } from '../parser/streamExpression.js';
  import type {
-@@ -292,6 +295,7 @@ export async function processStreams(
+@@ -291,6 +294,7 @@ export async function processStreams(
      limitMs: number;
      selMs: number;
    };
@@ -22,7 +22,7 @@ index 9648d7f6c..080b8f7f2 100644
  }> {
    const { type, id } = context;
    let processedStreams = streams;
-@@ -301,6 +305,7 @@ export async function processStreams(
+@@ -300,6 +304,7 @@ export async function processStreams(
    let serviceWrapMs = 0;
    let serviceWrapTimings: Record<string, ServiceWrapServiceTiming> | undefined;
    let mediaInfoMs = 0;
@@ -30,7 +30,7 @@ index 9648d7f6c..080b8f7f2 100644
    let filterMs = 0;
    let deduplicationMs = 0;
    let precomputeMs = 0;
-@@ -338,6 +343,9 @@ export async function processStreams(
+@@ -337,6 +342,9 @@ export async function processStreams(
    if (resolvedResults.serviceTimings) {
      serviceWrapTimings = resolvedResults.serviceTimings;
    }
@@ -40,7 +40,7 @@ index 9648d7f6c..080b8f7f2 100644
  
    if (Env.PROHIBIT_P2P_STREAMS) {
      const beforeCount = processedStreams.length;
-@@ -542,6 +550,7 @@ export async function processStreams(
+@@ -541,6 +549,7 @@ export async function processStreams(
        limitMs,
        selMs,
      },
@@ -48,7 +48,7 @@ index 9648d7f6c..080b8f7f2 100644
    };
  }
  
-@@ -992,7 +1001,9 @@ export async function getStreams(
+@@ -991,7 +1000,9 @@ export async function getStreams(
        },
        finalStreams,
        fetchMs,

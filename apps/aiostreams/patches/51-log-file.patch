@@ -598,7 +598,7 @@ index f6687724c..85108c2d6 100644
  );
  
 diff --git a/packages/docs/content/docs/configuration/environment-variables.mdx b/packages/docs/content/docs/configuration/environment-variables.mdx
-index 0d862ba29..2cd98568a 100644
+index c608ddc1b..cb4706747 100644
 --- a/packages/docs/content/docs/configuration/environment-variables.mdx
 +++ b/packages/docs/content/docs/configuration/environment-variables.mdx
 @@ -68,6 +68,8 @@ These configure the logger.

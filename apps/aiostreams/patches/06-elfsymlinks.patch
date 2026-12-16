@@ -1012,7 +1012,7 @@ index b27a3d8e3..315a11e2d 100644
  export * from './prowlarr/index.js';
  export * from './knaben/index.js';
 diff --git a/packages/core/src/config/schema/builtins.ts b/packages/core/src/config/schema/builtins.ts
-index 86330211f..8cf56ce76 100644
+index 9c53ee20e..8db318e8e 100644
 --- a/packages/core/src/config/schema/builtins.ts
 +++ b/packages/core/src/config/schema/builtins.ts
 @@ -770,6 +770,47 @@ export const builtinsSchema = {

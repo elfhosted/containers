@@ -389,7 +389,7 @@ index 000000000..699ddd3ae
 +  }
 +}
 diff --git a/packages/core/src/presets/builtin.ts b/packages/core/src/presets/builtin.ts
-index 83aa2cd7d..920eb213d 100644
+index 130627c52..365ca8df3 100644
 --- a/packages/core/src/presets/builtin.ts
 +++ b/packages/core/src/presets/builtin.ts
 @@ -318,6 +318,15 @@ export class BuiltinAddonPreset extends Preset {
@@ -1870,7 +1870,7 @@ index 2968baa8b..acf3d1a0b 100644
    }
  
 diff --git a/packages/core/src/utils/http/private-addresses.ts b/packages/core/src/utils/http/private-addresses.ts
-index 071b566b7..67260fc21 100644
+index e16853fc6..6aab9b5e5 100644
 --- a/packages/core/src/utils/http/private-addresses.ts
 +++ b/packages/core/src/utils/http/private-addresses.ts
 @@ -1,4 +1,4 @@
@@ -1879,7 +1879,7 @@ index 071b566b7..67260fc21 100644
  import { isIP, type LookupFunction } from 'node:net';
  import {
    Agent,
-@@ -60,13 +60,39 @@ function collect(value: unknown, out: Set<string>, depth = 0): void {
+@@ -61,13 +61,39 @@ function collect(value: unknown, out: Set<string>, depth = 0): void {
    }
  }
  
@@ -1921,7 +1921,7 @@ index 071b566b7..67260fc21 100644
      exempt = next;
      exemptFor = current;
    }
-@@ -300,6 +326,22 @@ export function assertPathAllowed(url: URL): void {
+@@ -301,6 +327,22 @@ export function assertPathAllowed(url: URL): void {
    if (refused) throw refused;
  }
  
@@ -2013,10 +2013,10 @@ index a20e537f0..74a02713a 100644
          ? err.cause
          : err;
 diff --git a/packages/server/src/server.ts b/packages/server/src/server.ts
-index 9db9dfa05..3b494caa6 100644
+index de65e95d2..96ce2bf6f 100644
 --- a/packages/server/src/server.ts
 +++ b/packages/server/src/server.ts
-@@ -523,6 +523,7 @@ async function start() {
+@@ -524,6 +524,7 @@ async function start() {
      registerUsenetTasks();
      registerStreamTasks();
      registerReleaseBlocklistTasks();

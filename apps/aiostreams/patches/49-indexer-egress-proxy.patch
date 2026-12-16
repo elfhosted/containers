@@ -148,7 +148,7 @@ index 9f672b07d..b4485675c 100644
    );
    if (options.ignoreCooldown) return cooldown;
 diff --git a/packages/core/src/utils/http/dispatcher.ts b/packages/core/src/utils/http/dispatcher.ts
-index 20337c66f..b89ca8a5d 100644
+index 73cb73540..a70e4265f 100644
 --- a/packages/core/src/utils/http/dispatcher.ts
 +++ b/packages/core/src/utils/http/dispatcher.ts
 @@ -3,6 +3,7 @@ import { socksDispatcher } from 'fetch-socks';
@@ -159,7 +159,7 @@ index 20337c66f..b89ca8a5d 100644
  
  const logger = createLogger('http');
  
-@@ -47,16 +48,28 @@ export function getProxyAgent(proxyUrl: string): Dispatcher | undefined {
+@@ -50,16 +51,28 @@ export function getProxyAgent(proxyUrl: string): Dispatcher | undefined {
   * an optional `context`. `forceProxy` overrides the configured addon-proxy
   * selection. Also returns the {@link shouldProxy} decision (for logging). Shared
   * by `makeRequest` and the streaming proxy route.
@@ -1581,10 +1581,10 @@ index 5bc119b5d..5b9987011 100644
          if (hop.methodChanged) {
            bodyDropped = true;
 diff --git a/packages/server/src/server.ts b/packages/server/src/server.ts
-index ae2dd9be9..11d02bc62 100644
+index 5086e1cf8..2e301e9d4 100644
 --- a/packages/server/src/server.ts
 +++ b/packages/server/src/server.ts
-@@ -27,6 +27,7 @@ import {
+@@ -28,6 +28,7 @@ import {
    closeDb,
    UserRepository,
    logStartupInfo,
@@ -1592,7 +1592,7 @@ index ae2dd9be9..11d02bc62 100644
    Cache,
    sharedBackend,
    torrentEngine,
-@@ -508,6 +509,7 @@ async function start() {
+@@ -509,6 +510,7 @@ async function start() {
      TaskManager.setInstanceId(instanceId());
      await initialiseTemplates();
      logStartupInfo();
