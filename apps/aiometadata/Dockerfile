@@ -17,7 +17,7 @@ RUN set -e; cd /source; pn=0; for p in /patches/*.patch; do pn=$((pn+1)); echo "
 
 # Held on Node 24.22: 24.23.0 crashes the server with ERR_INTERNAL_ASSERTION in
 # resOnFinish (nodejs/node ccafb303). Lift once a fixed 24.x ships.
-FROM node:24.22-alpine AS builder
+FROM node:24.24-alpine AS builder
 
 WORKDIR /app
 
@@ -40,7 +40,7 @@ RUN node /patch-smoke.cjs /app
 
 # Held on Node 24.22: 24.23.0 crashes the server with ERR_INTERNAL_ASSERTION in
 # resOnFinish (nodejs/node ccafb303). Lift once a fixed 24.x ships.
-FROM node:24.22-alpine AS runner
+FROM node:24.24-alpine AS runner
 
 WORKDIR /app
 
