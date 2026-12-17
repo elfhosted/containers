@@ -45,7 +45,7 @@ RUN apk add --no-cache git
 RUN git clone --depth 1 --branch "v${VERSION}" https://github.com/koala73/worldmonitor.git /source
 
 # ── Builder: as upstream's Dockerfile ────────────────────────────────────────
-FROM public.ecr.aws/docker/library/node:24-alpine AS builder
+FROM public.ecr.aws/docker/library/node:26-alpine AS builder
 
 WORKDIR /app
 ENV npm_config_install_links=true
@@ -96,20 +96,20 @@ RUN npm prune --omit=dev --ignore-scripts && \
     rm -rf .git pro-test tests e2e docs blog-site demos src-tauri/target dist
 
 # ── Runtime dependencies of the unbundled API handlers ───────────────────────
-FROM public.ecr.aws/docker/library/node:24-alpine AS runtime-deps
+FROM public.ecr.aws/docker/library/node:26-alpine AS runtime-deps
 WORKDIR /app
 COPY --from=cloner /source/docker/runtime-package.json ./package.json
 COPY --from=cloner /source/docker/runtime-package-lock.json ./package-lock.json
 RUN npm ci --omit=dev --omit=optional --ignore-scripts
 
 # ── The Redis REST proxy, as upstream's docker/Dockerfile.redis-rest ─────────
-FROM public.ecr.aws/docker/library/node:24-alpine AS redis-rest
+FROM public.ecr.aws/docker/library/node:26-alpine AS redis-rest
 WORKDIR /opt/redis-rest
 RUN npm init -y >/dev/null && npm install --no-audit --no-fund redis@4
 COPY --from=cloner /source/docker/redis-rest-proxy.mjs ./
 
 # ── Runtime ──────────────────────────────────────────────────────────────────
-FROM public.ecr.aws/docker/library/node:24-alpine
+FROM public.ecr.aws/docker/library/node:26-alpine
 
 # curl: the relay's OREF polling shells out to it. coreutils: run-seeders.sh
 # caps each seeder with timeout -k.
