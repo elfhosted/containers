@@ -1,5 +1,5 @@
 {
-  "app": "tmbd-addon",
+  "app": "tmdb-addon",
   "base": false,
   "channels": [
     {
