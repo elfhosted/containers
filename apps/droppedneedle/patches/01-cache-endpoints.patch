@@ -1,5 +1,5 @@
 diff --git a/server/providers/src/limiter.rs b/server/providers/src/limiter.rs
-index 9cfc46cb..9c52035e 100644
+index 9cfc46cbe..9c52035e7 100644
 --- a/server/providers/src/limiter.rs
 +++ b/server/providers/src/limiter.rs
 @@ -348,6 +348,16 @@ pub struct RateLimiter {
@@ -29,10 +29,10 @@ index 9cfc46cb..9c52035e 100644
          };
          Self::shaped(RatePolicy::new(per_second, row.burst), row.max_in_flight)
 diff --git a/server/src/bootstrap/outbound.rs b/server/src/bootstrap/outbound.rs
-index f5aa3256..4c7e2831 100644
+index 95164c4c6..cace1619d 100644
 --- a/server/src/bootstrap/outbound.rs
 +++ b/server/src/bootstrap/outbound.rs
-@@ -141,14 +141,26 @@ pub struct Outbound {
+@@ -137,14 +137,26 @@ pub struct Outbound {
      pub setup_mounts: Vec<MountRow>,
  }
  
@@ -62,9 +62,9 @@ index f5aa3256..4c7e2831 100644
              wikidata: wikidata::WIKIDATA_BASE.to_owned(),
              wikipedia: wikidata::WIKIPEDIA_PATTERN.to_owned(),
              commons: wikidata::COMMONS_BASE.to_owned(),
-@@ -173,8 +185,8 @@ impl Outbound {
-             ticketmaster: ticketmaster::TICKETMASTER_API_URL.to_owned(),
+@@ -167,8 +179,8 @@ impl Outbound {
              skiddle: skiddle::SKIDDLE_API_URL.to_owned(),
+             jambase: jambase::JAMBASE_API_URL.to_owned(),
              geocoding: geocoding::GEOCODING_API_URL.to_owned(),
 -            musicbrainz: musicbrainz::MB_API_BASE.to_owned(),
 -            brainzmash: musicbrainz::BRAINZMASH_API_BASE.to_owned(),
