@@ -32,6 +32,8 @@ COPY --from=cloner /source/rust-toolchain.toml ./
 COPY --from=cloner /source/server/ ./server/
 COPY --from=cloner /source/sdk/ ./sdk/
 COPY --from=cloner /source/frontend/src/lib/stores/customCssRules.json ./frontend/src/lib/stores/customCssRules.json
+# The fonts the share pages serve, which the server compiles in.
+COPY --from=cloner /source/frontend/static/fonts/anton-latin.woff2 /source/frontend/static/fonts/inter-latin.woff2 /source/frontend/static/fonts/ibmplexmono-400-latin.woff2 /source/frontend/static/fonts/ibmplexmono-600-latin.woff2 ./frontend/static/fonts/
 RUN cargo build --release --locked --manifest-path server/Cargo.toml --bins -p droppedneedle -p droppedneedle-tool \
     && mkdir /out \
     && cp server/target/release/droppedneedle server/target/release/droppedneedle-tool /out/ \
