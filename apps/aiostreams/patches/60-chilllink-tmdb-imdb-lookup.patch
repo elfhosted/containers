@@ -191,7 +191,7 @@ index 6799e2b46..bb73dcf1f 100644
      if (
        errors.length > 0 &&
 diff --git a/packages/server/src/routes/chilllink/streams.ts b/packages/server/src/routes/chilllink/streams.ts
-index 69a990f83..82b81f587 100644
+index 9818b7d96..6abfd6287 100644
 --- a/packages/server/src/routes/chilllink/streams.ts
 +++ b/packages/server/src/routes/chilllink/streams.ts
 @@ -41,10 +41,13 @@ router.get('/', async (req: Request, res: Response, next: NextFunction) => {
@@ -210,5 +210,5 @@ index 69a990f83..82b81f587 100644
 +      episode,
 +    });
  
-     const aiostreams = await new AIOStreams(req.userData).initialise();
- 
+     const aiostreams = await new AIOStreams(req.userData, {
+       setupKey: req.setupKey,
