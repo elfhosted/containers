@@ -128,10 +128,20 @@ jobs:
           # These apps publish their complete build (Dockerfile and patches) in
           # this repository. The overlay below would silently replace any
           # same-named file, so the private tree may only carry documentation.
+          # Exception: aiostreams may also carry patches/90-*.patch to
+          # 99-*.patch, applied after the ones here. They may add to the build
+          # but never replace a file in this repository.
           for app in aiostreams aiometadata; do
             dir="containers-private/apps/${app}"
             [ -d "$dir" ] || continue
-            offending=$(find "$dir" -type f ! -name '*.md' ! -name '.gitattributes')
+            allowed='^$'
+            [ "$app" = aiostreams ] && allowed='.*/apps/aiostreams/patches/9[0-9]-[^/]*\.patch'
+            offending=$(find "$dir" -type f ! -name '*.md' ! -name '.gitattributes' ! -regex "$allowed")
+            replaced=$(cd "$dir" && find . -type f -name '*.patch' -exec test -e "$GITHUB_WORKSPACE/apps/${app}/{}" \; -print)
+            if [ -n "$replaced" ]; then
+              echo "::error::${app}: private patches must not replace a file in this repository; rename them"
+              exit 1
+            fi
             if [ -n "$offending" ]; then
               echo "::error::${app} is built from this repository only; remove these files from containers-private:"
               echo "$offending"
