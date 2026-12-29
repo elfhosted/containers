@@ -115,7 +115,7 @@ COPY --from=builder /build/packages/server/node_modules ./packages/server/node_m
 # v2.39.0 sends requests for `{preset}` header overrides through this helper
 # (IMPERSONATION_PATH defaults to `impersonate` on the PATH). Mirrors upstream's
 # Dockerfile: static, so it runs in the distroless image.
-FROM golang:1.26-alpine AS impersonate
+FROM golang:1.27-alpine AS impersonate
 ARG IMPERSONATE_VERSION=v0.1.2
 RUN CGO_ENABLED=0 \
   go install -trimpath -ldflags="-s -w" github.com/AIOStreams/impersonate/cmd/impersonate@${IMPERSONATE_VERSION} \
