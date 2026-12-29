@@ -27,7 +27,7 @@
 # starts nginx as root and drops the Python processes to "abc". This image
 # instead runs every process as 568 under a read-only root filesystem:
 #   - tini is PID 1 and runs elf-entrypoint.sh, which migrates the SQLite DB and
-#     starts nginx (:8000), gunicorn (127.0.0.1:8001), celery worker and celery
+#     starts nginx (:8000), gunicorn (127.0.0.1:23847), celery worker and celery
 #     beat, exiting (so the pod restarts) as soon as any one of them dies.
 #   - nginx's pid, temp paths and rendered config live in /tmp.
 #   - /yamtrack/db (where settings.py hardcodes the SQLite file when DB_HOST is
@@ -85,7 +85,7 @@ LABEL org.opencontainers.image.title="Yamtrack" \
       org.opencontainers.image.licenses="AGPL-3.0"
 
 # hadolint ignore=DL3018
-RUN apk add --no-cache bash nginx tini && \
+RUN apk add --no-cache bash gettext nginx tini && \
     addgroup -S elfie --gid 568 && \
     adduser -S elfie -G elfie --uid 568 && \
     mkdir -p /config && \
@@ -108,6 +108,7 @@ COPY --from=cloner /source/src/ /yamtrack/
 # byte-compiled here because PYTHONDONTWRITEBYTECODE (and the read-only rootfs)
 # stop it happening at runtime.
 RUN python manage.py collectstatic --noinput && \
+    python manage.py compilemessages --ignore=.venv && \
     python -m compileall -q /yamtrack/app /yamtrack/config /yamtrack/events \
       /yamtrack/integrations /yamtrack/lists /yamtrack/users /yamtrack/manage.py && \
     rm -rf /yamtrack/db && \
