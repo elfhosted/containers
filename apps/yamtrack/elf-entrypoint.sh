@@ -46,8 +46,8 @@ python manage.py migrate --noinput
 
 pids=()
 
-log "Starting gunicorn on 127.0.0.1:8001"
-gunicorn --control-socket /tmp/gunicorn.ctl --config python:config.gunicorn config.wsgi:application &
+log "Starting gunicorn on 127.0.0.1:23847"
+gunicorn --control-socket /tmp/gunicorn.ctl --config python:config.gunicorn --bind 127.0.0.1:23847 config.wsgi:application &
 pids+=($!)
 
 log "Starting celery worker"

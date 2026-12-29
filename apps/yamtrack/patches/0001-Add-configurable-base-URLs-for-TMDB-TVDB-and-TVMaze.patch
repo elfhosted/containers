@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 2df30d9232c28c3e6205cf385d4b2089fd2ee32a Mon Sep 17 00:00:00 2001
 From: ElfHosted <noreply@elfhosted.com>
 Date: Thu, 17 Sep 2026 10:55:57 +1200
 Subject: [PATCH 1/4] Add configurable base URLs for TMDB, TVDB and TVMaze
@@ -15,12 +15,12 @@ when they are unset. Trailing slashes are stripped.
  create mode 100644 src/app/tests/providers/test_base_urls.py
 
 diff --git a/docs/env-variables.md b/docs/env-variables.md
-index 4d14a11..8fb8a83 100644
+index a82f17f..4ff5ed7 100644
 --- a/docs/env-variables.md
 +++ b/docs/env-variables.md
-@@ -18,6 +18,16 @@ This page outlines the environment variables used in the YamTrack project.
- | `HARDCOVER_API` | Hardcover API key for books. A default key is provided, but it's recommended to get your own as it has a low rate limit. Custom values must include the `Bearer ` prefix.                                                                              |
- | `COMICVINE_API` | ComicVine API key for comics. A default key is provided, but it's recommended to get your own as it has a low rate limit.                                                                                                                             |
+@@ -23,6 +23,16 @@ This page outlines the environment variables used in the YamTrack project.
+ 
+     AniList allows its data to be used in self-hosted instances, but not in instances open to the public. Don't offer AniList as a source on an instance anyone can sign up to.
  
 +## Provider API Base URLs
 +
@@ -106,10 +106,10 @@ index 0000000..05e69d6
 +                    expected,
 +                )
 diff --git a/src/config/settings.py b/src/config/settings.py
-index bb74b85..aa21666 100644
+index 2c7bdfa..8744c9b 100644
 --- a/src/config/settings.py
 +++ b/src/config/settings.py
-@@ -375,6 +375,21 @@ TVDB_API = config(
+@@ -462,6 +462,21 @@ TVDB_API = config(
      ),
  )
  
