@@ -1,5 +1,5 @@
 diff --git a/packages/core/src/analytics/index.ts b/packages/core/src/analytics/index.ts
-index d5f978f3c..2f069fe9b 100644
+index d5f978f3..2f069fe9 100644
 --- a/packages/core/src/analytics/index.ts
 +++ b/packages/core/src/analytics/index.ts
 @@ -1,4 +1,5 @@
@@ -124,7 +124,7 @@ index d5f978f3c..2f069fe9b 100644
  
  /** Map a caught error at a resource stage to a consistent classification. */
 diff --git a/packages/core/src/analytics/repository.ts b/packages/core/src/analytics/repository.ts
-index c439f95c4..1f789c8fb 100644
+index c439f95c..1f789c8f 100644
 --- a/packages/core/src/analytics/repository.ts
 +++ b/packages/core/src/analytics/repository.ts
 @@ -78,6 +78,87 @@ export const AnalyticsRepository = {
@@ -216,7 +216,7 @@ index c439f95c4..1f789c8fb 100644
    async userGrowth(range: AnalyticsRange) {
      const db = getDb();
 diff --git a/packages/core/src/config/bootstrap.ts b/packages/core/src/config/bootstrap.ts
-index 5d9ecedd4..dc3a33651 100644
+index 5d9ecedd..dc3a3365 100644
 --- a/packages/core/src/config/bootstrap.ts
 +++ b/packages/core/src/config/bootstrap.ts
 @@ -7,6 +7,7 @@ import { Env } from '../utils/env.js';
@@ -228,7 +228,7 @@ index 5d9ecedd4..dc3a33651 100644
    internalUrl: Env.INTERNAL_URL,
    internalSecret: Env.INTERNAL_SECRET,
 diff --git a/packages/core/src/main/resources.ts b/packages/core/src/main/resources.ts
-index 1a6f770ca..a14a8780e 100644
+index 1a6f770c..a14a8780 100644
 --- a/packages/core/src/main/resources.ts
 +++ b/packages/core/src/main/resources.ts
 @@ -46,6 +46,7 @@ import {
@@ -263,7 +263,7 @@ index 1a6f770ca..a14a8780e 100644
        presetTypes,
      });
 diff --git a/packages/core/src/utils/env.ts b/packages/core/src/utils/env.ts
-index 053ad2cf5..0b41c0d71 100644
+index 053ad2cf..0b41c0d7 100644
 --- a/packages/core/src/utils/env.ts
 +++ b/packages/core/src/utils/env.ts
 @@ -247,6 +247,10 @@ export const Env = cleanEnv(process.env, {
@@ -279,7 +279,7 @@ index 053ad2cf5..0b41c0d71 100644
      example: 'Generate using: openssl rand -hex 32',
 diff --git a/packages/server/src/metrics.ts b/packages/server/src/metrics.ts
 new file mode 100644
-index 000000000..f542e2caf
+index 00000000..f542e2ca
 --- /dev/null
 +++ b/packages/server/src/metrics.ts
 @@ -0,0 +1,189 @@
@@ -473,18 +473,18 @@ index 000000000..f542e2caf
 +  server = null;
 +}
 diff --git a/packages/server/src/server.ts b/packages/server/src/server.ts
-index af14b013a..a3b426dd2 100644
+index 56449575..751afb49 100644
 --- a/packages/server/src/server.ts
 +++ b/packages/server/src/server.ts
-@@ -12,6 +12,7 @@ import {
- import { attachPartyRelay, closePartyRelay } from './party/relay.js';
+@@ -13,6 +13,7 @@ import { attachPartyRelay, closePartyRelay } from './party/relay.js';
+ import { startDiscovery, stopDiscovery } from './discovery.js';
  import { startNfsShare, stopNfsShare } from './nfs.js';
  import { startFuseMount, stopFuseMount } from './fuse.js';
 +import { startMetricsServer, stopMetricsServer } from './metrics.js';
  
  import {
    Env,
-@@ -543,6 +544,7 @@ async function start() {
+@@ -544,6 +545,7 @@ async function start() {
      void torrentEngine();
      await startNfsShare();
      await startFuseMount();
@@ -492,7 +492,7 @@ index af14b013a..a3b426dd2 100644
      const server = app.listen(appConfig.bootstrap.port, (error) => {
        if (error) {
          logger.error('Failed to start server:', error);
-@@ -568,6 +570,7 @@ async function shutdown() {
+@@ -571,6 +573,7 @@ async function shutdown() {
    await stopFuseMount().catch(() => undefined);
    await stopNfsShare().catch(() => undefined);
    await stopEngine().catch(() => undefined);

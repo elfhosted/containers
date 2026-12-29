@@ -1,6 +1,6 @@
 diff --git a/packages/core/src/anime-database/storage/streaming.test.ts b/packages/core/src/anime-database/storage/streaming.test.ts
 new file mode 100644
-index 000000000..8f20a8322
+index 00000000..8f20a832
 --- /dev/null
 +++ b/packages/core/src/anime-database/storage/streaming.test.ts
 @@ -0,0 +1,90 @@
@@ -95,7 +95,7 @@ index 000000000..8f20a8322
 +  });
 +});
 diff --git a/packages/server/src/app.ts b/packages/server/src/app.ts
-index 28df047ea..1e73ea096 100644
+index 28df047e..1e73ea09 100644
 --- a/packages/server/src/app.ts
 +++ b/packages/server/src/app.ts
 @@ -92,6 +92,8 @@ import {
@@ -146,10 +146,10 @@ index 28df047ea..1e73ea096 100644
  app.get('*splat', staticRateLimiter, (req, res, next) => {
    if (req.method !== 'GET' || !req.accepts('html')) {
 diff --git a/packages/server/src/server.ts b/packages/server/src/server.ts
-index 744871b3c..5086e1cf8 100644
+index 351dc460..ceccee4c 100644
 --- a/packages/server/src/server.ts
 +++ b/packages/server/src/server.ts
-@@ -13,6 +13,10 @@ import { attachPartyRelay, closePartyRelay } from './party/relay.js';
+@@ -14,6 +14,10 @@ import { startDiscovery, stopDiscovery } from './discovery.js';
  import { startNfsShare, stopNfsShare } from './nfs.js';
  import { startFuseMount, stopFuseMount } from './fuse.js';
  import { startMetricsServer, stopMetricsServer } from './metrics.js';
@@ -160,7 +160,7 @@ index 744871b3c..5086e1cf8 100644
  
  import {
    Env,
-@@ -506,10 +510,6 @@ async function start() {
+@@ -507,10 +511,6 @@ async function start() {
      await initialiseTemplates();
      logStartupInfo();
      await initialiseRedis();
@@ -171,10 +171,10 @@ index 744871b3c..5086e1cf8 100644
      RegexAccess.initialise();
      SelAccess.initialise();
      await initialiseProwlarr();
-@@ -562,6 +562,26 @@ async function start() {
-     });
+@@ -564,6 +564,26 @@ async function start() {
      attachJellyfinWebSocket(server);
      attachPartyRelay(server);
+     startDiscovery();
 +
 +    onDatasetWaitTimeout(() =>
 +      logger.warn(
@@ -200,7 +200,7 @@ index 744871b3c..5086e1cf8 100644
      logger.error('Failed to start server:', error);
 diff --git a/packages/server/src/utils/readiness.test.ts b/packages/server/src/utils/readiness.test.ts
 new file mode 100644
-index 000000000..c8d4c5f90
+index 00000000..c8d4c5f9
 --- /dev/null
 +++ b/packages/server/src/utils/readiness.test.ts
 @@ -0,0 +1,186 @@
@@ -392,7 +392,7 @@ index 000000000..c8d4c5f90
 +});
 diff --git a/packages/server/src/utils/readiness.ts b/packages/server/src/utils/readiness.ts
 new file mode 100644
-index 000000000..2a10630b0
+index 00000000..2a10630b
 --- /dev/null
 +++ b/packages/server/src/utils/readiness.ts
 @@ -0,0 +1,64 @@
@@ -462,7 +462,7 @@ index 000000000..2a10630b0
 +};
 diff --git a/packages/server/src/utils/served-paths.ts b/packages/server/src/utils/served-paths.ts
 new file mode 100644
-index 000000000..e1bc7dceb
+index 00000000..e1bc7dce
 --- /dev/null
 +++ b/packages/server/src/utils/served-paths.ts
 @@ -0,0 +1,63 @@
