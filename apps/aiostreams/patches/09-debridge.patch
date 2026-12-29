@@ -1,5 +1,5 @@
 diff --git a/packages/core/src/builtins/easynews-search/addon.ts b/packages/core/src/builtins/easynews-search/addon.ts
-index e06a1efa4..e609a6e41 100644
+index e06a1efa..e609a6e4 100644
 --- a/packages/core/src/builtins/easynews-search/addon.ts
 +++ b/packages/core/src/builtins/easynews-search/addon.ts
 @@ -92,6 +92,7 @@ export class EasynewsSearchAddon extends BaseDebridAddon<EasynewsSearchAddonConf
@@ -11,7 +11,7 @@ index e06a1efa4..e609a6e41 100644
        )
      ) {
 diff --git a/packages/core/src/builtins/newznab/addon.ts b/packages/core/src/builtins/newznab/addon.ts
-index d5bdd6253..3bd942cd1 100644
+index d5bdd625..3bd942cd 100644
 --- a/packages/core/src/builtins/newznab/addon.ts
 +++ b/packages/core/src/builtins/newznab/addon.ts
 @@ -87,7 +87,7 @@ export class NewznabAddon extends BaseNabAddon<NewznabAddonConfig, NewznabApi> {
@@ -24,10 +24,10 @@ index d5bdd6253..3bd942cd1 100644
      }
      this.api = new NewznabApi(
 diff --git a/packages/core/src/db/schemas.ts b/packages/core/src/db/schemas.ts
-index 03ba2dc04..f73a398d6 100644
+index 338b22ee..b367cf9b 100644
 --- a/packages/core/src/db/schemas.ts
 +++ b/packages/core/src/db/schemas.ts
-@@ -371,6 +371,7 @@ const AddonSchema = z.object({
+@@ -377,6 +377,7 @@ const AddonSchema = z.object({
    // forceToTop: z.boolean().optional(),
    pinPosition: z.enum(['top', 'bottom']).optional(),
    serviceWrapped: z.boolean().optional(),
@@ -36,7 +36,7 @@ index 03ba2dc04..f73a398d6 100644
    ip: z.string().optional(),
  });
 diff --git a/packages/core/src/debrid/index.ts b/packages/core/src/debrid/index.ts
-index e02424ffc..15b3f2c84 100644
+index e02424ff..15b3f2c8 100644
 --- a/packages/core/src/debrid/index.ts
 +++ b/packages/core/src/debrid/index.ts
 @@ -82,6 +82,26 @@ export function getDebridService(
@@ -67,7 +67,7 @@ index e02424ffc..15b3f2c84 100644
        return new NativeService(config);
      case constants.QBITTORRENT_SERVICE:
 diff --git a/packages/core/src/debrid/stremthru.ts b/packages/core/src/debrid/stremthru.ts
-index 3d1f6484b..b08eecc25 100644
+index 3d1f6484..b08eecc2 100644
 --- a/packages/core/src/debrid/stremthru.ts
 +++ b/packages/core/src/debrid/stremthru.ts
 @@ -244,6 +244,9 @@ export class StremThruService
@@ -81,10 +81,10 @@ index 3d1f6484b..b08eecc25 100644
        'torrent',
        (cacheKey, limit) => this.fetchAndCacheMagnets(cacheKey, limit),
 diff --git a/packages/core/src/main/serviceWrapper.ts b/packages/core/src/main/serviceWrapper.ts
-index bab65a131..6ebef54dc 100644
+index 48fb8776..2c273290 100644
 --- a/packages/core/src/main/serviceWrapper.ts
 +++ b/packages/core/src/main/serviceWrapper.ts
-@@ -75,20 +75,30 @@ export async function resolveServiceWrappedStreams(
+@@ -80,20 +80,30 @@ export async function resolveServiceWrappedStreams(
    userData: UserData,
    addons: Addon[]
  ): Promise<ServiceWrapResult> {
@@ -119,7 +119,7 @@ index bab65a131..6ebef54dc 100644
  
    const wrappedP2PStreams: ParsedStream[] = [];
    const reconfigureStreams: ParsedStream[] = [];
-@@ -260,7 +270,9 @@ export async function resolveServiceWrappedStreams(
+@@ -265,7 +275,9 @@ export async function resolveServiceWrappedStreams(
  function buildDebridServices(userData: UserData): BuiltinDebridServices {
    const enabledServices =
      userData.services?.filter((s) => s.enabled !== false) ?? [];
@@ -127,11 +127,11 @@ index bab65a131..6ebef54dc 100644
 +  const serviceWrapFilter = userData.serviceWrap?.enabled
 +    ? userData.serviceWrap?.services
 +    : [constants.DEBRIDGE_SERVICE];
-   const builtinServiceIds = new Set(constants.BUILTIN_SUPPORTED_SERVICES);
    const debridServices: BuiltinDebridServices = [];
  
+   for (const service of enabledServices) {
 diff --git a/packages/core/src/main/setup.ts b/packages/core/src/main/setup.ts
-index af3166860..9c36d855c 100644
+index fe7360f1..24f46ba2 100644
 --- a/packages/core/src/main/setup.ts
 +++ b/packages/core/src/main/setup.ts
 @@ -4,6 +4,7 @@
@@ -142,7 +142,7 @@ index af3166860..9c36d855c 100644
  } from '../utils/index.js';
  import { config as appConfig } from '../config/index.js';
  import { constants } from '../utils/index.js';
-@@ -33,14 +34,29 @@ export async function applyPresets(ctx: AIOStreamsContext): Promise<void> {
+@@ -70,14 +71,29 @@ async function applyPresets(ctx: SetupContext): Promise<void> {
          );
        }
  
@@ -174,7 +174,7 @@ index af3166860..9c36d855c 100644
            serviceWrap.presets.length === 0 ||
            serviceWrap.presets.includes(preset.instanceId));
  
-@@ -132,17 +148,24 @@ export async function applyPresets(ctx: AIOStreamsContext): Promise<void> {
+@@ -163,17 +179,24 @@ async function applyPresets(ctx: SetupContext): Promise<void> {
            );
            // Only keep addons that are actually P2P (not debrid addons from presets that don't care about services)
            ctx.addons.push(
@@ -204,7 +204,7 @@ index af3166860..9c36d855c 100644
            logger.debug(
              { preset: Preset.METADATA.NAME, count: p2pAddons.length },
 diff --git a/packages/core/src/presets/comet.ts b/packages/core/src/presets/comet.ts
-index d872bc53a..ac0127c44 100644
+index d872bc53..ac0127c4 100644
 --- a/packages/core/src/presets/comet.ts
 +++ b/packages/core/src/presets/comet.ts
 @@ -69,6 +69,7 @@ export class CometPreset extends StremThruPreset {
@@ -216,7 +216,7 @@ index d872bc53a..ac0127c44 100644
        constants.TORBOX_SERVICE,
        constants.EASYDEBRID_SERVICE,
 diff --git a/packages/core/src/presets/easynewsSearch.ts b/packages/core/src/presets/easynewsSearch.ts
-index 6791efbe7..1f3c5c248 100644
+index 6791efbe..1f3c5c24 100644
 --- a/packages/core/src/presets/easynewsSearch.ts
 +++ b/packages/core/src/presets/easynewsSearch.ts
 @@ -38,6 +38,7 @@ export class EasynewsSearchPreset extends BuiltinAddonPreset {
@@ -228,7 +228,7 @@ index 6791efbe7..1f3c5c248 100644
  
      const options: Option[] = [
 diff --git a/packages/core/src/presets/jackettio.ts b/packages/core/src/presets/jackettio.ts
-index ef8ee7e15..f7d8127e0 100644
+index ef8ee7e1..f7d8127e 100644
 --- a/packages/core/src/presets/jackettio.ts
 +++ b/packages/core/src/presets/jackettio.ts
 @@ -10,6 +10,7 @@ export class JackettioPreset extends StremThruPreset {
@@ -240,7 +240,7 @@ index ef8ee7e15..f7d8127e0 100644
        constants.TORBOX_SERVICE,
        constants.EASYDEBRID_SERVICE,
 diff --git a/packages/core/src/presets/mediafusion.ts b/packages/core/src/presets/mediafusion.ts
-index 299995329..e6927a308 100644
+index 29999532..e6927a30 100644
 --- a/packages/core/src/presets/mediafusion.ts
 +++ b/packages/core/src/presets/mediafusion.ts
 @@ -152,6 +152,7 @@ export class MediaFusionPreset extends Preset {
@@ -252,7 +252,7 @@ index 299995329..e6927a308 100644
        constants.TORBOX_SERVICE,
        constants.DEBRIDLINK_SERVICE,
 diff --git a/packages/core/src/presets/newznab.ts b/packages/core/src/presets/newznab.ts
-index 279205baa..2d677cd72 100644
+index 279205ba..2d677cd7 100644
 --- a/packages/core/src/presets/newznab.ts
 +++ b/packages/core/src/presets/newznab.ts
 @@ -194,6 +194,7 @@ export class NewznabPreset extends BuiltinAddonPreset {
@@ -264,7 +264,7 @@ index 279205baa..2d677cd72 100644
      ] as ServiceId[];
      const options: Option[] = [
 diff --git a/packages/core/src/presets/nzbhydra.ts b/packages/core/src/presets/nzbhydra.ts
-index 5a08d8f48..57c432132 100644
+index 5a08d8f4..57c43213 100644
 --- a/packages/core/src/presets/nzbhydra.ts
 +++ b/packages/core/src/presets/nzbhydra.ts
 @@ -13,6 +13,7 @@ export class NZBHydraPreset extends NewznabPreset {
@@ -276,7 +276,7 @@ index 5a08d8f48..57c432132 100644
      const options: Option[] = [
        {
 diff --git a/packages/core/src/presets/stremthru.ts b/packages/core/src/presets/stremthru.ts
-index bdd68ca17..1422ede60 100644
+index bdd68ca1..1422ede6 100644
 --- a/packages/core/src/presets/stremthru.ts
 +++ b/packages/core/src/presets/stremthru.ts
 @@ -150,6 +150,7 @@ export class StremThruPreset extends Preset {
@@ -288,7 +288,7 @@ index bdd68ca17..1422ede60 100644
      constants.REALDEBRID_SERVICE,
      constants.TORBOX_SERVICE,
 diff --git a/packages/core/src/streams/fetcher.ts b/packages/core/src/streams/fetcher.ts
-index 39f341271..0632c16d3 100644
+index 39f34127..0632c16d 100644
 --- a/packages/core/src/streams/fetcher.ts
 +++ b/packages/core/src/streams/fetcher.ts
 @@ -210,7 +210,7 @@ class StreamFetcher {
@@ -301,7 +301,7 @@ index 39f341271..0632c16d3 100644
          };
        } catch (error) {
 diff --git a/packages/core/src/streams/utils.ts b/packages/core/src/streams/utils.ts
-index 55488ef5a..f541bc97a 100644
+index 55488ef5..f541bc97 100644
 --- a/packages/core/src/streams/utils.ts
 +++ b/packages/core/src/streams/utils.ts
 @@ -35,8 +35,9 @@ export function isServiceWrapEligibleP2PStream(
@@ -316,7 +316,7 @@ index 55488ef5a..f541bc97a 100644
    const serviceWrapPresets = userData.serviceWrap.presets;
    const isPresetInScope =
 diff --git a/packages/core/src/utils/constants.ts b/packages/core/src/utils/constants.ts
-index 005ee04b7..d5b5a588d 100644
+index 005ee04b..d5b5a588 100644
 --- a/packages/core/src/utils/constants.ts
 +++ b/packages/core/src/utils/constants.ts
 @@ -323,6 +323,7 @@ export type FormatterType = (typeof FORMATTERS)[number];
@@ -378,7 +378,7 @@ index 005ee04b7..d5b5a588d 100644
    DEBRIDLINK_SERVICE,
    TORBOX_SERVICE,
 diff --git a/packages/frontend/src/components/menu/addons/_components/addon-card.tsx b/packages/frontend/src/components/menu/addons/_components/addon-card.tsx
-index 471e53d7a..8d7af0f05 100644
+index 471e53d7..8d7af0f0 100644
 --- a/packages/frontend/src/components/menu/addons/_components/addon-card.tsx
 +++ b/packages/frontend/src/components/menu/addons/_components/addon-card.tsx
 @@ -7,6 +7,7 @@ import { Alert } from '@aiostreams/ui/alert';
@@ -425,7 +425,7 @@ index 471e53d7a..8d7af0f05 100644
                <span
                  key={res}
 diff --git a/packages/frontend/src/components/menu/services/_components/stream-services.tsx b/packages/frontend/src/components/menu/services/_components/stream-services.tsx
-index da28b8907..59829c038 100644
+index da28b890..59829c03 100644
 --- a/packages/frontend/src/components/menu/services/_components/stream-services.tsx
 +++ b/packages/frontend/src/components/menu/services/_components/stream-services.tsx
 @@ -141,14 +141,26 @@ export function StreamServices() {
@@ -462,7 +462,7 @@ index da28b8907..59829c038 100644
      }
    }, [status.settings.services, userData.services]);
 diff --git a/packages/frontend/src/lib/services.ts b/packages/frontend/src/lib/services.ts
-index 92e4a00e9..8254e9cd7 100644
+index 92e4a00e..8254e9cd 100644
 --- a/packages/frontend/src/lib/services.ts
 +++ b/packages/frontend/src/lib/services.ts
 @@ -10,6 +10,7 @@ export const SERVICE_LOGO_MAP: Record<ServiceId, string> = {

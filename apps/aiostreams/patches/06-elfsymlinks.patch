@@ -1021,7 +1021,7 @@ index 9c53ee20e..8db318e8e 100644
    },
 +  elfsymlinks: {
 +    root: {
-+      schema: nullableString,
++      schema: z.string().nullable(),
 +      default: null,
 +      label: 'ElfSymlinks filesystem root',
 +      env: 'BUILTIN_ELFSYMLINKS_ROOT',

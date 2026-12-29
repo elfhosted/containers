@@ -340,5 +340,5 @@ index 1688db238..ce3afe34b 100644
 +      secret: false,
 +    },
      replayDownloadUrl: {
-       schema: nullableUrl,
+       schema: urlString.nullable(),
        default: null,

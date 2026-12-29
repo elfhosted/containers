@@ -1,5 +1,5 @@
 diff --git a/packages/core/src/utils/config.ts b/packages/core/src/utils/config.ts
-index e440570c8..c73785ede 100644
+index b21d5dfe..57da9030 100644
 --- a/packages/core/src/utils/config.ts
 +++ b/packages/core/src/utils/config.ts
 @@ -36,6 +36,10 @@ import {
@@ -11,9 +11,9 @@ index e440570c8..c73785ede 100644
 +  removeRetiredPresets,
 +} from './retired-presets.js';
  import { parseSyncedUrl } from './sync/index.js';
- import { ZodError } from 'zod';
- import {
-@@ -572,6 +576,10 @@ function removeInvalidPresetReferences(config: UserData) {
+ import { formatZodError } from './format-zod-error.js';
+ export { formatZodError };
+@@ -567,6 +571,10 @@ function removeInvalidPresetReferences(config: UserData) {
    return config;
  }
  
@@ -24,7 +24,7 @@ index e440570c8..c73785ede 100644
  export function applyMigrations(config: any): UserData {
    renameLegacyServiceIds(config);
    if (
-@@ -921,7 +929,7 @@ export function applyMigrations(config: any): UserData {
+@@ -916,7 +924,7 @@ export function applyMigrations(config: any): UserData {
      delete config.formatter.definition;
    }
  
@@ -33,7 +33,7 @@ index e440570c8..c73785ede 100644
  }
  
  async function validateRegexes(config: UserData, skipErrors: boolean = false) {
-@@ -1736,5 +1744,5 @@ export function mergeConfigs(parent: UserData, child: UserData): UserData {
+@@ -1753,5 +1761,5 @@ export function mergeConfigs(parent: UserData, child: UserData): UserData {
        }
      }
    }
@@ -42,7 +42,7 @@ index e440570c8..c73785ede 100644
  }
 diff --git a/packages/core/src/utils/retired-presets-request.test.ts b/packages/core/src/utils/retired-presets-request.test.ts
 new file mode 100644
-index 000000000..36de326d9
+index 00000000..36de326d
 --- /dev/null
 +++ b/packages/core/src/utils/retired-presets-request.test.ts
 @@ -0,0 +1,152 @@
@@ -200,7 +200,7 @@ index 000000000..36de326d9
 +});
 diff --git a/packages/core/src/utils/retired-presets.test.ts b/packages/core/src/utils/retired-presets.test.ts
 new file mode 100644
-index 000000000..27520eee9
+index 00000000..27520eee
 --- /dev/null
 +++ b/packages/core/src/utils/retired-presets.test.ts
 @@ -0,0 +1,224 @@
@@ -430,7 +430,7 @@ index 000000000..27520eee9
 +});
 diff --git a/packages/core/src/utils/retired-presets.ts b/packages/core/src/utils/retired-presets.ts
 new file mode 100644
-index 000000000..0b72f8d74
+index 00000000..0b72f8d7
 --- /dev/null
 +++ b/packages/core/src/utils/retired-presets.ts
 @@ -0,0 +1,94 @@
@@ -529,7 +529,7 @@ index 000000000..0b72f8d74
 +  return config;
 +}
 diff --git a/packages/core/src/variants/runtime.ts b/packages/core/src/variants/runtime.ts
-index d4c676714..5b16d033b 100644
+index 90e71c80..526c9b62 100644
 --- a/packages/core/src/variants/runtime.ts
 +++ b/packages/core/src/variants/runtime.ts
 @@ -8,6 +8,7 @@ import type {

@@ -1,6 +1,6 @@
 diff --git a/packages/core/src/config/release-notes.test.ts b/packages/core/src/config/release-notes.test.ts
 new file mode 100644
-index 000000000..6dc36b64d
+index 00000000..6dc36b64
 --- /dev/null
 +++ b/packages/core/src/config/release-notes.test.ts
 @@ -0,0 +1,55 @@
@@ -60,7 +60,7 @@ index 000000000..6dc36b64d
 +  });
 +});
 diff --git a/packages/core/src/config/schema/branding.ts b/packages/core/src/config/schema/branding.ts
-index 25897f5b2..b3a7c79ef 100644
+index c9fa6db0..2fe0f378 100644
 --- a/packages/core/src/config/schema/branding.ts
 +++ b/packages/core/src/config/schema/branding.ts
 @@ -1,4 +1,5 @@
@@ -68,8 +68,8 @@ index 25897f5b2..b3a7c79ef 100644
 +import { optionalUrlString } from './helpers.js';
  import type { RuntimeConfigSection } from '../types.js';
  
- const nullableString = z.string().nullable();
-@@ -66,4 +67,26 @@ export const brandingSchema = {
+ /**
+@@ -64,4 +65,26 @@ export const brandingSchema = {
      requiresRestart: false,
      secret: false,
    },
@@ -97,10 +97,10 @@ index 25897f5b2..b3a7c79ef 100644
 +  },
  } as const satisfies RuntimeConfigSection;
 diff --git a/packages/core/src/db/schemas.ts b/packages/core/src/db/schemas.ts
-index f73a398d6..e5f2a3470 100644
+index b367cf9b..6de5db14 100644
 --- a/packages/core/src/db/schemas.ts
 +++ b/packages/core/src/db/schemas.ts
-@@ -1979,6 +1979,11 @@ const StatusResponseSchema = z.object({
+@@ -1937,6 +1937,11 @@ const StatusResponseSchema = z.object({
      community: z.object({
        url: z.string().nullable(),
      }),
@@ -113,7 +113,7 @@ index f73a398d6..e5f2a3470 100644
      communityListing: z.string().optional(),
      oidc: z.object({
 diff --git a/packages/frontend/src/app/dashboard/overview/_components/version-card.tsx b/packages/frontend/src/app/dashboard/overview/_components/version-card.tsx
-index 9d2d897a6..d21c8676e 100644
+index 9d2d897a..d21c8676 100644
 --- a/packages/frontend/src/app/dashboard/overview/_components/version-card.tsx
 +++ b/packages/frontend/src/app/dashboard/overview/_components/version-card.tsx
 @@ -10,6 +10,7 @@ import {
@@ -176,7 +176,7 @@ index 9d2d897a6..d21c8676e 100644
                    type="button"
                    onClick={() => setDrawerOpen(true)}
 diff --git a/packages/frontend/src/components/menu/about/index.tsx b/packages/frontend/src/components/menu/about/index.tsx
-index be09632b2..98010866c 100644
+index be09632b..98010866 100644
 --- a/packages/frontend/src/components/menu/about/index.tsx
 +++ b/packages/frontend/src/components/menu/about/index.tsx
 @@ -15,7 +15,7 @@ import {
@@ -213,7 +213,7 @@ index be09632b2..98010866c 100644
    const hasConfig =
      (userData.presets ?? []).length > 0 ||
 diff --git a/packages/frontend/src/components/shared/releases/use-releases.ts b/packages/frontend/src/components/shared/releases/use-releases.ts
-index 107c1556c..875e85109 100644
+index 107c1556..875e8510 100644
 --- a/packages/frontend/src/components/shared/releases/use-releases.ts
 +++ b/packages/frontend/src/components/shared/releases/use-releases.ts
 @@ -31,6 +31,7 @@ export interface UseReleases {
@@ -261,7 +261,7 @@ index 107c1556c..875e85109 100644
    });
 diff --git a/packages/frontend/src/lib/__tests__/release-notes.test.ts b/packages/frontend/src/lib/__tests__/release-notes.test.ts
 new file mode 100644
-index 000000000..f5b251669
+index 00000000..f5b25166
 --- /dev/null
 +++ b/packages/frontend/src/lib/__tests__/release-notes.test.ts
 @@ -0,0 +1,86 @@
@@ -352,7 +352,7 @@ index 000000000..f5b251669
 +  });
 +});
 diff --git a/packages/frontend/src/lib/changelog.ts b/packages/frontend/src/lib/changelog.ts
-index a1c39c299..6b5e080cc 100644
+index a1c39c29..6b5e080c 100644
 --- a/packages/frontend/src/lib/changelog.ts
 +++ b/packages/frontend/src/lib/changelog.ts
 @@ -1,3 +1,4 @@
@@ -414,7 +414,7 @@ index a1c39c299..6b5e080cc 100644
      throw new Error(
        response.status === 403
 diff --git a/packages/frontend/src/lib/queries.ts b/packages/frontend/src/lib/queries.ts
-index 1628d4f89..6cac1bfb8 100644
+index 1628d4f8..6cac1bfb 100644
 --- a/packages/frontend/src/lib/queries.ts
 +++ b/packages/frontend/src/lib/queries.ts
 @@ -28,11 +28,14 @@ export const statusQuery = queryOptions({
@@ -438,7 +438,7 @@ index 1628d4f89..6cac1bfb8 100644
  // 401s without a session, which is a normal state on the configure page.
  export const configProfilesQuery = queryOptions({
 diff --git a/packages/server/src/routes/api/status.ts b/packages/server/src/routes/api/status.ts
-index d802eb7a4..c27bda430 100644
+index d802eb7a..c27bda43 100644
 --- a/packages/server/src/routes/api/status.ts
 +++ b/packages/server/src/routes/api/status.ts
 @@ -83,6 +83,10 @@ const statusInfo = async (): Promise<StatusResponse> => {

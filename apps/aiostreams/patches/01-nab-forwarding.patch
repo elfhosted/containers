@@ -258,7 +258,7 @@ index b649d2db7..a6bb3248f 100644
        secret: false,
      },
 +    replayEndpoint: {
-+      schema: nullableUrl,
++      schema: urlString.nullable(),
 +      default: null,
 +      label: 'Newznab forwarding endpoint',
 +      env: 'BUILTIN_NAB_REPLAY_ENDPOINT',
@@ -268,7 +268,7 @@ index b649d2db7..a6bb3248f 100644
 +      secret: false,
 +    },
 +    replayDownloadUrl: {
-+      schema: nullableUrl,
++      schema: urlString.nullable(),
 +      default: null,
 +      label: 'NZB forwarding download URL',
 +      env: 'BUILTIN_NZB_REPLAY_DOWNLOAD_URL',
