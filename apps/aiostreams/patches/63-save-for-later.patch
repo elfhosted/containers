@@ -1,0 +1,1571 @@
+diff --git a/packages/core/src/config/schema/builtins.ts b/packages/core/src/config/schema/builtins.ts
+index 8baf323..9e604d5 100644
+--- a/packages/core/src/config/schema/builtins.ts
++++ b/packages/core/src/config/schema/builtins.ts
+@@ -702,6 +702,26 @@ export const builtinsSchema = {
+       requiresRestart: false,
+       secret: false,
+     },
++    saveForLaterHosts: {
++      schema: z.string().optional(),
++      default: undefined,
++      label: 'Save for later hosts',
++      env: 'SAVE_FOR_LATER_HOSTS',
++      description:
++        'NZB source hosts that "Save for later" is offered for. Separate with commas, semicolons or spaces; accepts host, .domain and *.domain, or a lone * for every host. Empty disables the feature.',
++      requiresRestart: false,
++      secret: false,
++    },
++    saveForLaterDailyLimit: {
++      schema: z.number().int().min(0),
++      default: 20,
++      label: 'Save for later daily limit',
++      env: 'SAVE_FOR_LATER_DAILY_LIMIT',
++      description:
++        'Most "Save for later" attempts one user can make in a day. Failed attempts count; the count resets at midnight UTC.',
++      requiresRestart: false,
++      secret: false,
++    },
+     replayDownloadUrl: {
+       schema: urlString.nullable(),
+       default: null,
+diff --git a/packages/core/src/index.ts b/packages/core/src/index.ts
+index 8f84dd0..75456e8 100644
+--- a/packages/core/src/index.ts
++++ b/packages/core/src/index.ts
+@@ -22,6 +22,7 @@ export * from './engine/archive.js';
+ export * from './engine/urls.js';
+ export * from './engine/windows.js';
+ export * from './release-blocklist/index.js';
++export * from './save-for-later/index.js';
+ export * from './stream-sessions/index.js';
+ export * from './shares/index.js';
+ export * from './arr/index.js';
+diff --git a/packages/core/src/main/resources.ts b/packages/core/src/main/resources.ts
+index 8849fbf..3a3e575 100644
+--- a/packages/core/src/main/resources.ts
++++ b/packages/core/src/main/resources.ts
+@@ -44,6 +44,7 @@ import type {
+ } from './types.js';
+ import { buildStatistics } from './statistics.js';
+ import { precacheCache } from './caches.js';
++import { isSaveUrl } from '../save-for-later/index.js';
+ import {
+   applyPosterModifications,
+   withQualifiedCollection,
+@@ -94,7 +95,11 @@ async function pingStream(
+ }
+ 
+ function pingable(stream: ParsedStream): boolean {
+-  return !!stream.url && stream.service?.id !== constants.QBITTORRENT_SERVICE;
++  return (
++    !!stream.url &&
++    !isSaveUrl(stream.url) &&
++    stream.service?.id !== constants.QBITTORRENT_SERVICE
++  );
+ }
+ 
+ async function pingStreamUrls(
+@@ -765,7 +770,7 @@ export async function getStreams(
+   if (usePipelineCache) {
+     pipelineCacheKey = `${getSimpleTextHash(
+       JSON.stringify(ctx.userData)
+-    )}:${type}:${id}`;
++    )}:${type}:${id}:${ctx.options?.libraryFirst === true ? 'lf' : 'all'}`;
+     const cached = await pipelineResultCache.get(pipelineCacheKey);
+     if (cached !== undefined) {
+       // The fetch pipeline that normally populates the context's backing fields
+@@ -791,7 +796,9 @@ export async function getStreams(
+     statistics: addonStatistics,
+     dispositions,
+     mediaInfoMs: fetcherMediaInfoMs,
+-  } = await ctx.fetcher.fetch(supportedAddons, context);
++  } = await ctx.fetcher.fetch(supportedAddons, context, {
++    libraryFirst: ctx.options?.libraryFirst === true,
++  });
+   const fetchMs = Date.now() - fetchStart;
+ 
+   if (
+diff --git a/packages/core/src/main/types.ts b/packages/core/src/main/types.ts
+index 10f3490..17bc728 100644
+--- a/packages/core/src/main/types.ts
++++ b/packages/core/src/main/types.ts
+@@ -35,6 +35,8 @@ export interface AIOStreamsOptions {
+   bypassManifestCache?: boolean;
+   /** Which client path this engine serves, for media info probes. */
+   path?: 'stremio' | 'jellyfin';
++  /** The caller lists streams for a person to pick from and play. */
++  libraryFirst?: boolean;
+   /** Engines with the same key share one setup, so it must change with the configuration. */
+   setupKey?: string;
+ }
+diff --git a/packages/core/src/presets/library.ts b/packages/core/src/presets/library.ts
+index fd2050e..12c0176 100644
+--- a/packages/core/src/presets/library.ts
++++ b/packages/core/src/presets/library.ts
+@@ -137,6 +137,22 @@ export class LibraryPreset extends BuiltinAddonPreset {
+         default: false,
+         showInSimpleMode: false,
+       },
++      {
++        id: 'libraryFirst',
++        name: 'Library First',
++        description:
++          'Check the library before any other addon. When the library has a playable match, the other addons are not queried for that title. Applies to the stream list in Stremio-compatible apps only, and has no effect when addon groups, dynamic addon fetching, stream expression filters or a stream proxy are configured.',
++        type: 'boolean',
++        default: false,
++      },
++      {
++        id: 'saveForLater',
++        name: 'Save For Later',
++        description:
++          'Adds a "Save for later" entry after the first few Usenet results that are not in the library yet. Selecting it imports that release into the library instead of playing it. Needs the AIOStreams service, and is only offered for sources enabled on this instance.',
++        type: 'boolean',
++        default: false,
++      },
+       {
+         id: 'hideStreams',
+         name: 'Hide Streams',
+diff --git a/packages/core/src/save-for-later/gate.ts b/packages/core/src/save-for-later/gate.ts
+new file mode 100644
+index 0000000..27034d5
+--- /dev/null
++++ b/packages/core/src/save-for-later/gate.ts
+@@ -0,0 +1,103 @@
++import {
++  isBypassedHost,
++  parseBypassHosts,
++} from '../builtins/utils/replayBypass.js';
++import { unwrapForwardingUrl } from '../debrid/utils.js';
++import { unwrapProxyUrl } from '../proxy/token.js';
++import { rewriteRequestUrl } from '../utils/http/url.js';
++
++/**
++ * Which NZB source hosts "Save for later" is offered for.
++ *
++ * Entries use the forwarding-bypass grammar (`host`, `.domain`, `*.domain`),
++ * separated by commas, semicolons or whitespace. A lone `*` entry enables every
++ * host. An unset or empty value enables none, and so does a value with an
++ * entry that is not a hostname: the feature is off until a host is listed.
++ */
++export interface SaveGate {
++  all: boolean;
++  hosts: string[];
++}
++
++const CLOSED: SaveGate = { all: false, hosts: [] };
++
++const portInRange = (entry: string): boolean => {
++  const colon = entry.lastIndexOf(':');
++  if (colon === -1) return true;
++  const port = Number(entry.slice(colon + 1));
++  return port >= 1 && port <= 65535;
++};
++
++// host, .domain or *.domain, in letters, digits and hyphens, with an
++// optional numeric port. Stricter than the bypass grammar it feeds.
++const LABEL = '[\\p{L}\\p{N}](?:[\\p{L}\\p{N}-]*[\\p{L}\\p{N}])?';
++const ENTRY = new RegExp(
++  `^(?:\\*\\.|\\.)?${LABEL}(?:\\.${LABEL})*(?::\\d{1,5})?$`,
++  'u'
++);
++
++export function parseSaveGate(raw?: string | null): SaveGate {
++  const tokens = (raw ?? '').split(/[\s,;]+/).filter((t) => t.length > 0);
++  // Only the exact token is the catch-all. `*.` or `*.com` are not.
++  const named = tokens.filter((t) => t !== '*');
++  // One unreadable entry closes the whole gate: a value that does not parse
++  // cleanly may have been split out of something else, such as a pasted URL.
++  if (!named.every((t) => ENTRY.test(t) && portInRange(t))) return CLOSED;
++  const hosts = named.flatMap((t) => parseBypassHosts(t));
++  if (hosts.length !== named.length) return CLOSED;
++  return { all: named.length !== tokens.length, hosts };
++}
++
++export function gateIsOpen(gate: SaveGate): boolean {
++  return gate.all || gate.hosts.length > 0;
++}
++
++/**
++ * The link a fetch of `url` ends up asking for: inside the forwarding wrapper
++ * and this instance's own proxy, in any nesting. A proxy-shaped link on any
++ * other origin is fetched as it stands, so it is left as it stands.
++ */
++export function fetchedNzbUrl(
++  url: string,
++  baseUrl: string | undefined
++): string {
++  let ownOrigin: string | undefined;
++  try {
++    ownOrigin = baseUrl ? new URL(baseUrl).origin : undefined;
++  } catch {
++    ownOrigin = undefined;
++  }
++  let current = url;
++  for (let layer = 0; layer < 8; layer++) {
++    let peeled = unwrapForwardingUrl(current);
++    try {
++      if (ownOrigin && new URL(peeled).origin === ownOrigin) {
++        peeled = unwrapProxyUrl(peeled);
++      }
++    } catch {
++      return peeled;
++    }
++    if (peeled === current) break;
++    current = peeled;
++  }
++  // Last, the instance's own outbound host mappings, as a request applies them.
++  try {
++    return rewriteRequestUrl(new URL(current)).toString();
++  } catch {
++    return current;
++  }
++}
++
++/** Whether `sourceUrl` (the NZB link at its origin) is on the gate. */
++export function gateAllows(gate: SaveGate, sourceUrl: string): boolean {
++  let parsed: URL;
++  try {
++    parsed = new URL(sourceUrl);
++  } catch {
++    return false;
++  }
++  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
++  if (!parsed.hostname) return false;
++  if (gate.all) return true;
++  return isBypassedHost(parsed.hostname, gate.hosts);
++}
+diff --git a/packages/core/src/save-for-later/index.ts b/packages/core/src/save-for-later/index.ts
+new file mode 100644
+index 0000000..21f9235
+--- /dev/null
++++ b/packages/core/src/save-for-later/index.ts
+@@ -0,0 +1,298 @@
++import {
++  appConfig,
++  constants,
++  createLogger,
++  decodeSignedPayload,
++  DistributedLock,
++  encodeSignedPayload,
++  FeatureControl,
++  getSimpleTextHash,
++} from '../utils/index.js';
++import { ParsedStream, UserData } from '../db/schemas.js';
++import { getDb } from '../db/db.js';
++import { sql } from '../db/sql.js';
++import { UsenetLibraryRepository } from '../db/repositories/usenet-library.js';
++import { isUsenetDebridService } from '../debrid/base.js';
++import { getDebridService } from '../debrid/index.js';
++import {
++  parsePlaybackUrl,
++  PLAYBACK_PATH_PREFIX,
++  PlaybackTarget,
++} from '../debrid/utils.js';
++import { unwrapProxyUrl } from '../proxy/token.js';
++import { decodeFileInfo, decodeStoreAuth } from '../main/failover.js';
++import {
++  fetchedNzbUrl,
++  gateAllows,
++  gateIsOpen,
++  parseSaveGate,
++  SaveGate,
++} from './gate.js';
++import { NativeUsenetCredentialSchema } from '../usenet/integration/tokens.js';
++import { checkAuthToken } from '../utils/auth.js';
++import { Permission } from '../utils/permissions.js';
++
++export * from './gate.js';
++
++const logger = createLogger('save-for-later');
++
++/** Query parameter that turns a playback link into a save request. */
++export const SAVE_QUERY_PARAM = 'savetoken';
++
++/** How many results in one response get a Save entry. */
++export const MAX_SAVE_ENTRIES = 3;
++
++export type SaveOutcome =
++  'saved' | 'exists' | 'limit' | 'unavailable' | 'failed';
++
++type SaveTarget = Pick<PlaybackTarget, 'encryptedStoreAuth' | 'fileInfoRaw'>;
++
++export function currentSaveGate(): SaveGate {
++  return parseSaveGate(appConfig.builtins.nab.saveForLaterHosts);
++}
++
++const targetDigest = (target: SaveTarget) =>
++  getSimpleTextHash(`${target.encryptedStoreAuth}/${target.fileInfoRaw}`);
++
++/**
++ * The value of the save parameter: signed for one playback target, so a save
++ * link only exists where an entry was built for it.
++ */
++export function saveToken(
++  target: SaveTarget,
++  now: number = Date.now()
++): string {
++  // Good for as long as the playback link it sits on.
++  const exp = now + appConfig.builtins.debrid.playbackLinkValidity * 1000;
++  return encodeSignedPayload({ save: targetDigest(target), exp });
++}
++
++export function saveTokenValid(
++  target: SaveTarget,
++  token: unknown,
++  now: number = Date.now()
++): boolean {
++  if (typeof token !== 'string') return false;
++  const payload = decodeSignedPayload<{ save?: string; exp?: number }>(token);
++  return (
++    !!payload &&
++    payload.save === targetDigest(target) &&
++    typeof payload.exp === 'number' &&
++    payload.exp > now
++  );
++}
++
++const sourceOf = (nzbUrl: string) =>
++  fetchedNzbUrl(nzbUrl, appConfig.bootstrap.baseUrl);
++
++export function toSaveUrl(url: string, target: SaveTarget): string {
++  return `${url}${url.includes('?') ? '&' : '?'}${SAVE_QUERY_PARAM}=${saveToken(target)}`;
++}
++
++/**
++ * Whether a link is a save request, valid or not, directly or behind the
++ * built-in proxy. Anything that follows links by itself must skip these.
++ */
++export function isSaveUrl(url: string | undefined): boolean {
++  if (!url) return false;
++  let inner = url;
++  for (let layer = 0; layer < 8; layer++) {
++    const peeled = unwrapProxyUrl(inner);
++    if (peeled === inner) break;
++    inner = peeled;
++  }
++  if (!inner.includes(PLAYBACK_PATH_PREFIX)) return false;
++  try {
++    return new URL(inner).searchParams.has(SAVE_QUERY_PARAM);
++  } catch {
++    return false;
++  }
++}
++
++/** Whether the user switched Save entries on (a Library addon option). */
++export function saveEnabledFor(userData: UserData): boolean {
++  return (userData.presets ?? []).some(
++    (p) =>
++      p.type === 'library' &&
++      p.enabled !== false &&
++      p.options?.saveForLater === true
++  );
++}
++
++/**
++ * The save link for a result, or undefined when it gets none: only native
++ * Usenet results that are not already in the library, from a listed source.
++ */
++export function saveUrlFor(
++  stream: ParsedStream,
++  gate: SaveGate
++): string | undefined {
++  if (
++    stream.type !== 'usenet' ||
++    stream.service?.id !== constants.AIOSTREAMS_SERVICE ||
++    stream.library === true ||
++    !stream.url ||
++    !stream.nzbUrl ||
++    isSaveUrl(stream.url) ||
++    !gateAllows(gate, sourceOf(stream.nzbUrl))
++  ) {
++    return undefined;
++  }
++  const target = parsePlaybackUrl(stream.url);
++  return target ? toSaveUrl(stream.url, target) : undefined;
++}
++
++/**
++ * Decides, result by result, which ones are followed by a Save entry in one
++ * response. Returns undefined when the response gets none at all.
++ */
++export function savePlanner(
++  userData: UserData,
++  gate: SaveGate = currentSaveGate()
++): ((stream: ParsedStream) => string | undefined) | undefined {
++  if (!gateIsOpen(gate) || !saveEnabledFor(userData)) return undefined;
++  let added = 0;
++  return (stream) => {
++    if (added >= MAX_SAVE_ENTRIES) return undefined;
++    const url = saveUrlFor(stream, gate);
++    if (url) added++;
++    return url;
++  };
++}
++
++const DAY_MS = 24 * 60 * 60 * 1000;
++
++/**
++ * Take one attempt from the user's allowance for the day (UTC). Each attempt
++ * is a row of its own that only one caller can insert, so callers on any
++ * number of instances cannot share one. Rows lapse after the day ends.
++ */
++async function reserveAttempt(user: string, now: Date): Promise<boolean> {
++  const day = now.toISOString().slice(0, 10);
++  // Nothing else clears these rows on every setup.
++  await getDb().exec(
++    sql`DELETE FROM distributed_locks
++        WHERE key LIKE 'save-for-later:attempt:%' AND expires_at < ${Date.now()}`
++  );
++  const owner = Math.random().toString(36).substring(2);
++  const expiresAt = Math.floor(now.getTime() / DAY_MS + 1) * DAY_MS;
++  const limit = appConfig.builtins.nab.saveForLaterDailyLimit;
++  for (let slot = 0; slot < limit; slot++) {
++    const taken = await getDb().exec(
++      sql`INSERT INTO distributed_locks (key, owner, expires_at)
++          VALUES (${`save-for-later:attempt:${user}:${day}:${slot}`}, ${owner}, ${expiresAt})
++          ON CONFLICT (key) DO NOTHING`
++    );
++    if (taken.rowCount > 0) return true;
++  }
++  return false;
++}
++
++/** A library entry that counts as saved: present and not a failed import. */
++async function savedEntry(hash: string) {
++  const found = await UsenetLibraryRepository.getResolved(hash);
++  return found && found.entry.status !== 'failed' ? found : undefined;
++}
++
++/**
++ * Import the release behind a save link into the library. Every condition an
++ * entry was built under is checked again here, so a hand-made link gets no
++ * further than a listed one.
++ */
++export async function saveForLater(
++  target: SaveTarget,
++  ctx: { token?: unknown; clientIp?: string; now?: Date; gate?: SaveGate } = {}
++): Promise<SaveOutcome> {
++  if (!saveTokenValid(target, ctx.token)) return 'unavailable';
++  if (FeatureControl.disabledStreamTypes.has('usenet')) return 'unavailable';
++  const gate = ctx.gate ?? currentSaveGate();
++  const fileInfo = await decodeFileInfo(target.fileInfoRaw);
++  const storeAuth = decodeStoreAuth(target as PlaybackTarget);
++  if (
++    !fileInfo ||
++    fileInfo.type !== 'usenet' ||
++    !fileInfo.nzb ||
++    !storeAuth ||
++    storeAuth.id !== constants.AIOSTREAMS_SERVICE ||
++    !gateAllows(gate, sourceOf(fileInfo.nzb))
++  ) {
++    return 'unavailable';
++  }
++
++  // The allowance is the account's, however its credential is written.
++  let user: string;
++  try {
++    const { aiostreamsAuth } = NativeUsenetCredentialSchema.parse(
++      storeAuth.credential
++    );
++    const auth = checkAuthToken(aiostreamsAuth, Permission.Service);
++    if (!auth.ok) return 'unavailable';
++    user = getSimpleTextHash(auth.username);
++  } catch {
++    return 'unavailable';
++  }
++
++  let service: ReturnType<typeof getDebridService>;
++  try {
++    service = getDebridService(
++      storeAuth.id,
++      storeAuth.credential,
++      ctx.clientIp
++    );
++  } catch {
++    return 'unavailable';
++  }
++  if (!isUsenetDebridService(service) || !service.addNzb) return 'unavailable';
++  const addNzb = service.addNzb.bind(service);
++
++  if (await savedEntry(fileInfo.hash)) return 'exists';
++
++  // The allowance belongs to the caller, so it is settled before the work
++  // that callers of the same release share.
++  if (!(await reserveAttempt(user, ctx.now ?? new Date()))) return 'limit';
++
++  const attempt = async (): Promise<SaveOutcome> => {
++    if (await savedEntry(fileInfo.hash)) return 'exists';
++    try {
++      const added = await addNzb(
++        fileInfo.nzb!,
++        fileInfo.title ?? fileInfo.hash
++      );
++      if (added?.status === 'failed') return 'failed';
++      // The library files the release under its own hash. Point the hash the
++      // search gave it there too, replacing any earlier failed row under it.
++      if (added?.hash) {
++        await UsenetLibraryRepository.rekey(fileInfo.hash, added.hash, {
++          aliasUrl: fileInfo.nzb,
++        });
++      }
++      return 'saved';
++    } catch (err) {
++      logger.warn({ err, hash: fileInfo.hash }, 'save for later failed');
++      return 'failed';
++    }
++  };
++
++  // Callers of one release at one moment share a single import, and only its
++  // success: another caller's failure may come from a link that is not ours.
++  // Those left over take turns at one retry, and after that each link is
++  // tried once, by whoever holds it.
++  const lock = `save-for-later:${fileInfo.hash}`;
++  const keys = [
++    lock,
++    `${lock}:retry`,
++    `${lock}:${getSimpleTextHash(fileInfo.nzb)}`,
++  ];
++  for (const key of keys) {
++    const { result, cached } = await DistributedLock.getInstance().withLock(
++      key,
++      attempt,
++      { timeout: 60_000, ttl: 65_000 }
++    );
++    if (!cached) return result;
++    if (await savedEntry(fileInfo.hash)) {
++      return result === 'saved' ? 'saved' : 'exists';
++    }
++  }
++  return 'failed';
++}
+diff --git a/packages/core/src/save-for-later/save-for-later.test.ts b/packages/core/src/save-for-later/save-for-later.test.ts
+new file mode 100644
+index 0000000..8e6ec5b
+--- /dev/null
++++ b/packages/core/src/save-for-later/save-for-later.test.ts
+@@ -0,0 +1,687 @@
++import { before, mock, test } from 'node:test';
++import assert from 'node:assert/strict';
++import { mkdtempSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++
++// Read when the settings store initialises.
++process.env.BUILTIN_NZB_REPLAY_DOWNLOAD_URL = 'https://forwarder.test/nzb';
++process.env.SAVE_FOR_LATER_DAILY_LIMIT = '2';
++// The instance gate; tests of the gate itself pass their own.
++process.env.SAVE_FOR_LATER_HOSTS = 'indexer.example';
++process.env.REQUEST_URL_MAPPINGS = JSON.stringify({
++  'https://mapped.example': 'https://mirror.example',
++});
++const USERS = ['alice', 'proxy0', 'proxy1', 'carol', 'dave', 'erin', 'frank'];
++USERS.push('gina', 'hal', 'ivy', 'jo', 'kim', 'lee');
++process.env.AIOSTREAMS_AUTH = USERS.map((u) => `${u}:pw`).join(',');
++
++const { settingsStore } = await import('../config/index.js');
++const { SettingsRepository } = await import('../db/repositories/settings.js');
++const { initDb } = await import('../db/db.js');
++const { UsenetLibraryRepository } =
++  await import('../db/repositories/usenet-library.js');
++// The barrel settles import cycles before modules are loaded directly.
++await import('../index.js');
++const {
++  gateAllows,
++  gateIsOpen,
++  isSaveUrl,
++  MAX_SAVE_ENTRIES,
++  parseSaveGate,
++  saveForLater,
++  savePlanner,
++  saveToken,
++  saveTokenValid,
++  saveUrlFor,
++} = await import('./index.js');
++const { StremioTransformer } = await import('../transformers/stremio.js');
++const { ApiTransformer } = await import('../transformers/api.js');
++const { libraryAnswered, splitLibraryFirst } =
++  await import('../streams/library-first.js');
++const { NativeService } = await import('../debrid/aiostreams.js');
++const { fetchedNzbUrl } = await import('./gate.js');
++const { getDb } = await import('../db/db.js');
++const { sql } = await import('../db/sql.js');
++const { makeUrlLogSafe } = await import('../utils/index.js');
++const { encryptString, toUrlSafeBase64 } = await import('../utils/index.js');
++
++before(async () => {
++  await initDb(
++    `sqlite://${join(mkdtempSync(join(tmpdir(), 'save-')), 'db.sqlite')}`
++  );
++  mock.method(SettingsRepository, 'getAll', async () => []);
++  mock.method(SettingsRepository, 'getVersion', async () => 0);
++  await settingsStore.initialise();
++});
++
++const wrapped = (inner: string) =>
++  `https://forwarder.test/nzb?url=${encodeURIComponent(inner)}`;
++
++const NZB = 'https://indexer.example/getnzb/abc.nzb?apikey=k';
++
++test('an unset or empty gate allows nothing', () => {
++  for (const raw of [undefined, null, '', '  ', ',;']) {
++    const gate = parseSaveGate(raw);
++    assert.equal(gateIsOpen(gate), false);
++    assert.equal(gateAllows(gate, NZB), false);
++  }
++});
++
++test('near-wildcards are not catch-alls', () => {
++  for (const raw of ['*.', '*.com', '.com', '.', '**', '*x']) {
++    const gate = parseSaveGate(raw);
++    assert.equal(gate.all, false, raw);
++    assert.equal(gateAllows(gate, NZB), false, raw);
++  }
++});
++
++test('a lone * allows every http(s) host and nothing else', () => {
++  const gate = parseSaveGate('other.example, *');
++  assert.equal(gate.all, true);
++  assert.equal(gateAllows(gate, NZB), true);
++  assert.equal(gateAllows(gate, 'file:///etc/passwd'), false);
++  assert.equal(gateAllows(gate, 'not a url'), false);
++});
++
++test('listed hosts match by the bypass grammar', () => {
++  const gate = parseSaveGate('indexer.example; *.sub.example .dot.example');
++  assert.equal(gateAllows(gate, NZB), true);
++  assert.equal(gateAllows(gate, 'https://api.indexer.example/x'), false);
++  assert.equal(gateAllows(gate, 'https://a.sub.example/x'), true);
++  assert.equal(gateAllows(gate, 'https://sub.example/x'), false);
++  assert.equal(gateAllows(gate, 'https://dot.example/x'), true);
++  assert.equal(gateAllows(gate, 'https://evilindexer.example/x'), false);
++  assert.equal(gateAllows(gate, 'https://indexer.example.evil.test/x'), false);
++});
++
++const PLAY = 'https://aio.example/api/v1/debrid/playback/a/b/c/d/f.mkv';
++
++/** An NZB proxy URL as the proxy route would mint it, here or elsewhere. */
++const proxied = (inner: string, origin = 'http://localhost:3000') =>
++  `${origin}/api/v1/proxy/${[
++    'u',
++    toUrlSafeBase64('user:secret'),
++    toUrlSafeBase64(JSON.stringify({ url: inner, type: 'nzb' })),
++  ].join('.')}/release.nzb`;
++
++// The shape a native result has before it is in the library: the service
++// reports it as cached, and the library flag is what tells the two apart.
++const stream = (over: Record<string, unknown> = {}): any => ({
++  id: 's' + Math.random(),
++  type: 'usenet',
++  url: PLAY,
++  nzbUrl: NZB,
++  service: { id: 'aiostreams', cached: true },
++  library: false,
++  addon: {
++    name: 'Newznab',
++    formatPassthrough: true,
++    preset: { type: 'newznab' },
++  },
++  originalName: 'Release',
++  originalDescription: 'desc',
++  ...over,
++});
++const user = (saveForLater: unknown, enabled = true): any => ({
++  presets: [{ type: 'library', enabled, options: { saveForLater } }],
++  formatter: { id: 'torrentio' },
++  autoPlay: { enabled: true, method: 'matchingIndex' },
++});
++const open = parseSaveGate('indexer.example');
++const planned = (streams: any[], userData: any, gate: any) => {
++  const plan = savePlanner(userData, gate);
++  return plan ? streams.map((s) => plan(s)) : undefined;
++};
++
++test('a response gets entries only with the user option and an open gate', () => {
++  assert.equal(planned([stream()], user(true), parseSaveGate('')), undefined);
++  assert.equal(planned([stream()], user(false), open), undefined);
++  assert.equal(planned([stream()], user('true'), open), undefined);
++  assert.equal(planned([stream()], user(true, false), open), undefined);
++  assert.equal(planned([stream()], { presets: [] }, open), undefined);
++  const [url] = planned([stream()], user(true), open)!;
++  assert.ok(url && isSaveUrl(url));
++});
++
++test('only native usenet results outside the library qualify', () => {
++  assert.ok(saveUrlFor(stream(), open));
++  assert.ok(
++    saveUrlFor(stream({ service: { id: 'aiostreams', cached: false } }), open)
++  );
++  for (const over of [
++    { type: 'debrid' },
++    { service: { id: 'torbox', cached: true } },
++    { library: true },
++    { url: undefined },
++    { url: 'https://elsewhere.example/file.mkv' },
++    { url: PLAY + '?savetoken=1' },
++    { nzbUrl: undefined },
++    { nzbUrl: 'https://other.example/x.nzb' },
++    { nzbUrl: 'ftp://indexer.example/x.nzb' },
++  ]) {
++    assert.equal(
++      saveUrlFor(stream(over), open),
++      undefined,
++      JSON.stringify(over)
++    );
++  }
++});
++
++test('at most MAX_SAVE_ENTRIES entries are planned per response', () => {
++  const urls = planned(
++    Array.from({ length: 6 }, () => stream()),
++    user(true),
++    open
++  )!;
++  assert.equal(urls.filter(Boolean).length, MAX_SAVE_ENTRIES);
++});
++
++test('the source host is read through every wrapper, in any nesting', () => {
++  for (const link of [
++    wrapped(NZB),
++    proxied(NZB),
++    proxied(wrapped(NZB)),
++    wrapped(proxied(NZB)),
++  ]) {
++    assert.ok(saveUrlFor(stream({ nzbUrl: link }), open), link);
++    // Listing a wrapper's own host opens nothing.
++    for (const host of ['forwarder.test', 'localhost']) {
++      assert.equal(
++        saveUrlFor(stream({ nzbUrl: link }), parseSaveGate(host)),
++        undefined,
++        `${host} ${link}`
++      );
++    }
++  }
++});
++
++test('a proxy on another origin is judged as the host that is fetched', () => {
++  const remote = proxied(NZB, 'https://remote.example');
++  assert.equal(fetchedNzbUrl(remote, 'http://localhost:3000'), remote);
++  assert.equal(saveUrlFor(stream({ nzbUrl: remote }), open), undefined);
++  assert.ok(
++    saveUrlFor(stream({ nzbUrl: remote }), parseSaveGate('remote.example'))
++  );
++  assert.equal(
++    saveUrlFor(stream({ nzbUrl: wrapped(remote) }), open),
++    undefined
++  );
++});
++
++test('a host this instance sends elsewhere is judged as where it is sent', () => {
++  const link = wrapped('https://mapped.example/x.nzb');
++  assert.equal(
++    saveUrlFor(stream({ nzbUrl: link }), parseSaveGate('mapped.example')),
++    undefined
++  );
++  assert.ok(
++    saveUrlFor(stream({ nzbUrl: link }), parseSaveGate('mirror.example'))
++  );
++});
++
++test('an entry that is not a hostname closes the whole gate', () => {
++  for (const raw of [
++    'https://user:p;*;ss@host.example/',
++    'indexer.example, https://other.example/x',
++    '* bad/entry',
++    'indexer.example *.com',
++    'indexer.example:typo',
++    'indexer.example; *x',
++    '*, **',
++    'indexer.example:99999',
++    '*,bad.example:0',
++    'indexer.example, -bad.example',
++  ]) {
++    const gate = parseSaveGate(raw);
++    assert.equal(gateIsOpen(gate), false, raw);
++    assert.equal(gateAllows(gate, NZB), false, raw);
++  }
++  assert.ok(gateAllows(parseSaveGate('other.example, *'), NZB));
++  assert.ok(gateAllows(parseSaveGate('indexer.example:8443'), NZB));
++});
++
++test('a save link keeps its token out of logged URLs', () => {
++  const url = saveUrlFor(stream(), open)!;
++  const token = new URL(url).searchParams.get('savetoken')!;
++  const logged = makeUrlLogSafe(url);
++  for (const part of token.split('.')) {
++    assert.equal(logged.includes(part), false);
++  }
++});
++
++test('save links are recognised bare or proxied, and nothing else is', () => {
++  assert.ok(isSaveUrl(PLAY + '?savetoken=x'));
++  assert.ok(isSaveUrl(PLAY + '?a=1&savetoken=0'));
++  assert.ok(isSaveUrl(proxied(PLAY + '?savetoken=x')));
++  assert.ok(isSaveUrl(proxied(proxied(proxied(PLAY + '?savetoken=x')))));
++  assert.equal(isSaveUrl(PLAY), false);
++  assert.equal(isSaveUrl(PLAY + '?save=1'), false);
++  assert.equal(isSaveUrl('https://elsewhere.example/v.mkv?savetoken=1'), false);
++  assert.equal(isSaveUrl(undefined), false);
++});
++
++test('a token is good for the one target it was made for', () => {
++  const a = { encryptedStoreAuth: 'a', fileInfoRaw: 'c' };
++  const token = saveToken(a);
++  assert.ok(saveTokenValid(a, token));
++  assert.equal(saveTokenValid({ ...a, fileInfoRaw: 'x' }, token), false);
++  assert.equal(saveTokenValid({ ...a, encryptedStoreAuth: 'x' }, token), false);
++  for (const bad of [
++    '1',
++    '0',
++    '',
++    undefined,
++    ['1'],
++    token + 'x',
++    'x' + token,
++  ]) {
++    assert.equal(saveTokenValid(a, bad), false, String(bad));
++  }
++  // It lapses with the playback link it sits on (a day by default).
++  const day = 24 * 60 * 60 * 1000;
++  assert.ok(saveTokenValid(a, token, Date.now() + day - 60_000));
++  assert.equal(saveTokenValid(a, token, Date.now() + day + 60_000), false);
++});
++
++const response = (streams: any[]): any => ({
++  success: true,
++  data: { streams, statistics: [] },
++  errors: [],
++});
++const groups = (out: any) =>
++  out.streams.map((s: any) => s.behaviorHints?.bingeGroup);
++
++test('the stremio list gets entries without disturbing autoplay groups', async () => {
++  const streams = [
++    stream(),
++    stream({ nzbUrl: 'https://other.example/b.nzb' }),
++    stream(),
++  ];
++  const transformer = new StremioTransformer(user(true));
++  const ctx: any = { userData: user(true) };
++  const plain = await transformer.transformStreams(response(streams), ctx);
++  const withSave = await transformer.transformStreams(response(streams), ctx, {
++    saveActions: true,
++  });
++  assert.equal(plain.streams.length, 3);
++  assert.deepEqual(
++    withSave.streams.map((s: any) => s.name),
++    ['Release', '💾 Save for later', 'Release', 'Release', '💾 Save for later']
++  );
++  // Each entry carries its release's save link and no autoplay group.
++  assert.ok(isSaveUrl(withSave.streams[1].url));
++  assert.equal(withSave.streams[1].behaviorHints, undefined);
++  // The playable rows keep exactly the groups they have without entries.
++  assert.deepEqual(
++    groups(withSave).filter((g: unknown) => g !== undefined),
++    groups(plain)
++  );
++  assert.equal(new Set(groups(plain)).size, 3);
++
++  // Results handed on with stream data, and other formats, get none.
++  const handedOn = await transformer.transformStreams(response(streams), ctx, {
++    saveActions: true,
++    provideStreamData: true,
++  });
++  assert.equal(handedOn.streams.length, 3);
++  const api = await new ApiTransformer(user(true)).transformStreams(
++    response(streams),
++    []
++  );
++  assert.equal(api.results.length, 3);
++  assert.equal(
++    api.results.some((r: any) => isSaveUrl(r.url)),
++    false
++  );
++});
++
++const addon = (type: string, libraryFirst?: boolean): any => ({
++  preset: { type, options: { libraryFirst } },
++});
++
++test('library-first splits only when asked and when there is a rest', () => {
++  const lib = addon('library', true);
++  const other = addon('newznab');
++  assert.deepEqual(splitLibraryFirst([other, lib], {}), {
++    first: [lib],
++    rest: [other],
++  });
++  assert.equal(
++    splitLibraryFirst([addon('library', false), other], {}),
++    undefined
++  );
++  assert.equal(splitLibraryFirst([addon('library'), other], {}), undefined);
++  assert.equal(splitLibraryFirst([lib], {}), undefined);
++  // Stream expression filters are judged on the whole list: no split.
++  for (const key of [
++    'requiredStreamExpressions',
++    'excludedStreamExpressions',
++    'includedStreamExpressions',
++  ]) {
++    assert.equal(
++      splitLibraryFirst([other, lib], { [key]: [{ expression: 'x' }] } as any),
++      undefined,
++      key
++    );
++    assert.ok(splitLibraryFirst([other, lib], { [key]: [] } as any), key);
++  }
++  // Nor with a stream proxy, which can still drop links later.
++  assert.equal(
++    splitLibraryFirst([other, lib], { proxy: { enabled: true } } as any),
++    undefined
++  );
++  assert.ok(
++    splitLibraryFirst([other, lib], { proxy: { enabled: false } } as any)
++  );
++  // The option only means something on a Library addon.
++  assert.equal(
++    splitLibraryFirst([addon('newznab', true), other], {}),
++    undefined
++  );
++});
++
++test('only playable library results count as an answer', () => {
++  const none = new Set<string>();
++  assert.equal(libraryAnswered([], none, true), false);
++  assert.equal(libraryAnswered([stream({ type: 'error' })], none, true), false);
++  assert.equal(
++    libraryAnswered([stream({ url: undefined })], none, true),
++    false
++  );
++  assert.equal(libraryAnswered([stream()], none, true), true);
++  // The native service with no provider plays nothing.
++  assert.equal(libraryAnswered([stream()], none, false), false);
++  assert.equal(
++    libraryAnswered([stream(), stream({ type: 'http' })], none, false),
++    true
++  );
++  // Anything of a type this instance strips from every response: no answer,
++  // even beside something that would stay.
++  assert.equal(libraryAnswered([stream()], new Set(['usenet']), true), false);
++  assert.equal(
++    libraryAnswered(
++      [stream(), stream({ type: 'http' })],
++      new Set(['usenet']),
++      true
++    ),
++    false
++  );
++  assert.equal(
++    libraryAnswered([stream({ type: 'http' })], new Set(['usenet']), true),
++    true
++  );
++});
++
++const target = (
++  fileInfo: Record<string, unknown>,
++  serviceId = 'aiostreams',
++  who = 'alice',
++  form: (auth: string) => string = (auth) => auth
++): any => ({
++  encryptedStoreAuth: encryptString(
++    JSON.stringify({
++      id: serviceId,
++      credential: toUrlSafeBase64(
++        JSON.stringify({ aiostreamsAuth: form(`${who}:pw`) })
++      ),
++    })
++  ).data,
++  fileInfoRaw: toUrlSafeBase64(JSON.stringify(fileInfo)),
++});
++const usenet = (hash: string, nzb = wrapped(NZB)) => ({
++  type: 'usenet',
++  nzb,
++  hash,
++  title: 'Some.Release',
++  index: 0,
++});
++
++/** A library stand-in: rows by content hash, plus the alias table. */
++function library(t: any, opts: { delayMs?: number; fail?: Set<string> } = {}) {
++  const added: string[] = [];
++  const rows = new Map<string, { status: string }>();
++  const aliases = new Map<string, string>();
++  t.mock.method(NativeService.prototype, 'addNzb', async (nzb: string) => {
++    added.push(nzb);
++    if (opts.delayMs) await new Promise((r) => setTimeout(r, opts.delayMs));
++    if (opts.fail?.has(nzb)) throw new Error('fetch failed');
++    const hash = `content:${nzb}`;
++    rows.set(hash, { status: 'queued' });
++    return { id: hash, hash, status: 'downloaded' } as any;
++  });
++  t.mock.method(UsenetLibraryRepository, 'getResolved', async (h: string) => {
++    const key = rows.has(h) ? h : aliases.get(h);
++    const entry = key ? rows.get(key) : undefined;
++    return entry ? ({ entry, contentHash: key } as any) : undefined;
++  });
++  t.mock.method(
++    UsenetLibraryRepository,
++    'rekey',
++    async (old: string, hash: string) => {
++      if (rows.has(hash)) rows.delete(old);
++      aliases.set(old, hash);
++    }
++  );
++  return { added, rows, aliases };
++}
++
++const DAY = new Date();
++const NEXT_DAY = new Date(DAY.getTime() + 24 * 60 * 60 * 1000);
++const run = (tgt: any, gate: string | undefined, over: object = {}) =>
++  saveForLater(tgt, {
++    gate: parseSaveGate(gate),
++    now: DAY,
++    token: saveToken(tgt),
++    ...over,
++  });
++
++test('a save needs a token, the native service and a listed source', async (t) => {
++  const lib = library(t);
++  const tgt = target(usenet('g1'));
++  // No token, or one that is not for this target.
++  for (const token of [undefined, '1', '0', saveToken(target(usenet('g2')))]) {
++    assert.equal(await run(tgt, '*', { token }), 'unavailable');
++  }
++  // Closed or non-matching gate.
++  for (const gate of [undefined, '', 'other.example', 'forwarder.test']) {
++    assert.equal(await run(tgt, gate), 'unavailable');
++  }
++  // Wrong service or kind, even with the gate wide open.
++  assert.equal(await run(target(usenet('g1'), 'torbox'), '*'), 'unavailable');
++  assert.equal(
++    await run(target({ type: 'torrent', hash: 'g1', index: 0 }), '*'),
++    'unavailable'
++  );
++  // A credential the service cannot read.
++  const broken = target(usenet('g1'));
++  broken.encryptedStoreAuth = encryptString(
++    JSON.stringify({ id: 'aiostreams', credential: 'alice:pw' })
++  ).data;
++  assert.equal(await run(broken, '*'), 'unavailable');
++  assert.deepEqual(lib.added, []);
++});
++
++test('a proxied link is gated on the host it carries', async (t) => {
++  const lib = library(t);
++  for (const [i, link] of [proxied(NZB), proxied(wrapped(NZB))].entries()) {
++    const tgt = target(usenet(`p${i}`, link), 'aiostreams', `proxy${i}`);
++    assert.equal(await run(tgt, 'localhost'), 'unavailable');
++    assert.equal(await run(tgt, 'forwarder.test'), 'unavailable');
++    assert.deepEqual(lib.added, []);
++    assert.equal(await run(tgt, 'indexer.example'), 'saved');
++    // Fetched through the link as given.
++    assert.deepEqual(lib.added.splice(0), [link]);
++  }
++});
++
++test('a saved release is found again under its search hash', async (t) => {
++  const lib = library(t);
++  const tgt = target(usenet('search-hash'), 'aiostreams', 'carol');
++  assert.equal(await run(tgt, '*'), 'saved');
++  assert.equal(lib.aliases.get('search-hash'), `content:${wrapped(NZB)}`);
++  // After the lock's memory of the first call has gone.
++  await new Promise((r) => setTimeout(r, 2500));
++  assert.equal(await run(tgt, '*'), 'exists');
++  assert.equal(lib.added.length, 1);
++});
++
++test('a failed import is not reported as saved, and can be tried again', async (t) => {
++  const lib = library(t);
++  const link = wrapped('https://indexer.example/failed.nzb');
++  const tgt = target(usenet('f1', link), 'aiostreams', 'dave');
++  lib.rows.set('f1', { status: 'failed' });
++  assert.equal(await run(tgt, '*'), 'saved');
++  assert.deepEqual(lib.added, [link]);
++  // The failed row no longer answers for the search hash.
++  const found = await UsenetLibraryRepository.getResolved('f1');
++  assert.equal(found?.entry.status, 'queued');
++});
++
++test("another caller's failed link does not decide this caller's save", async (t) => {
++  const bad = wrapped('https://indexer.example/expired.nzb');
++  const good = wrapped('https://indexer.example/fresh.nzb');
++  const lib = library(t, { delayMs: 40, fail: new Set([bad]) });
++  const [first, second] = await Promise.all([
++    run(target(usenet('same', bad), 'aiostreams', 'ivy'), '*'),
++    new Promise((r) => setTimeout(r, 10)).then(() =>
++      run(target(usenet('same', good), 'aiostreams', 'jo'), '*')
++    ),
++  ]);
++  assert.equal(first, 'failed');
++  assert.equal(second, 'saved');
++  assert.deepEqual(lib.added, [bad, good]);
++});
++
++test('fresh links after a failed one make a single import between them', async (t) => {
++  const bad = wrapped('https://indexer.example/dead.nzb');
++  const lib = library(t, { delayMs: 40, fail: new Set([bad]) });
++  const fresh = (n: number) => wrapped(`https://indexer.example/alive${n}.nzb`);
++  const later = (ms: number, tgt: any) =>
++    new Promise((r) => setTimeout(r, ms)).then(() => run(tgt, '*'));
++  const outcomes = await Promise.all([
++    run(target(usenet('herd', bad), 'aiostreams', 'ivy'), '*'),
++    later(10, target(usenet('herd', fresh(1)), 'aiostreams', 'jo')),
++    later(12, target(usenet('herd', fresh(2)), 'aiostreams', 'carol')),
++    later(14, target(usenet('herd', fresh(3)), 'aiostreams', 'dave')),
++  ]);
++  assert.equal(outcomes[0], 'failed');
++  assert.equal(outcomes.slice(1).includes('failed'), false);
++  assert.equal(outcomes.slice(1).includes('saved'), true);
++  // The dead link, then one import for the three fresh ones.
++  assert.equal(lib.added.length, 2);
++});
++
++test('one account has one allowance, however its credential is written', async (t) => {
++  const lib = library(t);
++  const forms = [
++    (auth: string) => auth,
++    (auth: string) => Buffer.from(auth).toString('base64'),
++    (auth: string) => auth,
++  ];
++  const outcomes = [];
++  for (const [n, form] of forms.entries()) {
++    const link = wrapped(`https://indexer.example/kim${n}.nzb`);
++    outcomes.push(
++      await run(
++        target(usenet(`kim-${n}`, link), 'aiostreams', 'kim', form),
++        '*'
++      )
++    );
++  }
++  assert.deepEqual(outcomes, ['saved', 'saved', 'limit']);
++  assert.equal(lib.added.length, 2);
++  // Someone who is not a user of this instance gets nowhere.
++  assert.equal(
++    await run(target(usenet('zed', wrapped(NZB)), 'aiostreams', 'zed'), '*'),
++    'unavailable'
++  );
++  assert.equal(lib.added.length, 2);
++});
++
++test('attempt rows from earlier days are cleared', async (t) => {
++  library(t);
++  const old = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
++  const stale = async () => {
++    const row = await getDb().maybeOne<{ n: number }>(
++      sql`SELECT COUNT(*) AS n FROM distributed_locks
++          WHERE key LIKE 'save-for-later:attempt:%' AND expires_at < ${Date.now()}`
++    );
++    return Number(row?.n);
++  };
++  const mine = (n: number) =>
++    target(
++      usenet(`lee-${n}`, wrapped(`https://indexer.example/lee${n}.nzb`)),
++      'aiostreams',
++      'lee'
++    );
++  assert.equal(await run(mine(1), '*'), 'saved');
++  assert.equal(await run(mine(2), '*'), 'saved');
++  await getDb().exec(
++    sql`INSERT INTO distributed_locks (key, owner, expires_at)
++        VALUES ('save-for-later:attempt:lee:old:0', 'x', ${old.getTime()})`
++  );
++  assert.equal(await stale(), 1);
++  // A refused attempt takes no lock, so only the allowance's own sweep runs.
++  assert.equal(await run(mine(3), '*'), 'limit');
++  assert.equal(await stale(), 0);
++});
++
++test('the daily allowance counts attempts and holds under concurrency', async (t) => {
++  const bad = wrapped('https://indexer.example/bad.nzb');
++  const lib = library(t, { delayMs: 30, fail: new Set([bad]) });
++  const mine = (n: number, who: string) =>
++    target(
++      usenet(`${who}-${n}`, wrapped(`https://indexer.example/${who}${n}.nzb`)),
++      'aiostreams',
++      who
++    );
++  // Limit 2: five different releases at once, two get through.
++  const outcomes = await Promise.all(
++    [1, 2, 3, 4, 5].map((n) => run(mine(n, 'erin'), '*'))
++  );
++  assert.deepEqual(outcomes.sort(), [
++    'limit',
++    'limit',
++    'limit',
++    'saved',
++    'saved',
++  ]);
++  assert.equal(lib.added.length, 2);
++
++  // A failed attempt is spent all the same.
++  assert.equal(
++    await run(target(usenet('x1', bad), 'aiostreams', 'frank'), '*'),
++    'failed'
++  );
++  assert.equal(await run(mine(1, 'frank'), '*'), 'saved');
++  assert.equal(await run(mine(2, 'frank'), '*'), 'limit');
++
++  // A new day (UTC) starts a new count.
++  assert.equal(await run(mine(3, 'frank'), '*', { now: NEXT_DAY }), 'saved');
++});
++
++test("one user's limit is not handed to another asking for the same release", async (t) => {
++  const lib = library(t, { delayMs: 30 });
++  const shared = (who: string) =>
++    target(
++      usenet('shared', wrapped('https://indexer.example/shared.nzb')),
++      'aiostreams',
++      who
++    );
++  const other = (n: number) =>
++    target(
++      usenet(`gina-${n}`, wrapped(`https://indexer.example/gina${n}.nzb`)),
++      'aiostreams',
++      'gina'
++    );
++  assert.equal(await run(other(1), '*'), 'saved');
++  assert.equal(await run(other(2), '*'), 'saved');
++  const [spent, fresh] = await Promise.all([
++    run(shared('gina'), '*'),
++    run(shared('hal'), '*'),
++  ]);
++  assert.equal(spent, 'limit');
++  assert.equal(fresh, 'saved');
++  assert.equal(lib.added.length, 3);
++});
+diff --git a/packages/core/src/streams/fetcher.ts b/packages/core/src/streams/fetcher.ts
+index 95e6c43..9620695 100644
+--- a/packages/core/src/streams/fetcher.ts
++++ b/packages/core/src/streams/fetcher.ts
+@@ -26,6 +26,7 @@ import {
+ } from '../remuxdb/wrap.js';
+ import { resolveStoredMediaInfo } from '../media-info/lookup.js';
+ import { applyLiveSeeders } from '../torrent/integration/seeders.js';
++import { libraryAnswered, splitLibraryFirst } from './library-first.js';
+ 
+ /**
+  * Per-addon outcome tracked through {@link StreamFetcher.fetch} and surfaced
+@@ -70,7 +71,8 @@ class StreamFetcher {
+ 
+   public async fetch(
+     addons: Addon[],
+-    context: StreamContext
++    context: StreamContext,
++    options: { libraryFirst?: boolean } = {}
+   ): Promise<{
+     streams: ParsedStream[];
+     errors: {
+@@ -661,11 +663,26 @@ class StreamFetcher {
+         }
+       }
+     } else {
+-      // If no groups configured, fetch from all addons in parallel
+-      const result = await fetchAndProcessAddons(addons);
+-      allStreams.push(...result.streams);
+-      allErrors.push(...result.errors);
+-      allStatisticStreams.push(...result.statistics);
++      // If no groups configured, fetch from all addons in parallel, unless a
++      // Library addon asked to go first: the rest are then only fetched when
++      // the library has nothing playable.
++      const split = options.libraryFirst
++        ? splitLibraryFirst(addons, this.userData)
++        : undefined;
++      const pending = split ? [split.first, split.rest] : [addons];
++      for (const batch of pending) {
++        const result = await fetchAndProcessAddons(batch);
++        allStreams.push(...result.streams);
++        allErrors.push(...result.errors);
++        allStatisticStreams.push(...result.statistics);
++        if (split && batch === split.first && libraryAnswered(result.streams)) {
++          logger.debug(
++            { skipped: split.rest.length },
++            'library answered, skipping remaining addons'
++          );
++          break;
++        }
++      }
+     }
+ 
+     logger.debug(
+diff --git a/packages/core/src/streams/library-first.ts b/packages/core/src/streams/library-first.ts
+new file mode 100644
+index 0000000..8a3f5fd
+--- /dev/null
++++ b/packages/core/src/streams/library-first.ts
+@@ -0,0 +1,66 @@
++import { Addon, ParsedStream, UserData } from '../db/schemas.js';
++import { constants, FeatureControl } from '../utils/index.js';
++import { usenetEngineConfig } from '../usenet/engine/config.js';
++
++const some = (list: unknown) => Array.isArray(list) && list.length > 0;
++
++/**
++ * Splits the addons into Library addons that asked to be consulted first and
++ * everything else. `undefined` when no Library addon asked, when there is
++ * nothing else to hold back, or when the user has stream expression filters
++ * or a stream proxy: both act on the result list later, where holding addons
++ * back would change the outcome.
++ */
++export function splitLibraryFirst(
++  addons: Addon[],
++  userData: Pick<
++    UserData,
++    | 'requiredStreamExpressions'
++    | 'excludedStreamExpressions'
++    | 'includedStreamExpressions'
++    | 'proxy'
++  >
++): { first: Addon[]; rest: Addon[] } | undefined {
++  if (
++    some(userData.requiredStreamExpressions) ||
++    some(userData.excludedStreamExpressions) ||
++    some(userData.includedStreamExpressions) ||
++    // Links that still have to pass through a proxy can be dropped later.
++    userData.proxy?.enabled === true
++  ) {
++    return undefined;
++  }
++  const first = addons.filter(
++    (addon) =>
++      addon.preset.type === 'library' &&
++      addon.preset.options?.libraryFirst === true
++  );
++  if (first.length === 0 || first.length === addons.length) return undefined;
++  return { first, rest: addons.filter((addon) => !first.includes(addon)) };
++}
++
++/**
++ * Whether the library produced something playable for this request. Native
++ * Usenet results do not count while no provider is configured. If any
++ * of it is of a type this instance removes from every response, the answer
++ * is no: what is left after that removal is not known here.
++ */
++export function libraryAnswered(
++  streams: ParsedStream[],
++  disabledTypes: ReadonlySet<string> = FeatureControl.disabledStreamTypes,
++  nativeUsenetReady: boolean = usenetEngineConfig().providers.length > 0
++): boolean {
++  const playable = streams.filter(
++    (stream) =>
++      !!stream.url &&
++      !['error', 'statistic', 'info'].includes(stream.type) &&
++      // The native service cannot play anything without a provider.
++      (nativeUsenetReady ||
++        stream.type !== 'usenet' ||
++        stream.service?.id !== constants.AIOSTREAMS_SERVICE)
++  );
++  return (
++    playable.length > 0 &&
++    !playable.some((stream) => disabledTypes.has(stream.type))
++  );
++}
+diff --git a/packages/core/src/transformers/stremio.ts b/packages/core/src/transformers/stremio.ts
+index 49dc223..0b06177 100644
+--- a/packages/core/src/transformers/stremio.ts
++++ b/packages/core/src/transformers/stremio.ts
+@@ -28,6 +28,7 @@ import {
+   turnSpent,
+ } from '../utils/index.js';
+ import { generateBingeGroup } from './utils.js';
++import { savePlanner } from '../save-for-later/index.js';
+ 
+ type ErrorOptions = {
+   errorTitle?: string;
+@@ -168,7 +169,11 @@ export class StremioTransformer {
+       statistics: { title: string; description: string; forced?: boolean }[];
+     }>,
+     formatterContext: FormatterContext,
+-    options?: { provideStreamData?: boolean; disableAutoplay?: boolean }
++    options?: {
++      provideStreamData?: boolean;
++      disableAutoplay?: boolean;
++      saveActions?: boolean;
++    }
+   ): Promise<AIOStreamResponse> {
+     const formatter = createFormatter(formatterContext);
+     const {
+@@ -176,6 +181,12 @@ export class StremioTransformer {
+       errors,
+     } = response;
+     const { provideStreamData, disableAutoplay } = options ?? {};
++    // Only for a person's own stream list: results handed on with stream data
++    // go to another program, which would treat the entry as a stream.
++    const planSave =
++      options?.saveActions && !provideStreamData
++        ? savePlanner(this.userData)
++        : undefined;
+ 
+     const transformedStreams: AIOStream[] = [];
+ 
+@@ -183,12 +194,26 @@ export class StremioTransformer {
+ 
+     for (const [index, stream] of streams.entries()) {
+       if (turnSpent()) await nextTurn();
+-      transformedStreams.push(
+-        await this.convertParsedStreamToStream(stream, formatter, index, {
++      const transformed = await this.convertParsedStreamToStream(
++        stream,
++        formatter,
++        index,
++        {
+           disableAutoplay: disableAutoplay ?? false,
+           provideStreamData: provideStreamData ?? false,
+-        })
++        }
+       );
++      transformedStreams.push(transformed);
++      // A Save entry sits under its release and takes no part in numbering
++      // or autoplay grouping.
++      const saveUrl = planSave?.(stream);
++      if (saveUrl) {
++        transformedStreams.push({
++          name: '💾 Save for later',
++          description: transformed.description,
++          url: saveUrl,
++        } as AIOStream);
++      }
+     }
+ 
+     logger.info(
+diff --git a/packages/server/src/routes/api/debrid.ts b/packages/server/src/routes/api/debrid.ts
+index 8780993..36bdb5a 100644
+--- a/packages/server/src/routes/api/debrid.ts
++++ b/packages/server/src/routes/api/debrid.ts
+@@ -7,6 +7,9 @@ import {
+   DebridError,
+   decodeFallbackKey,
+   decodeFileInfo,
++  saveForLater,
++  SAVE_QUERY_PARAM,
++  type SaveOutcome,
+   describeChainItem,
+   getPlayChain,
+   parsePlaybackUrl,
+@@ -30,6 +33,14 @@ import {
+   mapDebridErrorToStaticFile,
+ } from '../../utils/static-errors.js';
+ import { slateHelpForDebridError, slateRedirect } from '../../utils/slate.js';
++
++const SAVE_SLATES: Record<SaveOutcome, string> = {
++  saved: 'saved.mp4',
++  exists: 'already_saved.mp4',
++  limit: 'save_limit.mp4',
++  unavailable: 'save_unavailable.mp4',
++  failed: 'save_failed.mp4',
++};
+ import { corsMiddleware } from '../../middlewares/cors.js';
+ import { loginRateLimiter } from '../../middlewares/ratelimit.js';
+ import { createResponse } from '../../utils/responses.js';
+@@ -71,6 +82,21 @@ router.get(
+         filename,
+       } = req.params;
+ 
++      // A save request answers with a clip whatever went wrong, so it is
++      // taken before anything that answers with an API error.
++      if (req.query[SAVE_QUERY_PARAM] !== undefined) {
++        const outcome = await saveForLater(
++          { encryptedStoreAuth, fileInfoRaw },
++          { token: req.query[SAVE_QUERY_PARAM], clientIp: req.userIp }
++        ).catch((error): SaveOutcome => {
++          logger.error({ error }, 'save for later request failed');
++          return 'failed';
++        });
++        res.setHeader('Cache-Control', 'no-store');
++        slateRedirect(res, SAVE_SLATES[outcome], 307);
++        return;
++      }
++
+       // Validate the clicked item decodes (preserves the 400 contract) and tells
+       // us which kind it is for cross-type filtering.
+       const fileInfo = await decodeFileInfo(fileInfoRaw);
+@@ -186,13 +212,11 @@ router.get(
+               signal
+             ),
+         },
+-        ...fallbacks.map(
+-          (f): FailoverAttempt => ({
+-            label: describeChainItem(f),
+-            rank: f.rank,
+-            resolve: resolveTarget(f),
+-          })
+-        ),
++        ...fallbacks.map((f): FailoverAttempt => ({
++          label: describeChainItem(f),
++          rank: f.rank,
++          resolve: resolveTarget(f),
++        })),
+       ];
+ 
+       const runCfg = {
+diff --git a/packages/server/src/routes/stremio/stream.ts b/packages/server/src/routes/stremio/stream.ts
+index 8586f23..d7f8389 100644
+--- a/packages/server/src/routes/stremio/stream.ts
++++ b/packages/server/src/routes/stremio/stream.ts
+@@ -53,6 +53,7 @@ router.get(
+ 
+       const aiostreams = await new AIOStreams(req.userData, {
+         setupKey: req.setupKey,
++        libraryFirst: true,
+       }).initialise();
+ 
+       const disableAutoplay = await aiostreams.shouldStopAutoPlay(type, id);
+@@ -70,7 +71,7 @@ router.get(
+           await transformer.transformStreams(
+             response,
+             streamContext.toFormatterContext(response.data.streams),
+-            { provideStreamData, disableAutoplay }
++            { provideStreamData, disableAutoplay, saveActions: true }
+           )
+         );
+     } catch (error) {
+diff --git a/packages/server/src/utils/slate.ts b/packages/server/src/utils/slate.ts
+index 4346b83..755b019 100644
+--- a/packages/server/src/utils/slate.ts
++++ b/packages/server/src/utils/slate.ts
+@@ -23,7 +23,7 @@ export type SlateHelp =
+  */
+ const SLATE_MESSAGES: Record<
+   string,
+-  { title: string; body: string; help?: SlateHelp }
++  { title: string; body: string; help?: SlateHelp; fallback?: string }
+ > = {
+   '500.mp4': {
+     title: 'Something went wrong',
+@@ -84,6 +84,31 @@ const SLATE_MESSAGES: Record<
+     title: 'Done',
+     body: 'Library refresh completed successfully.',
+   },
++  'saved.mp4': {
++    title: 'Saved for later',
++    body: 'This release is being added to your library. It will be ready to play from there shortly.',
++    fallback: '200.mp4',
++  },
++  'already_saved.mp4': {
++    title: 'Already in your library',
++    body: 'This release was saved earlier. Play it from your library.',
++    fallback: '200.mp4',
++  },
++  'save_limit.mp4': {
++    title: 'Daily save limit reached',
++    body: 'You have used every save attempt this instance allows in one day, including any that failed. The count resets at midnight UTC.',
++    fallback: '429.mp4',
++  },
++  'save_unavailable.mp4': {
++    title: 'Cannot save this release',
++    body: 'Saving for later is not available for this source.',
++    fallback: '403.mp4',
++  },
++  'save_failed.mp4': {
++    title: 'Could not save',
++    body: 'This release could not be added to your library. Try a different one.',
++    fallback: 'download_failed.mp4',
++  },
+ };
+ 
+ const clamp = (s: string, maxLen: number): string =>
+@@ -193,5 +218,5 @@ export const slateRedirect = (
+       return;
+     }
+   }
+-  res.redirect(statusCode, `/static/${staticFile}`);
++  res.redirect(statusCode, `/static/${msg?.fallback ?? staticFile}`);
+ };
