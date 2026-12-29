@@ -54,13 +54,11 @@ edit('/opt/worldmonitor/scripts/ais-relay.cjs', [
   {
     from: "'https://api.worldmonitor.app/",
     to: "(process.env.API_BASE_URL || 'http://127.0.0.1:8080') + '/",
-    count: 5,
+    count: 1,
   },
   { from: "'[Relay] OpenSky request (MISS):', openskyUrl);", to: "'[Relay] OpenSky request (MISS):', __elfHost(openskyUrl));", count: 1 },
   { from: 'OpenSky upstream ${upstreamStatus} for ${openskyUrl},', to: 'OpenSky upstream ${upstreamStatus} for ${__elfHost(openskyUrl)},', count: 1 },
-  { from: "'[Relay] RSS request (MISS):', feedUrl);", to: "'[Relay] RSS request (MISS):', __elfHost(feedUrl));", count: 1 },
   { from: '`[Relay] Following redirect to: ${redirectUrl}`', to: '`[Relay] Following redirect to: ${__elfHost(redirectUrl)}`', count: 1 },
-  { from: "'[Relay] RSS 304 revalidated:', feedUrl);", to: "'[Relay] RSS 304 revalidated:', __elfHost(feedUrl));", count: 1 },
   { from: 'RSS upstream ${response.statusCode} for ${feedUrl} ', to: 'RSS upstream ${response.statusCode} for ${__elfHost(feedUrl)} ', count: 1 },
   { from: 'RSS timeout for ${feedUrl} ', to: 'RSS timeout for ${__elfHost(feedUrl)} ', count: 1 },
   // Flight and NOTAM searches: counts and statuses, not the callsign, box,
@@ -90,7 +88,7 @@ edit('/opt/worldmonitor/scripts/ais-relay.cjs', [
   },
 ], "\nfunction __elfHost(u) { try { return new URL(String(u)).hostname; } catch { return 'invalid'; } }\n");
 // Seeders and the relay's digest helper fall back to the local dashboard too.
-for (const f of ['seed-china-decision-signals.mjs', 'seed-insights.mjs', 'seed-resilience-scores.mjs', 'verify-import-hhi-coverage.mjs']) {
+for (const f of ['seed-china-decision-signals.mjs', 'seed-resilience-scores.mjs', 'verify-import-hhi-coverage.mjs']) {
   edit(`/opt/worldmonitor/scripts/${f}`, [
     { from: "process.env.API_BASE_URL || 'https://api.worldmonitor.app'", to: "process.env.API_BASE_URL || 'http://127.0.0.1:8080'", count: 1 },
   ]);
@@ -101,6 +99,13 @@ edit('/opt/worldmonitor/scripts/seed-security-advisories.mjs', [
 ]);
 edit('/opt/worldmonitor/scripts/lib/classify-digest-request.cjs', [
   { from: 'const DEFAULT_CLASSIFY_API_BASE = `https://${DEFAULT_CLASSIFY_API_HOST}`;', to: "const DEFAULT_CLASSIFY_API_BASE = 'http://127.0.0.1:8080';", count: 1 },
+  // The relay leaves its API loops off when it would call production without a
+  // relay key; keep that test against production, not the local default above.
+  { from: 'resolveClassifyApiBase(env) !== DEFAULT_CLASSIFY_API_BASE', to: 'resolveClassifyApiBase(env) !== `https://${DEFAULT_CLASSIFY_API_HOST}`', count: 1 },
+]);
+// The warm-ping seeders (and seed-insights' digest read), likewise.
+edit('/opt/worldmonitor/scripts/lib/warm-ping-api.mjs', [
+  { from: 'return (raw || DEFAULT_WARM_PING_API_BASE).replace', to: "return (raw || 'http://127.0.0.1:8080').replace", count: 1 },
 ]);
 
 // API handlers: no search text or request URLs in their warnings, and no
