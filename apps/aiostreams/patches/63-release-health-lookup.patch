@@ -1,0 +1,1430 @@
+diff --git a/packages/core/src/builtins/base/debrid.ts b/packages/core/src/builtins/base/debrid.ts
+index 32d495b49..6a594c655 100644
+--- a/packages/core/src/builtins/base/debrid.ts
++++ b/packages/core/src/builtins/base/debrid.ts
+@@ -897,6 +897,10 @@ export abstract class BaseDebridAddon<T extends BaseDebridConfig> {
+         torrentOrNzb.type === 'usenet' ? torrentOrNzb.infoUrl : undefined,
+       releaseKey:
+         torrentOrNzb.type === 'usenet' ? torrentOrNzb.releaseKey : undefined,
++      releaseNameKeys:
++        torrentOrNzb.type === 'usenet'
++          ? torrentOrNzb.releaseNameKeys
++          : undefined,
+       idMatched: torrentOrNzb.confirmed === true ? true : undefined,
+       servers:
+         torrentOrNzb.service?.id === 'nntp'
+diff --git a/packages/core/src/builtins/newznab/addon.ts b/packages/core/src/builtins/newznab/addon.ts
+index 74609d127..7e9ea9937 100644
+--- a/packages/core/src/builtins/newznab/addon.ts
++++ b/packages/core/src/builtins/newznab/addon.ts
+@@ -4,7 +4,11 @@ import { appConfig, constants, createLogger } from '../../utils/index.js';
+ import { Torrent, NZB } from '../../debrid/index.js';
+ import { SearchMetadata } from '../base/debrid.js';
+ import { hashNzbUrl, prowlarrNzbHash } from '../../debrid/utils.js';
+-import { toUnixSeconds, usenetKey } from '../../release-blocklist/index.js';
++import {
++  releaseNameKeys,
++  toUnixSeconds,
++  usenetKey,
++} from '../../release-blocklist/index.js';
+ import {
+   BaseNabApi,
+   NabApiOptions,
+@@ -205,6 +209,7 @@ export class NewznabAddon extends BaseNabAddon<NewznabAddonConfig, NewznabApi> {
+       if (releaseKey) {
+         nzb.releaseKey = releaseKey;
+       }
++      nzb.releaseNameKeys = releaseNameKeys(result.title, toUnixSeconds(date));
+ 
+       nzbs.push(nzb);
+     }
+diff --git a/packages/core/src/builtins/prowlarr/addon.ts b/packages/core/src/builtins/prowlarr/addon.ts
+index 4d350b21c..eee79eb0d 100644
+--- a/packages/core/src/builtins/prowlarr/addon.ts
++++ b/packages/core/src/builtins/prowlarr/addon.ts
+@@ -22,7 +22,11 @@ import {
+   proxyNzbs,
+ } from '../utils/general.js';
+ import { hashNzbUrl, prowlarrNzbHash } from '../../debrid/utils.js';
+-import { toUnixSeconds, usenetKey } from '../../release-blocklist/index.js';
++import {
++  releaseNameKeys,
++  toUnixSeconds,
++  usenetKey,
++} from '../../release-blocklist/index.js';
+ 
+ export const ProwlarrAddonConfigSchema = BaseDebridConfigSchema.extend({
+   url: z.string(),
+@@ -306,6 +310,10 @@ export class ProwlarrAddon extends BaseDebridAddon<ProwlarrAddonConfig> {
+         toUnixSeconds(result.publishDate)
+       );
+       if (releaseKey) nzb.releaseKey = releaseKey;
++      nzb.releaseNameKeys = releaseNameKeys(
++        result.title,
++        toUnixSeconds(result.publishDate)
++      );
+       nzbs.push(nzb);
+     }
+     if (this.userData.proxyAuth) {
+diff --git a/packages/core/src/config/schema/release-blocklist.ts b/packages/core/src/config/schema/release-blocklist.ts
+index 2fd9c7cb0..f5a68fc0d 100644
+--- a/packages/core/src/config/schema/release-blocklist.ts
++++ b/packages/core/src/config/schema/release-blocklist.ts
+@@ -118,6 +118,17 @@ export const releaseBlocklistSchema = {
+     secret: false,
+     ui: SUBSCRIPTION_UI,
+   },
++  healthLookupUrl: {
++    schema: optionalUrlString,
++    default: null as string | null,
++    label: 'Release health lookup URL',
++    description:
++      'An http(s) endpoint asked, once per search, which Usenet results are known bad on every provider they would be fetched from. Those are filtered out as blocklisted releases are. One-way release keys and provider hostnames only: never a title or URL. Nothing is filtered when the providers are not known or the answer is late or incomplete. Unset asks nothing.',
++    env: 'RELEASE_HEALTH_LOOKUP_URL',
++    requiresRestart: false,
++    secret: false,
++    ui: SUBSCRIPTION_UI,
++  },
+   retentionRelayUrl: {
+     schema: optionalUrlString,
+     default: null as string | null,
+diff --git a/packages/core/src/db/repositories/release-blocklist.ts b/packages/core/src/db/repositories/release-blocklist.ts
+index cdbce3f7a..4494eaf5a 100644
+--- a/packages/core/src/db/repositories/release-blocklist.ts
++++ b/packages/core/src/db/repositories/release-blocklist.ts
+@@ -342,6 +342,22 @@ export class ReleaseBlocklistRepository {
+     return false;
+   }
+ 
++  /** The keys among these that an override allows. */
++  static async overriddenKeys(keys: string[]): Promise<Set<string>> {
++    const allowed = new Set<string>();
++    const unique = [...new Set(keys)];
++    for (let i = 0; i < unique.length; i += KEY_CHUNK_SIZE) {
++      const chunk = join(
++        unique.slice(i, i + KEY_CHUNK_SIZE).map((k) => sql`${k}`)
++      );
++      const rows = await getDb().query<{ k: string }>(
++        sql`SELECT k FROM release_blocklist_overrides WHERE k IN (${chunk})`
++      );
++      for (const row of rows) allowed.add(row.k);
++    }
++    return allowed;
++  }
++
+   /** Whether this instance's own list flags the key, any verdict. */
+   static async isLocallyBlocked(key: string): Promise<boolean> {
+     if (!isValidReleaseKey(key)) return false;
+diff --git a/packages/core/src/db/schemas.ts b/packages/core/src/db/schemas.ts
+index a1cb13829..b11198520 100644
+--- a/packages/core/src/db/schemas.ts
++++ b/packages/core/src/db/schemas.ts
+@@ -2,7 +2,7 @@ import { z } from 'zod';
+ import * as constants from '../utils/constants.js';
+ import { config } from '../config/index.js';
+ import { MEDIA_INFO_BACKFILL_SOURCES } from '../config/schema/media-info.js';
+-import { WD1_KEY_REGEX } from '../release-blocklist/keys.js';
++import { ND1_KEY_REGEX, WD1_KEY_REGEX } from '../release-blocklist/keys.js';
+ 
+ /**
+  * Stream Expression Language string with a runtime-configurable maximum length
+@@ -1332,11 +1332,18 @@ export const ReleaseKeySchema = z
+   .optional()
+   .catch(undefined);
+ 
++export const ReleaseNameKeysSchema = z
++  .array(z.string().regex(ND1_KEY_REGEX))
++  .max(3)
++  .optional()
++  .catch(undefined);
++
+ export const StreamSchema = z.looseObject({
+   url: z.string().nullable().optional(),
+   nzbUrl: z.string().nullable().optional(),
+   infoUrl: z.string().nullable().optional(),
+   releaseKey: ReleaseKeySchema,
++  releaseNameKeys: ReleaseNameKeysSchema,
+   idMatched: z.boolean().optional(),
+   servers: z.array(z.string().min(1)).nullable().optional(),
+   rarUrls: z.array(SourceSchema).nullable().optional(),
+@@ -1541,6 +1548,7 @@ export const ParsedStreamSchema = z.object({
+   nzbUrl: z.string().optional(),
+   infoUrl: z.string().optional(),
+   releaseKey: ReleaseKeySchema,
++  releaseNameKeys: ReleaseNameKeysSchema,
+   // Same-release failover targets harvested from discarded duplicates by the
+   // deduplicator merge step. Each is another playback URL for the *same*
+   // release (a different indexer's NZB or another addon's debrid link).
+diff --git a/packages/core/src/debrid/utils.ts b/packages/core/src/debrid/utils.ts
+index ff66dbd9e..ef8e01d9b 100644
+--- a/packages/core/src/debrid/utils.ts
++++ b/packages/core/src/debrid/utils.ts
+@@ -356,6 +356,8 @@ export interface NZB extends BaseFile {
+   easynewsUrl?: string;
+   serviceItemId?: string;
+   releaseKey?: string;
++  /** See `nameDayKeys`; set only while health lookups are on. */
++  releaseNameKeys?: string[];
+   infoUrl?: string;
+ }
+ 
+diff --git a/packages/core/src/parser/streams.ts b/packages/core/src/parser/streams.ts
+index 442bf7ff1..be70de80b 100644
+--- a/packages/core/src/parser/streams.ts
++++ b/packages/core/src/parser/streams.ts
+@@ -92,6 +92,10 @@ class StreamParser {
+     return undefined;
+   }
+ 
++  protected getReleaseNameKeys(stream: Stream): string[] | undefined {
++    return undefined;
++  }
++
+   protected getIdMatched(stream: Stream): boolean | undefined {
+     return undefined;
+   }
+@@ -115,6 +119,7 @@ class StreamParser {
+       nzbUrl: stream.nzbUrl || undefined,
+       infoUrl: stream.infoUrl || undefined,
+       releaseKey: this.getReleaseKey(stream),
++      releaseNameKeys: this.getReleaseNameKeys(stream),
+       idMatched: this.getIdMatched(stream),
+       tarUrls: stream.tarUrls ?? undefined,
+       tgzUrls: stream.tgzUrls ?? undefined,
+diff --git a/packages/core/src/presets/builtin.ts b/packages/core/src/presets/builtin.ts
+index 365ca8df3..5ab1752ad 100644
+--- a/packages/core/src/presets/builtin.ts
++++ b/packages/core/src/presets/builtin.ts
+@@ -26,6 +26,10 @@ export class BuiltinStreamParser extends StreamParser {
+       : undefined;
+   }
+ 
++  protected override getReleaseNameKeys(stream: Stream): string[] | undefined {
++    return stream.releaseNameKeys;
++  }
++
+   protected override getIdMatched(stream: Stream): boolean | undefined {
+     return stream.idMatched === true ? true : undefined;
+   }
+diff --git a/packages/core/src/release-blocklist/filter.ts b/packages/core/src/release-blocklist/filter.ts
+index 61d70bba6..d5d114378 100644
+--- a/packages/core/src/release-blocklist/filter.ts
++++ b/packages/core/src/release-blocklist/filter.ts
+@@ -39,22 +39,27 @@ export function blocklistEvalOptions(): BlocklistEvalOptions {
+  * gateway account, say). They scope the subscribed list's verdicts only;
+  * every other source is judged exactly as upstream judges it. It is only
+  * asked once the subscribed list has something to judge.
++ *
++ * `healthLookup` judges the streams no list flagged (see health-lookup.ts).
+  */
+ export async function applyReleaseBlocklist<T extends BlocklistKeyableStream>(
+   streams: T[],
+   onRemoved?: (stream: T, verdict: BlocklistEvalResult) => void,
+-  fallbackBackbones?: () => Promise<string[]>
++  fallbackBackbones?: () => Promise<string[]>,
++  healthLookup?: (streams: T[]) => Promise<Map<T, BlocklistEvalResult>>
+ ): Promise<T[]> {
+   if (streams.length === 0 || !config.releaseBlocklist.enabled) return streams;
+   try {
+-    if (!(await ReleaseBlocklistRepository.hasEntries())) return streams;
++    if (!healthLookup && !(await ReleaseBlocklistRepository.hasEntries())) {
++      return streams;
++    }
+ 
+     const keys = new Set<string>();
+     for (const stream of streams) {
+       const key = streamReleaseKey(stream);
+       if (key) keys.add(key);
+     }
+-    if (keys.size === 0) return streams;
++    if (!healthLookup && keys.size === 0) return streams;
+ 
+     const opts = blocklistEvalOptions();
+     // Ask for the request's backbones only when the answer can change a
+@@ -78,14 +83,19 @@ export async function applyReleaseBlocklist<T extends BlocklistKeyableStream>(
+       [...keys],
+       opts
+     );
+-    if (verdicts.size === 0) return streams;
++    if (!healthLookup && verdicts.size === 0) return streams;
++    const listed = (stream: T) => {
++      const key = streamReleaseKey(stream);
++      const verdict = key ? verdicts.get(key) : undefined;
++      return verdict?.filtered ? verdict : undefined;
++    };
++    const looked = await healthLookup?.(streams.filter((s) => !listed(s)));
+ 
+     const kept: T[] = [];
+     const removed: Array<[T, BlocklistEvalResult]> = [];
+     for (const stream of streams) {
+-      const key = streamReleaseKey(stream);
+-      const verdict = key ? verdicts.get(key) : undefined;
+-      if (verdict?.filtered) {
++      const verdict = listed(stream) ?? looked?.get(stream);
++      if (verdict) {
+         removed.push([stream, verdict]);
+       } else {
+         kept.push(stream);
+diff --git a/packages/core/src/release-blocklist/fingerprint.ts b/packages/core/src/release-blocklist/fingerprint.ts
+index 48a59e7b3..862dbcb5a 100644
+--- a/packages/core/src/release-blocklist/fingerprint.ts
++++ b/packages/core/src/release-blocklist/fingerprint.ts
+@@ -34,6 +34,48 @@ export function computeUsenetFingerprint(
+   return `wd1:${digest.subarray(0, 16).toString('hex')}`;
+ }
+ 
++// Listed out: `\s` also matches U+FEFF and misses U+001C-U+001F and U+0085,
++// and one differing character is a different key.
++const NAME_WHITESPACE =
++  /[\t-\r\x1c- \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/g;
++
++/** A release name without the spelling differences between indexers and tools. */
++export function canonicalReleaseName(name: string): string {
++  const canonical = name
++    .toLowerCase()
++    .replace(/[<>:"/\\|?*]/g, ' ')
++    .replace(NAME_WHITESPACE, '.')
++    .replace(/\.+/g, '.')
++    .replace(/^\.|\.$/g, '');
++  return canonical.endsWith('.nzb')
++    ? canonical.slice(0, -4).replace(/^\.|\.$/g, '')
++    : canonical;
++}
++
++/**
++ * Release name keys: `nd1:` plus the first 16 bytes of
++ * SHA-256(`{canonical name}|{YYYY-MM-DD}`) as lowercase hex, for the post's
++ * UTC day, the day before and the day after, in that order. An indexer's date
++ * and an NZB's own can differ by a day around midnight. Empty without a name
++ * or an exact post time.
++ */
++export function nameDayKeys(
++  name: string | null | undefined,
++  usenetDateUnixSeconds: number | null | undefined
++): string[] {
++  const canonical = canonicalReleaseName(name ?? '');
++  const day = Math.floor((usenetDateUnixSeconds ?? NaN) / SECONDS_PER_DAY);
++  // Up to 9999-12-30: the day after must still be a four-digit year.
++  if (!canonical || !(day > 0 && day < 2932895)) return [];
++  return [day, day - 1, day + 1].map((d) => {
++    const date = new Date(d * SECONDS_PER_DAY * 1000).toISOString();
++    const digest = createHash('sha256')
++      .update(`${canonical}|${date.slice(0, 10)}`, 'utf8')
++      .digest();
++    return `nd1:${digest.subarray(0, 16).toString('hex')}`;
++  });
++}
++
+ /**
+  * Coerce an indexer-supplied date (epoch seconds or millis, a Date, or a
+  * date string) to unix seconds, or null when it cannot be trusted.
+diff --git a/packages/core/src/release-blocklist/health-lookup.test.ts b/packages/core/src/release-blocklist/health-lookup.test.ts
+new file mode 100644
+index 000000000..4508c4f8c
+--- /dev/null
++++ b/packages/core/src/release-blocklist/health-lookup.test.ts
+@@ -0,0 +1,772 @@
++import assert from 'node:assert/strict';
++import { after, before, beforeEach, describe, it, mock } from 'node:test';
++import dns from 'node:dns';
++import { syncBuiltinESMExports } from 'node:module';
++import { mkdtempSync, rmSync } from 'node:fs';
++import {
++  createServer,
++  type IncomingMessage,
++  type ServerResponse,
++} from 'node:http';
++import type { AddressInfo } from 'node:net';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++
++const scratch = mkdtempSync(join(tmpdir(), 'health-lookup-'));
++
++const servers: Array<ReturnType<typeof createServer>> = [];
++async function serve(
++  handler: (req: IncomingMessage, res: ServerResponse) => void
++): Promise<number> {
++  const server = createServer(handler);
++  servers.push(server);
++  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
++  return (server.address() as AddressInfo).port;
++}
++const json = (res: ServerResponse, body: unknown, status = 200) => {
++  res.writeHead(status, { 'content-type': 'application/json' });
++  res.end(JSON.stringify(body));
++};
++
++// The lookup endpoint. `known` is what it knows, by key.
++type Answer = (body: any, res: ServerResponse) => void;
++let known: Record<string, { status: string; at?: number }> = {};
++let asked: Array<{
++  path: string;
++  keys: string[];
++  hosts: string[];
++  raw: string;
++}>;
++const pick: Answer = (body, res) =>
++  json(res, {
++    backbones: ['one'],
++    complete: true,
++    known: 1,
++    results: Object.fromEntries(
++      body.keys
++        .filter((k: string) => known[k])
++        .map((k: string) => [k, known[k]])
++    ),
++  });
++let answer: Answer = pick;
++const hubPort = await serve((req, res) => {
++  let raw = '';
++  req.on('data', (chunk) => (raw += chunk));
++  req.on('end', () => {
++    const body = raw ? JSON.parse(raw) : {};
++    asked.push({
++      path: req.url ?? '',
++      keys: body.keys,
++      hosts: body.hosts,
++      raw,
++    });
++    if (req.method === 'POST') answer(body, res);
++    else json(res, {});
++  });
++});
++
++// Stands in for a stream gateway's store API: what it fetches from, and an
++// empty check of any NZB.
++let storeUser: unknown = {};
++const storePort = await serve((req, res) => {
++  json(res, {
++    data: req.url === '/v0/store/user' ? storeUser : { items: [] },
++  });
++});
++
++const DAY = 86400;
++const at = (iso: string) => Math.floor(Date.parse(iso) / 1000);
++const TITLE = 'Some.Movie.2020.1080p.WEB.x264-GRP';
++const TITLE_2 = 'Some Movie &amp; Co: 2020 2160p WEB x265-GRP';
++// Made outside this code, by the rule a lookup service uses, from the names above.
++const ND1 = {
++  nov19: 'nd1:e06bc6ed5eec78a7e49f05b9185d11e7',
++  nov20: 'nd1:6ad311be9443590e96fe36b388d1e69c',
++  nov21: 'nd1:d6a0c5f5ab2f3b28f6a2af8805b7df8c',
++  second19: 'nd1:5e8fba544d36641c10c567adf75855ec',
++  second20: 'nd1:53f81356c4c652b971ad929268a6f6c0',
++};
++
++// A Newznab indexer. The date an item was listed (pubDate) is days after the
++// date it was posted (usenetdate).
++const item = (title: string, id: number, attrs: string) =>
++  `<item><title>${title}</title><guid>https://indexer.example.com/${id}</guid>
++   <pubDate>Mon, 30 Nov 2026 10:00:00 +0000</pubDate>
++   <enclosure url="https://indexer.example.com/get/${id}?key=SECRET" length="${id}000000" type="application/x-nzb"/>
++   <newznab:attr name="size" value="${id}000000"/>${attrs}</item>`;
++const indexerPort = await serve((req, res) => {
++  res.writeHead(200, { 'content-type': 'application/xml' });
++  if (req.url?.includes('t=caps')) {
++    res.end(`<?xml version="1.0"?><caps><server title="Indexer"/>
++      <limits max="100" default="100"/><searching>
++      <search available="yes" supportedParams="q"/>
++      <movie-search available="yes" supportedParams="q,imdbid"/>
++      </searching><categories/></caps>`);
++    return;
++  }
++  const posted = (value: string) =>
++    `<newznab:attr name="usenetdate" value="${value}"/><newznab:attr name="poster" value="poster@example.com"/>`;
++  res.end(`<?xml version="1.0"?>
++    <rss xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel>
++    <newznab:response offset="0" total="3"/>
++    ${item(TITLE, 1, posted('Fri, 20 Nov 2026 23:40:00 +0000'))}
++    ${item(TITLE_2, 2, posted('Fri, 20 Nov 2026 01:30:00 +0200'))}
++    ${item('Some.Movie.2020.720p.WEB.x264-OTHER', 3, posted('Fri, 20 Nov 2026 12:00:00 +0000'))}
++    </channel></rss>`);
++});
++
++// A Prowlarr with one Usenet indexer and one result.
++const prowlarrPort = await serve((req, res) => {
++  if (req.url?.includes('/indexer')) {
++    const name = 'indexer';
++    json(res, [
++      {
++        id: 1,
++        name,
++        sortName: name,
++        definitionName: name,
++        enable: true,
++        protocol: 'usenet',
++        tags: [],
++      },
++    ]);
++    return;
++  }
++  json(
++    res,
++    req.url?.includes('/search')
++      ? [
++          {
++            guid: 'https://indexer.example.com/1',
++            ageHours: 900.4,
++            publishDate: '2026-11-20T23:40:00Z',
++            size: 1000,
++            indexer: 'indexer',
++            title: TITLE,
++            downloadUrl: 'https://indexer.example.com/get/1',
++          },
++        ]
++      : []
++  );
++});
++
++// Test resolver: *.private.test is a private (loopback) address.
++const realLookup = dns.lookup;
++mock.method(dns, 'lookup', ((hostname: string, options: any, callback: any) => {
++  if (typeof options === 'function') {
++    callback = options;
++    options = {};
++  }
++  if (!hostname.endsWith('.private.test')) {
++    return (realLookup as any)(hostname, options, callback);
++  }
++  if (options?.all)
++    return callback(null, [{ address: '127.0.0.1', family: 4 }]);
++  return callback(null, '127.0.0.1', 4);
++}) as any);
++syncBuiltinESMExports();
++
++const HUB = `http://hub.private.test:${hubPort}`;
++process.env.ALLOW_PRIVATE_URLS = 'false';
++process.env.BUILTIN_STREMTHRU_URL = `http://127.0.0.1:${storePort}`;
++// A store that fetches Usenet through the gateway, so it reports hosts.
++process.env.TORBOX_USENET_VIA_STREMTHRU = 'true';
++delete process.env.RELEASE_BLOCKLIST_SUBSCRIPTION_URL;
++const ENV_KEYS = [
++  'RELEASE_HEALTH_LOOKUP_URL',
++  'RELEASE_BLOCKLIST_ENABLED',
++  'RELEASE_BLOCKLIST_BACKBONE_GROUPING',
++  'RELEASE_BLOCKLIST_BACKBONE_SCOPE',
++];
++for (const key of ENV_KEYS) delete process.env[key];
++
++const { settingsStore } = await import('../config/index.js');
++const { initDb, closeDb, getDb } = await import('../db/db.js');
++const { SettingsRepository } = await import('../db/repositories/settings.js');
++await import('../index.js');
++const { installPrivateAddressGuard } =
++  await import('../utils/http/private-addresses.js');
++const { ReleaseBlocklistRepository } =
++  await import('../db/repositories/release-blocklist.js');
++const { NewznabAddon } = await import('../builtins/newznab/addon.js');
++const { ProwlarrAddon } = await import('../builtins/prowlarr/addon.js');
++const { Wrapper } = await import('../main/wrapper.js');
++const { canonicalReleaseName, nameDayKeys } = await import('./fingerprint.js');
++const { isValidReleaseKey } = await import('./keys.js');
++const { resetHealthLookupForTests } = await import('./health-lookup.js');
++const StreamFilterer = (await import('../streams/filterer.js')).default as any;
++
++async function setEnv(values: Record<string, string>) {
++  for (const key of ENV_KEYS) delete process.env[key];
++  Object.assign(process.env, values);
++  await settingsStore.reload();
++}
++
++const wd = (n: number) => `wd1:${n.toString(16).padStart(32, '0')}`;
++const NOW = at('2026-11-20T12:00:00Z');
++let nextId = 0;
++const stream = (releaseKey?: string, name?: string, service = 'torbox') => ({
++  id: `s${++nextId}`,
++  type: 'usenet',
++  service: { id: service, cached: false },
++  releaseKey,
++  releaseNameKeys: name ? nameDayKeys(name, NOW) : undefined,
++});
++const OTHER = stream(wd(999));
++
++let account = 0;
++const filterer = (services?: object[]) =>
++  new StreamFilterer({
++    services: services ?? [
++      // A fresh account each time, so no earlier host lookup is cached.
++      {
++        id: 'torbox',
++        enabled: true,
++        credentials: { apiKey: `k-health-${++account}` },
++      },
++    ],
++  });
++/** The ids left after the real filter pass. */
++const left = async (streams: Array<{ id: string }>, using = filterer()) =>
++  (await using.filterBlocklisted(streams)).map((s: { id: string }) => s.id);
++const ids = (...streams: Array<{ id: string }>) => streams.map((s) => s.id);
++
++before(async () => {
++  mock.method(SettingsRepository, 'getAll', async () => []);
++  mock.method(SettingsRepository, 'getVersion', async () => 0);
++  await settingsStore.initialise();
++  await initDb(`sqlite://${join(scratch, 'db.sqlite')}`);
++});
++
++beforeEach(async () => {
++  known = {};
++  asked = [];
++  answer = pick;
++  storeUser = { usenet_hosts: ['news.example.com'] };
++  resetHealthLookupForTests();
++  await getDb().exec('DELETE FROM release_blocklist_overrides');
++  await getDb().exec('DELETE FROM release_blocklist_entries');
++  await setEnv({ RELEASE_HEALTH_LOOKUP_URL: `${HUB}/lookup` });
++});
++
++after(async () => {
++  await closeDb();
++  rmSync(scratch, { recursive: true, force: true });
++  for (const server of servers) {
++    server.closeAllConnections();
++    server.close();
++  }
++});
++
++describe('name keys', () => {
++  it('canonicalise as the lookup service does', () => {
++    for (const [raw, expected] of [
++      [
++        'The.Movie.2024.1080p.BluRay.x264-GRP',
++        'the.movie.2024.1080p.bluray.x264-grp',
++      ],
++      [
++        'The Movie 2024 1080p BluRay x264-GRP',
++        'the.movie.2024.1080p.bluray.x264-grp',
++      ],
++      [
++        'The.Movie.2024.1080p.BluRay.x264-GRP.nzb',
++        'the.movie.2024.1080p.bluray.x264-grp',
++      ],
++      ['ALLCAPS.RELEASE.NZB', 'allcaps.release'],
++      ['Show: S01E01 <HDTV>', 'show.s01e01.hdtv'],
++      ['Weird*Chars?In|Name', 'weird.chars.in.name'],
++      ['a//b\\c', 'a.b.c'],
++      ['  spaced  name  ', 'spaced.name'],
++      ['file...name', 'file.name'],
++      ['.leading.and.trailing.', 'leading.and.trailing'],
++      ['Name.With.Quote"inside".mkv', 'name.with.quote.inside.mkv'],
++      // Whitespace is exactly what the service takes for it.
++      ['a\u0085b\u001cc\ufeffd', 'a.b.c\ufeffd'],
++      ['', ''],
++    ]) {
++      assert.equal(canonicalReleaseName(raw), expected, JSON.stringify(raw));
++      assert.equal(canonicalReleaseName(expected), expected);
++    }
++  });
++
++  it('match keys made by the lookup service', () => {
++    const day = at('2026-11-30T00:00:00Z');
++    for (const [name, key] of [
++      ['Some.Release.2026.1080p', 'nd1:01aac9eb09571f08965c5e40d246f201'],
++      ['  Über  Film (2026): "X"..nzb', 'nd1:b0d41925ba074dc12719123f6a67975c'],
++      ['A/B\\C?.nzb.nzb', 'nd1:0f901b37b4d9eafa86fb2eccd537ac80'],
++    ]) {
++      assert.equal(nameDayKeys(name, day)[0], key);
++      assert.equal(
++        nameDayKeys(name, day + DAY - 1)[0],
++        key,
++        'the whole UTC day'
++      );
++      assert.deepEqual(
++        [nameDayKeys(name, day + DAY)[1], nameDayKeys(name, day - 1)[2]],
++        [key, key],
++        'then the day before, then the day after'
++      );
++    }
++  });
++
++  it('need a name and a date, and are no blocklist keys', () => {
++    assert.deepEqual(nameDayKeys('', NOW), []);
++    assert.deepEqual(nameDayKeys(' .. ', NOW), []);
++    for (const date of [null, undefined, NaN, Infinity, 0, -DAY, 1e15]) {
++      assert.deepEqual(nameDayKeys('x', date), []);
++    }
++    assert.equal(isValidReleaseKey(nameDayKeys('x', NOW)[0]), false);
++  });
++});
++
++describe('from a real indexer search to the filter', () => {
++  /** The addon behind its own HTTP route, read as any addon is. */
++  async function search(type: 'newznab' | 'prowlarr' = 'newznab') {
++    const addonPort = await serve((_req, res) => {
++      const services = [{ id: 'torbox', credential: `k-search-${++account}` }];
++      const addon =
++        type === 'newznab'
++          ? new NewznabAddon({
++              url: `http://127.0.0.1:${indexerPort}`,
++              apiKey: 'SECRET',
++              services,
++            } as any)
++          : new ProwlarrAddon({
++              url: `http://127.0.0.1:${prowlarrPort}`,
++              apiKey: 'SECRET',
++              indexers: [],
++              tags: [],
++              services,
++            } as any);
++      (addon as any)._getSearchMetadata = async () => ({
++        primaryTitle: 'Some Movie',
++        titles: ['Some Movie', 'Some Movie & Co'],
++        year: 2020,
++        imdbId: 'tt0000001',
++      });
++      addon.getStreams('movie', 'tt0000001').then(
++        (streams) => json(res, { streams }),
++        (err) => json(res, { error: String(err) }, 500)
++      );
++    });
++    return new Wrapper({
++      preset: { id: 'n', type, options: {} },
++      manifestUrl: `http://127.0.0.1:${addonPort}/manifest.json`,
++      enabled: true,
++      name: 'Newznab',
++      timeout: 20_000,
++      instanceId: `n${addonPort}`,
++      resources: ['stream'],
++    } as any).getStreams('movie', 'tt0000001');
++  }
++
++  it('removes a release known dead only by its name and post day', async () => {
++    const streams = await search();
++    assert.equal(streams.length, 3);
++    known = { [ND1.nov20]: { status: 'dead', at: 5 } };
++    const kept = await filterer().filterBlocklisted(streams);
++    assert.equal(kept.length, 2);
++    assert.ok(!kept.some((s: any) => s.releaseNameKeys.includes(ND1.nov20)));
++
++    // The day each was posted (UTC), not the day it was listed; the title as
++    // the indexer gave it, entities decoded.
++    assert.deepEqual(streams[0].releaseNameKeys, [
++      ND1.nov20,
++      ND1.nov19,
++      ND1.nov21,
++    ]);
++    assert.deepEqual(streams[1].releaseNameKeys?.[0], ND1.second19);
++    assert.deepEqual(streams[1].releaseNameKeys?.[2], ND1.second20);
++
++    // One request, of keys and hosts and nothing else.
++    assert.equal(asked.length, 1);
++    assert.deepEqual(Object.keys(JSON.parse(asked[0].raw)).sort(), [
++      'hosts',
++      'keys',
++    ]);
++    assert.deepEqual(asked[0].hosts, ['news.example.com']);
++    assert.equal(asked[0].keys.length, 12, 'one wd1 and three nd1 each');
++    for (const key of asked[0].keys) {
++      assert.match(key, /^(wd1|nd1):[0-9a-f]{32}$/);
++    }
++  });
++
++  it('takes the exact publish date of a Prowlarr result', async () => {
++    const streams = await search('prowlarr');
++    assert.deepEqual(
++      streams.map((s) => s.releaseNameKeys),
++      [[ND1.nov20, ND1.nov19, ND1.nov21]]
++    );
++  });
++
++  it('carries no name keys while lookups are off', async () => {
++    await setEnv({});
++    const streams = await search();
++    assert.equal(streams.length, 3);
++    for (const s of streams) {
++      assert.equal(s.releaseNameKeys, undefined);
++      assert.ok(s.releaseKey);
++    }
++  });
++});
++
++describe('which verdicts remove a release', () => {
++  const [day, before_, after_] = nameDayKeys(TITLE, NOW);
++  const check = async (
++    verdicts: Record<string, string | [string, number]>,
++    removed: boolean
++  ) => {
++    resetHealthLookupForTests();
++    known = Object.fromEntries(
++      Object.entries(verdicts).map(([k, v]) => [
++        k,
++        typeof v === 'string'
++          ? { status: v, at: 1 }
++          : { status: v[0], at: v[1] },
++      ])
++    );
++    const s = stream(wd(1), TITLE);
++    assert.deepEqual(
++      await left([s, OTHER]),
++      removed ? ids(OTHER) : ids(s, OTHER),
++      JSON.stringify(verdicts)
++    );
++  };
++
++  it('dead or unplayable, by any of its keys', async () => {
++    for (const key of [wd(1), day, before_, after_]) {
++      await check({ [key]: 'dead' }, true);
++      await check({ [key]: 'unplayable' }, true);
++      await check({ [key]: 'ok' }, false);
++      await check({ [key]: 'something-new' }, false);
++    }
++  });
++
++  it('a success on its own keys beats a failure on another day', async () => {
++    for (const own of [wd(1), day]) {
++      for (const near of [before_, after_]) {
++        await check({ [own]: 'ok', [near]: ['dead', 9] }, false);
++        await check({ [own]: 'dead', [near]: ['ok', 9] }, true);
++      }
++    }
++    await check({ [wd(1)]: 'ok', [day]: ['dead', 9] }, false);
++    await check({ [wd(1)]: ['dead', 9], [day]: 'ok' }, false);
++  });
++
++  it('between the days either side a success wins, then the newest', async () => {
++    await check({ [before_]: ['dead', 9], [after_]: ['ok', 1] }, false);
++    await check({ [before_]: ['ok', 1], [after_]: ['dead', 9] }, false);
++    for (const [older, newer] of [
++      [before_, after_],
++      [after_, before_],
++    ]) {
++      resetHealthLookupForTests();
++      known = {
++        [older]: { status: 'unplayable', at: 1 },
++        [newer]: { status: 'dead', at: 2 },
++      };
++      const using = filterer();
++      await left([stream(undefined, TITLE), OTHER], using);
++      assert.deepEqual(using.getFilterStatistics().removed.blocklisted, {
++        total: 1,
++        details: { dead: 1 },
++      });
++    }
++  });
++
++  it('counts removals as blocklisted', async () => {
++    known = {
++      [wd(1)]: { status: 'dead', at: 1 },
++      [wd(2)]: { status: 'unplayable', at: 1 },
++    };
++    const using = filterer();
++    await left([stream(wd(1)), stream(wd(2)), OTHER], using);
++    assert.deepEqual(using.getFilterStatistics().removed.blocklisted, {
++      total: 2,
++      details: { dead: 1, defective: 1 },
++    });
++  });
++
++  it('under domain grouping only what is unplayable everywhere', async () => {
++    known = {
++      [wd(1)]: { status: 'dead', at: 1 },
++      [wd(2)]: { status: 'unplayable', at: 1 },
++    };
++    const dead = stream(wd(1));
++    const broken = stream(wd(2));
++    const url = `${HUB}/lookup`;
++    await setEnv({
++      RELEASE_HEALTH_LOOKUP_URL: url,
++      RELEASE_BLOCKLIST_BACKBONE_GROUPING: 'domain',
++    });
++    assert.deepEqual(await left([dead, broken, OTHER]), ids(dead, OTHER));
++    await setEnv({
++      RELEASE_HEALTH_LOOKUP_URL: url,
++      RELEASE_BLOCKLIST_BACKBONE_GROUPING: 'domain',
++      RELEASE_BLOCKLIST_BACKBONE_SCOPE: 'off',
++    });
++    assert.deepEqual(await left([dead, broken, OTHER]), ids(OTHER));
++  });
++
++  it('never a release an override allows', async () => {
++    known = {
++      [wd(1)]: { status: 'dead', at: 1 },
++      [day]: { status: 'dead', at: 1 },
++    };
++    await ReleaseBlocklistRepository.retract(wd(1));
++    const allowed = stream(wd(1), TITLE);
++    const other = stream(wd(2), TITLE);
++    assert.deepEqual(await left([allowed, other, OTHER]), ids(allowed, OTHER));
++  });
++
++  it('never every stream, also when the blocklist flagged some', async () => {
++    known = { [wd(1)]: { status: 'dead', at: 1 } };
++    await ReleaseBlocklistRepository.markVerdict(wd(5), 'dead');
++    const bad = stream(wd(1));
++    const listed = stream(wd(5));
++    const using = filterer();
++    assert.deepEqual(await left([bad], using), ids(bad));
++    assert.deepEqual(await left([bad, listed], using), ids(bad, listed));
++    assert.equal(using.getFilterStatistics().removed.blocklisted.total, 0);
++    assert.deepEqual(await left([bad, listed, OTHER], using), ids(OTHER));
++    assert.ok(!asked.some((a) => a.keys.includes(wd(5))), 'already flagged');
++  });
++});
++
++describe('nothing is removed', () => {
++  const bad = stream(wd(1), TITLE);
++  beforeEach(() => {
++    known = {
++      [wd(1)]: { status: 'dead', at: 1 },
++      [wd(999)]: { status: 'ok', at: 1 },
++    };
++  });
++  const keepsAll = async (using = filterer()) =>
++    assert.deepEqual(await left([bad, OTHER], using), ids(bad, OTHER));
++
++  it('or asked, without the setting or with the blocklist off', async () => {
++    await setEnv({});
++    await keepsAll();
++    await setEnv({
++      RELEASE_HEALTH_LOOKUP_URL: `${HUB}/lookup`,
++      RELEASE_BLOCKLIST_ENABLED: 'false',
++    });
++    await keepsAll();
++    assert.equal(asked.length, 0);
++  });
++
++  it('or asked, when the providers are not known', async () => {
++    storeUser = {};
++    await keepsAll();
++    await keepsAll(filterer([]));
++    storeUser = {
++      usenet_hosts: Array.from({ length: 33 }, (_, i) => `n${i}.example.com`),
++    };
++    await keepsAll();
++    assert.equal(asked.length, 0);
++  });
++
++  it('from a service whose providers are not known', async () => {
++    const elsewhere = stream(wd(1), TITLE, 'nzbdav');
++    const none = { ...stream(wd(1), TITLE), service: undefined };
++    assert.deepEqual(
++      await left([bad, elsewhere, none, OTHER]),
++      ids(elsewhere, none, OTHER)
++    );
++  });
++
++  it('or asked, for torrents', async () => {
++    const torrent = (hash: string) => ({
++      ...stream(),
++      type: 'debrid',
++      torrent: { infoHash: hash.repeat(40) },
++    });
++    await left([torrent('a'), torrent('b')]);
++    assert.equal(asked.length, 0);
++  });
++
++  it('when a provider could not be placed', async () => {
++    answer = (body, res) =>
++      json(res, {
++        backbones: ['one'],
++        complete: false,
++        known: 1,
++        results: { [wd(1)]: { status: 'dead', at: 1 } },
++      });
++    await keepsAll();
++  });
++
++  it('on a failure, and the endpoint is left alone for a while', async () => {
++    const failures: Record<string, Answer> = {
++      status: (_b, res) => json(res, { complete: true, results: known }, 500),
++      'not json': (_b, res) => res.end('<html>'),
++      'no completeness': (_b, res) => json(res, { results: known }),
++      'no results': (_b, res) => json(res, { complete: true }),
++      disconnect: (_b, res) => void res.destroy(),
++      redirect: (_b, res) => {
++        res.writeHead(307, { location: '/other' });
++        res.end();
++      },
++    };
++    for (const [name, failure] of Object.entries(failures)) {
++      resetHealthLookupForTests();
++      asked = [];
++      answer = failure;
++      await keepsAll();
++      answer = pick;
++      await keepsAll();
++      assert.deepEqual(
++        asked.map((a) => a.path),
++        ['/lookup'],
++        name
++      );
++    }
++    const real = Date.now;
++    mock.method(Date, 'now', () => real() + 61_000);
++    try {
++      assert.deepEqual(await left([bad, OTHER]), ids(OTHER), 'asked again');
++    } finally {
++      mock.method(Date, 'now', real);
++    }
++  });
++
++  it('by the lookup when it breaks; the blocklist still applies', async () => {
++    await ReleaseBlocklistRepository.markVerdict(wd(5), 'dead');
++    const broken = mock.method(
++      ReleaseBlocklistRepository,
++      'overriddenKeys',
++      async () => {
++        throw new Error('no database');
++      }
++    );
++    try {
++      assert.deepEqual(
++        await left([bad, stream(wd(5)), OTHER]),
++        ids(bad, OTHER)
++      );
++    } finally {
++      broken.mock.restore();
++    }
++  });
++
++  it('when the answer is late, at the start or half way', async () => {
++    for (const late of [
++      () => {},
++      (_b: any, res: ServerResponse) => {
++        res.writeHead(200, { 'content-type': 'application/json' });
++        res.write('{"complete":true,');
++      },
++    ] as Answer[]) {
++      resetHealthLookupForTests();
++      answer = late;
++      const started = Date.now();
++      await keepsAll();
++      const took = Date.now() - started;
++      assert.ok(took >= 1000 && took < 4000, `took ${took} ms`);
++    }
++  });
++
++  it('when one part of a large lookup fails', async () => {
++    const many = Array.from({ length: 2100 }, (_, i) => stream(wd(5000 + i)));
++    known = { [wd(5000)]: { status: 'dead', at: 1 } };
++    answer = (body, res) =>
++      body.keys.length === 2000 ? pick(body, res) : json(res, {}, 500);
++    assert.equal((await left(many)).length, 2100);
++    assert.deepEqual(asked.map((a) => a.keys.length).sort(), [100, 2000]);
++
++    resetHealthLookupForTests();
++    answer = pick;
++    assert.equal((await left(many)).length, 2099);
++  });
++});
++
++describe('what is asked, and when', () => {
++  it('an answer is reused for the same providers only', async () => {
++    known = { [wd(1)]: { status: 'dead', at: 1 } };
++    const bad = stream(wd(1));
++    assert.deepEqual(await left([bad, OTHER]), ids(OTHER));
++    const more = stream(wd(2));
++    assert.deepEqual(await left([bad, more, OTHER]), ids(more, OTHER));
++    assert.deepEqual(
++      asked.map((a) => a.keys),
++      [[wd(1), wd(999)], [wd(2)]]
++    );
++
++    // Another set of providers may still have it.
++    known = {};
++    storeUser = { usenet_hosts: ['news.example.com', 'news.example.net'] };
++    assert.deepEqual(await left([bad, OTHER]), ids(bad, OTHER));
++    assert.deepEqual(asked[2].hosts, ['news.example.com', 'news.example.net']);
++
++    known = {};
++    storeUser = { usenet_hosts: ['news.example.com'] };
++    const real = Date.now;
++    mock.method(Date, 'now', () => real() + 6 * 60_000);
++    try {
++      assert.deepEqual(await left([bad, OTHER]), ids(bad, OTHER), 'expired');
++    } finally {
++      mock.method(Date, 'now', real);
++    }
++  });
++
++  it('this instance’s own service is asked about by its own providers', async () => {
++    process.env.USENET_PROVIDERS = JSON.stringify([
++      {
++        id: 'a',
++        host: 'own.example.org',
++        port: 563,
++        tls: true,
++        maxConnections: 1,
++        priority: 0,
++      },
++    ]);
++    try {
++      await settingsStore.reload();
++      known = { [wd(1)]: { status: 'dead', at: 1 } };
++      const own = stream(wd(1), undefined, 'aiostreams');
++      assert.deepEqual(await left([own, OTHER], filterer([])), ids(OTHER));
++      assert.deepEqual(asked[0].hosts, ['own.example.org']);
++    } finally {
++      delete process.env.USENET_PROVIDERS;
++      await settingsStore.reload();
++    }
++  });
++});
++
++describe('an endpoint on a private address, with the connection guard on', () => {
++  before(() => installPrivateAddressGuard());
++
++  it('the exact URL is reached; the rest of its host is not', async () => {
++    known = { [wd(1)]: { status: 'dead', at: 1 } };
++    const bad = stream(wd(1));
++    assert.deepEqual(await left([bad, OTHER]), ids(OTHER));
++    assert.deepEqual(
++      asked.map((a) => a.path),
++      ['/lookup']
++    );
++
++    for (const path of ['/other', '/lookup']) {
++      await assert.rejects(fetch(`${HUB}${path}`), (err: any) => {
++        assert.match(String(err.cause), /private address/);
++        return true;
++      });
++    }
++    assert.equal(asked.length, 1, 'nothing else reached the host');
++  });
++
++  it('a redirect is not followed', async () => {
++    known = { [wd(1)]: { status: 'dead', at: 1 } };
++    answer = (_body, res) => {
++      res.writeHead(307, { location: '/other' });
++      res.end();
++    };
++    const bad = stream(wd(1));
++    assert.deepEqual(await left([bad, OTHER]), ids(bad, OTHER));
++    assert.deepEqual(
++      asked.map((a) => a.path),
++      ['/lookup']
++    );
++  });
++});
+diff --git a/packages/core/src/release-blocklist/health-lookup.ts b/packages/core/src/release-blocklist/health-lookup.ts
+new file mode 100644
+index 000000000..510d1edf4
+--- /dev/null
++++ b/packages/core/src/release-blocklist/health-lookup.ts
+@@ -0,0 +1,216 @@
++import { config } from '../config/index.js';
++import { createLogger } from '../logging/logger.js';
++import { ReleaseBlocklistRepository } from '../db/repositories/release-blocklist.js';
++import { nameDayKeys } from './fingerprint.js';
++import { postJson } from './health-reports.js';
++import { releaseKeyKind } from './keys.js';
++import {
++  streamReleaseKey,
++  type BlocklistKeyableStream,
++} from './stream-keys.js';
++import type { BlocklistEvalResult } from './types.js';
++
++const logger = createLogger('release-health');
++
++/**
++ * Asks the endpoint in `releaseBlocklist.healthLookupUrl` which of a search's
++ * Usenet releases are known bad on every provider they would be fetched from.
++ * Sends one-way release keys and provider hostnames only. Anything short of a
++ * full answer removes nothing.
++ */
++
++const TIMEOUT_MS = 1500;
++/** After a failure, how long the endpoint is not asked again. */
++const BACKOFF_MS = 60_000;
++/** What the endpoint takes in one request. */
++const MAX_KEYS = 2000;
++const MAX_HOSTS = 32;
++const CACHE_TTL_MS = 5 * 60_000;
++const CACHE_MAX = 20_000;
++
++type Verdict = { status: 'ok' | 'dead' | 'unplayable'; at: number };
++
++/** By endpoint, provider set and key. Null: asked, and nothing known. */
++const cache = new Map<string, { verdict: Verdict | null; until: number }>();
++let backoff = { url: '', until: 0 };
++
++export function healthLookupUrl(): string | null {
++  const raw = config.releaseBlocklist.healthLookupUrl;
++  return raw && /^https?:\/\//i.test(raw) ? raw : null;
++}
++
++/** The name keys a search result carries, or undefined when lookups are off. */
++export function releaseNameKeys(
++  name: string | null | undefined,
++  postedUnixSeconds: number | null
++): string[] | undefined {
++  if (!healthLookupUrl()) return undefined;
++  const keys = nameDayKeys(name, postedUnixSeconds);
++  return keys.length > 0 ? keys : undefined;
++}
++
++/** One request. Null unless it was answered in full. */
++async function ask(
++  url: string,
++  keys: string[],
++  hosts: string[],
++  signal: AbortSignal
++): Promise<Map<string, Verdict> | null> {
++  const { ok, json } = await postJson(url, { keys, hosts }, signal);
++  const body = json as { complete?: unknown; results?: unknown } | undefined;
++  if (!ok || typeof body?.complete !== 'boolean') return null;
++  if (!body.results || typeof body.results !== 'object') return null;
++  const verdicts = new Map<string, Verdict>();
++  // A provider the endpoint cannot place may still have any of these.
++  if (!body.complete) return verdicts;
++  for (const key of keys) {
++    const found = (body.results as Record<string, any>)[key];
++    if (['ok', 'dead', 'unplayable'].includes(found?.status)) {
++      verdicts.set(key, { status: found.status, at: Number(found.at) || 0 });
++    }
++  }
++  return verdicts;
++}
++
++/** Verdicts for `keys`, or null when any of them could not be looked up. */
++async function verdictsFor(
++  url: string,
++  keys: string[],
++  hosts: string[]
++): Promise<Map<string, Verdict> | null> {
++  const id = (key: string) => `${url}\n${hosts.join(',')}\n${key}`;
++  const verdicts = new Map<string, Verdict>();
++  const unknown: string[] = [];
++  for (const key of keys) {
++    const cached = cache.get(id(key));
++    if (!cached || cached.until <= Date.now()) unknown.push(key);
++    else if (cached.verdict) verdicts.set(key, cached.verdict);
++  }
++  if (unknown.length === 0) return verdicts;
++  if (backoff.url === url && backoff.until > Date.now()) return null;
++
++  const signal = AbortSignal.timeout(TIMEOUT_MS);
++  const requests: Array<ReturnType<typeof ask>> = [];
++  for (let i = 0; i < unknown.length; i += MAX_KEYS) {
++    requests.push(ask(url, unknown.slice(i, i + MAX_KEYS), hosts, signal));
++  }
++  const answers = await Promise.all(requests);
++  // All or nothing: an `ok` that keeps a release may be in the missing part.
++  if (answers.includes(null)) {
++    backoff = { url, until: Date.now() + BACKOFF_MS };
++    logger.warn('release health lookup failed; not asked again for a minute');
++    return null;
++  }
++  for (const answer of answers) {
++    for (const [key, verdict] of answer!) verdicts.set(key, verdict);
++  }
++  const until = Date.now() + CACHE_TTL_MS;
++  for (const key of unknown) {
++    cache.delete(id(key));
++    cache.set(id(key), { verdict: verdicts.get(key) ?? null, until });
++  }
++  for (const oldest of cache.keys()) {
++    if (cache.size <= CACHE_MAX) break;
++    cache.delete(oldest);
++  }
++  return verdicts;
++}
++
++/**
++ * The verdict that decides one release: its own keys first (any success keeps
++ * it), then its name on the days either side, where a success also wins and
++ * otherwise the newest counts.
++ */
++function decide(
++  own: Array<Verdict | undefined>,
++  nearby: Array<Verdict | undefined>
++): Verdict | undefined {
++  for (const group of [own, nearby]) {
++    const known = group.filter((v) => v !== undefined);
++    if (known.length === 0) continue;
++    return (
++      known.find((v) => v.status === 'ok') ??
++      known.reduce((a, b) => (b.at > a.at ? b : a))
++    );
++  }
++  return undefined;
++}
++
++/**
++ * The streams known bad, with their verdicts. `hostsFor` names the Usenet
++ * providers behind a service; a stream of a service with none known is never
++ * judged. Never rejects.
++ */
++export async function lookupReleaseHealth<T extends BlocklistKeyableStream>(
++  streams: T[],
++  hostsFor: (serviceId: string) => Promise<string[]>
++): Promise<Map<T, BlocklistEvalResult>> {
++  const flagged = new Map<T, BlocklistEvalResult>();
++  const url = healthLookupUrl();
++  if (!url) return flagged;
++  try {
++    let judged = streams.flatMap((stream) => {
++      const releaseKey = streamReleaseKey(stream);
++      if (releaseKey && releaseKeyKind(releaseKey) !== 'usenet') return [];
++      const [sameDay, ...nearby] = stream.releaseNameKeys ?? [];
++      const own = [releaseKey, sameDay].filter((k): k is string => !!k);
++      const service = stream.service?.id;
++      return own.length > 0 && service
++        ? [{ stream, releaseKey, own, nearby, service }]
++        : [];
++    });
++    if (judged.length === 0) return flagged;
++
++    const allowed = await ReleaseBlocklistRepository.overriddenKeys(
++      judged.flatMap((j) => j.releaseKey ?? [])
++    );
++    const hosts = new Set<string>();
++    const placed = new Set<string>();
++    await Promise.all(
++      [...new Set(judged.map((j) => j.service))].map(async (service) => {
++        for (const host of await hostsFor(service)) {
++          hosts.add(host.toLowerCase());
++          placed.add(service);
++        }
++      })
++    );
++    judged = judged.filter(
++      (j) =>
++        placed.has(j.service) && !(j.releaseKey && allowed.has(j.releaseKey))
++    );
++    if (judged.length === 0 || hosts.size > MAX_HOSTS) return flagged;
++
++    const verdicts = await verdictsFor(
++      url,
++      [...new Set(judged.flatMap((j) => [...j.own, ...j.nearby]))],
++      [...hosts].sort()
++    );
++    if (!verdicts) return flagged;
++
++    // `dead` holds for whole backbones; under domain grouping the operator
++    // does not let such a verdict cross from one brand to another.
++    const { backboneScope, backboneGrouping } = config.releaseBlocklist;
++    const deadApplies =
++      backboneScope === 'off' || backboneGrouping !== 'domain';
++    for (const { stream, own, nearby } of judged) {
++      const verdict = decide(
++        own.map((k) => verdicts.get(k)),
++        nearby.map((k) => verdicts.get(k))
++      );
++      if (!verdict || verdict.status === 'ok') continue;
++      if (verdict.status === 'dead' && !deadApplies) continue;
++      const label = verdict.status === 'dead' ? 'dead' : 'defective';
++      flagged.set(stream, { filtered: true, verdict: label, reason: label });
++    }
++  } catch (err) {
++    logger.warn(`release health lookup failed open: ${err}`);
++    flagged.clear();
++  }
++  return flagged;
++}
++
++/** Test hook: forget answers and failures. */
++export function resetHealthLookupForTests(): void {
++  cache.clear();
++  backoff = { url: '', until: 0 };
++}
+diff --git a/packages/core/src/release-blocklist/health-reports.ts b/packages/core/src/release-blocklist/health-reports.ts
+index bea7ee185..d060c5444 100644
+--- a/packages/core/src/release-blocklist/health-reports.ts
++++ b/packages/core/src/release-blocklist/health-reports.ts
+@@ -116,14 +116,15 @@ export function canonicalMessageIds(
+  */
+ export async function postJson(
+   url: string,
+-  body: unknown
++  body: unknown,
++  signal: AbortSignal = AbortSignal.timeout(POST_TIMEOUT_MS)
+ ): Promise<{ ok: boolean; json?: unknown }> {
+   try {
+     const res = await fetch(url, {
+       method: 'POST',
+       headers: { 'content-type': 'application/json' },
+       body: JSON.stringify(body),
+-      signal: AbortSignal.timeout(POST_TIMEOUT_MS),
++      signal,
+       redirect: 'manual',
+       dispatcher: exactUrlDispatcher(),
+     } as RequestInit);
+diff --git a/packages/core/src/release-blocklist/index.ts b/packages/core/src/release-blocklist/index.ts
+index 5d8096fe5..31ed16121 100644
+--- a/packages/core/src/release-blocklist/index.ts
++++ b/packages/core/src/release-blocklist/index.ts
+@@ -38,6 +38,7 @@ export {
+   retractRelease,
+   type BlocklistScope,
+ } from './feedback.js';
++export { releaseNameKeys } from './health-lookup.js';
+ export { ReleaseBlocklistRemoteService, decodeListBody } from './remote.js';
+ export {
+   SUBSCRIPTION_SOURCE_ID,
+diff --git a/packages/core/src/release-blocklist/keys.ts b/packages/core/src/release-blocklist/keys.ts
+index 6febdd580..b931189ab 100644
+--- a/packages/core/src/release-blocklist/keys.ts
++++ b/packages/core/src/release-blocklist/keys.ts
+@@ -18,6 +18,8 @@ import type { ReleaseKeyKind } from './types.js';
+ 
+ export const WD1_KEY_REGEX = /^wd1:[0-9a-f]{32}$/;
+ export const NH1_KEY_REGEX = /^nh1:[0-9a-f]{40}$/;
++/** A lookup handle only (see `nameDayKeys`), never a blocklist key. */
++export const ND1_KEY_REGEX = /^nd1:[0-9a-f]{32}$/;
+ 
+ const SHA1_REGEX = /^[0-9a-f]{40}$/;
+ const BTIH_V1_REGEX = /^[0-9a-f]{40}$/;
+diff --git a/packages/core/src/release-blocklist/stream-keys.ts b/packages/core/src/release-blocklist/stream-keys.ts
+index 5f66cd9f5..2952744ae 100644
+--- a/packages/core/src/release-blocklist/stream-keys.ts
++++ b/packages/core/src/release-blocklist/stream-keys.ts
+@@ -7,6 +7,9 @@ export interface BlocklistKeyableStream {
+   nzbUrl?: string | null;
+   /** Precomputed usenet key, set by the producing builtin. */
+   releaseKey?: string;
++  /** See `nameDayKeys`; set by the producing builtin. */
++  releaseNameKeys?: string[];
++  service?: { id: string } | null;
+ }
+ 
+ function isUsenetStream(stream: BlocklistKeyableStream): boolean {
+diff --git a/packages/core/src/streams/filterer.ts b/packages/core/src/streams/filterer.ts
+index 84a5ef977..e45a7ac7c 100644
+--- a/packages/core/src/streams/filterer.ts
++++ b/packages/core/src/streams/filterer.ts
+@@ -21,6 +21,11 @@ import StreamUtils, {
+ } from './utils.js';
+ import { applyReleaseBlocklist } from '../release-blocklist/filter.js';
+ import { subscriptionUrl } from '../release-blocklist/subscription.js';
++import {
++  healthLookupUrl,
++  lookupReleaseHealth,
++} from '../release-blocklist/health-lookup.js';
++import { instanceBackbones } from '../release-blocklist/backbones.js';
+ import { userGatewayUsenetHosts } from '../debrid/usenet-hosts.js';
+ import {
+   normaliseTitle,
+@@ -309,6 +314,20 @@ class StreamFilterer {
+       // Only with a subscribed list: without one, scoping stays as upstream.
+       subscriptionUrl()
+         ? () => userGatewayUsenetHosts(this.userData)
++        : undefined,
++      healthLookupUrl()
++        ? (candidates) =>
++            lookupReleaseHealth(candidates, async (id) =>
++              // This instance's own service fetches from its own providers.
++              id === constants.AIOSTREAMS_SERVICE
++                ? instanceBackbones()
++                : userGatewayUsenetHosts({
++                    ...this.userData,
++                    services: this.userData.services?.filter(
++                      (s) => s.id === id
++                    ),
++                  })
++            )
+         : undefined
+     );
+   }
+diff --git a/packages/core/src/utils/http/private-addresses.ts b/packages/core/src/utils/http/private-addresses.ts
+index 340e6289e..9b1643eea 100644
+--- a/packages/core/src/utils/http/private-addresses.ts
++++ b/packages/core/src/utils/http/private-addresses.ts
+@@ -69,6 +69,7 @@ function collect(value: unknown, out: Set<string>, depth = 0): void {
+ const EXACT_URL_SETTINGS: ReadonlyArray<readonly [string, string]> = [
+   ['releaseBlocklist', 'subscriptionUrl'],
+   ['releaseBlocklist', 'healthReportUrl'],
++  ['releaseBlocklist', 'healthLookupUrl'],
+   ['releaseBlocklist', 'retentionRelayUrl'],
+ ];
+ 
