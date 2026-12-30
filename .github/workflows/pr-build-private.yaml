@@ -1,0 +1,63 @@
+---
+# Build and goss-test the apps a containers-private PR changes, here, where
+# runner minutes are free and the runners are the ones releases use.
+# containers-private's "PR: build and test changed apps" dispatches this and
+# waits for the result. Nothing is pushed.
+#
+# This repository's logs are public, exactly as they are for release builds:
+# a private PR's build output can be read here before the PR merges.
+name: "PR: build private changes"
+run-name: "PR build ${{ inputs.sha }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      images:
+        description: 'JSON list (ex: [{"app":"radarr","channel":"main"}])'
+        required: true
+      sha:
+        description: "containers-private commit to build (full SHA)"
+        required: true
+      pr:
+        description: "containers-private PR number"
+        required: true
+
+permissions:
+  contents: read
+  packages: read
+
+# A new push to the PR replaces its older build.
+concurrency:
+  group: pr-build-private-${{ inputs.pr }}
+  cancel-in-progress: true
+
+jobs:
+  check-inputs:
+    name: Check inputs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check inputs
+        env:
+          IMAGES: ${{ inputs.images }}
+          SHA: ${{ inputs.sha }}
+          PR: ${{ inputs.pr }}
+        run: |
+          set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha must be a full commit SHA"; exit 1; }
+          [[ "$PR" =~ ^[0-9]+$ ]] || { echo "::error::pr must be a number"; exit 1; }
+          # -s, so that anything but exactly one JSON document fails.
+          jq -es 'length == 1 and (.[0] | type == "array" and length > 0 and all(.[];
+                    (keys == ["app", "channel"])
+                    and all(.[]; type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._-]*$"))))' \
+            <<<"$IMAGES" >/dev/null || { echo "::error::images is not a list of app/channel pairs"; exit 1; }
+
+  build:
+    name: Build
+    needs: check-inputs
+    uses: elfhosted/containers/.github/workflows/action-image-build.yaml@main
+    with:
+      imagesToBuild: ${{ inputs.images }}
+      pushImages: "false"
+      updateMetadata: "false"
+      privateRef: ${{ inputs.sha }}
+    secrets: inherit
