@@ -33,7 +33,7 @@ on:
 
       # containers-private commit to overlay. Empty (the default) means its
       # default branch, as every release build has always used. The
-      # containers-private PR workflow passes the PR's head SHA here, so a
+      # pr-build-private.yaml passes a containers-private PR's head SHA here, so a
       # private change gets this same build and goss test before it merges.
       privateRef:
         required: false
@@ -99,8 +99,11 @@ jobs:
     # The group is set here, in the called workflow, and nowhere in the
     # callers: sharing a group name across caller and callee makes the
     # caller cancel itself (per GitHub's reusable-workflow docs).
+    #
+    # A PR build (privateRef set) pushes nothing, so it gets a group of its own:
+    # it must neither hold up a release of the same app nor wait behind one.
     concurrency:
-      group: image-build-${{ matrix.image.app }}-${{ matrix.image.channel }}
+      group: ${{ inputs.privateRef != '' && format('pr-build-{0}', inputs.privateRef) || 'image-build' }}-${{ matrix.image.app }}-${{ matrix.image.channel }}
       cancel-in-progress: false
       queue: max
     steps:
@@ -743,8 +746,10 @@ jobs:
       # The upload only feeds the Security tab. Code Scanning rejects some
       # Trivy SARIF outright ("expected artifact location"), and that must not
       # block the release: trivy_gate below is what fails the job on findings.
+      # Not for PR builds: they run on main here, so an unmerged image's report
+      # would replace the released image's one.
       - name: Upload Trivy scan report
-        if: ${{ !cancelled() && (steps.trivy_scan.outcome == 'success' || steps.trivy_scan.outcome == 'failure') }}
+        if: ${{ !cancelled() && inputs.privateRef == '' && (steps.trivy_scan.outcome == 'success' || steps.trivy_scan.outcome == 'failure') }}
         continue-on-error: true
         uses: github/codeql-action/upload-sarif@v3
         with:
