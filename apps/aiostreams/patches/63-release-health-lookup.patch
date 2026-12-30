@@ -67,7 +67,7 @@ index 4d350b21c..eee79eb0d 100644
      }
      if (this.userData.proxyAuth) {
 diff --git a/packages/core/src/config/schema/release-blocklist.ts b/packages/core/src/config/schema/release-blocklist.ts
-index 2fd9c7cb0..f5a68fc0d 100644
+index 2fd9c7cb0..c4b16f51f 100644
 --- a/packages/core/src/config/schema/release-blocklist.ts
 +++ b/packages/core/src/config/schema/release-blocklist.ts
 @@ -118,6 +118,17 @@ export const releaseBlocklistSchema = {
@@ -79,7 +79,7 @@ index 2fd9c7cb0..f5a68fc0d 100644
 +    default: null as string | null,
 +    label: 'Release health lookup URL',
 +    description:
-+      'An http(s) endpoint asked, once per search, which Usenet results are known bad on every provider they would be fetched from. Those are filtered out as blocklisted releases are. One-way release keys and provider hostnames only: never a title or URL. Nothing is filtered when the providers are not known or the answer is late or incomplete. Unset asks nothing.',
++      'An http(s) endpoint asked, during a search, which Usenet results are known bad on every provider they would be fetched from. Those are filtered out as blocklisted releases are. One-way release keys and provider hostnames only: never a title or URL. Nothing is filtered when the providers are not all known or the answer is late or incomplete. Unset asks nothing.',
 +    env: 'RELEASE_HEALTH_LOOKUP_URL',
 +    requiresRestart: false,
 +    secret: false,
@@ -116,7 +116,7 @@ index cdbce3f7a..4494eaf5a 100644
    static async isLocallyBlocked(key: string): Promise<boolean> {
      if (!isValidReleaseKey(key)) return false;
 diff --git a/packages/core/src/db/schemas.ts b/packages/core/src/db/schemas.ts
-index a1cb13829..b11198520 100644
+index a1cb13829..fecc834d3 100644
 --- a/packages/core/src/db/schemas.ts
 +++ b/packages/core/src/db/schemas.ts
 @@ -2,7 +2,7 @@ import { z } from 'zod';
@@ -147,14 +147,233 @@ index a1cb13829..b11198520 100644
    idMatched: z.boolean().optional(),
    servers: z.array(z.string().min(1)).nullable().optional(),
    rarUrls: z.array(SourceSchema).nullable().optional(),
-@@ -1541,6 +1548,7 @@ export const ParsedStreamSchema = z.object({
+@@ -1541,6 +1548,10 @@ export const ParsedStreamSchema = z.object({
    nzbUrl: z.string().optional(),
    infoUrl: z.string().optional(),
    releaseKey: ReleaseKeySchema,
 +  releaseNameKeys: ReleaseNameKeysSchema,
++  // This instance plays it, through the user's own services. Never set for a
++  // stream passed on by another addon, whatever service that one names.
++  resolvedHere: z.boolean().optional(),
    // Same-release failover targets harvested from discarded duplicates by the
    // deduplicator merge step. Each is another playback URL for the *same*
    // release (a different indexer's NZB or another addon's debrid link).
+diff --git a/packages/core/src/debrid/stremthru.ts b/packages/core/src/debrid/stremthru.ts
+index e0e82eb9b..15ff4f631 100644
+--- a/packages/core/src/debrid/stremthru.ts
++++ b/packages/core/src/debrid/stremthru.ts
+@@ -35,6 +35,8 @@ import assert from 'assert';
+ import { queueStremThruMediaInfo } from '../media-info/sources/stremthru.js';
+ import { fileToAdd } from '../torrent/metainfo/index.js';
+ import { reportNzbPairing } from '../release-blocklist/health-reports.js';
++import { isPlainHostname } from '../release-blocklist/backbone-map.js';
++import type { UsenetProviders } from '../release-blocklist/types.js';
+ 
+ const logger = createLogger('debrid:stremthru');
+ 
+@@ -54,32 +56,48 @@ export function normaliseGatewayUrl(raw: string): string {
+ 
+ /** Hostnames from a store user payload; see `getUsenetHosts`. */
+ export function usenetHostsFromStoreUser(data: unknown): string[] {
++  return usenetProvidersFromStoreUser(data).hosts;
++}
++
++/** The same, and whether that is every enabled provider in the payload. */
++export function usenetProvidersFromStoreUser(data: unknown): UsenetProviders {
+   const user = (data ?? {}) as {
+     usenet_hosts?: unknown;
+     byo_upstreams?: unknown;
+   };
+   const collected: unknown[] = [];
++  let complete = true;
+   if (Array.isArray(user.usenet_hosts)) collected.push(...user.usenet_hosts);
++  else if (user.usenet_hosts != null) complete = false;
+   if (Array.isArray(user.byo_upstreams)) {
+     for (const upstream of user.byo_upstreams as Array<{
++      kind?: unknown;
+       enabled?: unknown;
+       usenet_hosts?: unknown;
+     } | null>) {
+-      if (!upstream || upstream.enabled === false) continue;
+-      if (Array.isArray(upstream.usenet_hosts)) {
+-        collected.push(...upstream.usenet_hosts);
++      if (upstream?.enabled === false) continue;
++      const hosts = upstream?.usenet_hosts ?? [];
++      if (Array.isArray(hosts) && hosts.length > 0) {
++        collected.push(...hosts);
++        continue;
+       }
++      // Only an upstream known to be of another kind has no hosts to name.
++      const kind =
++        typeof upstream?.kind === 'string'
++          ? upstream.kind.trim().toLowerCase()
++          : '';
++      if (!Array.isArray(hosts) || !kind || kind === 'usenet') complete = false;
+     }
+-  }
++  } else if (user.byo_upstreams != null) complete = false;
+   const hosts = new Set<string>();
+   for (const value of collected) {
+-    if (typeof value !== 'string') continue;
+-    const host = value.trim().toLowerCase();
++    const host = typeof value === 'string' ? value.trim().toLowerCase() : '';
+     // Hostnames only: anything with a scheme, path, port or credentials is
+     // not what this field promises, so it is not trusted.
+-    if (/^[a-z0-9.-]+$/.test(host) && host.includes('.')) hosts.add(host);
++    if (isPlainHostname(host)) hosts.add(host);
++    else complete = false;
+   }
+-  return [...hosts];
++  return { hosts: [...hosts], complete };
+ }
+ 
+ function convertStremThruError(error: StremThruError): DebridError {
+@@ -192,12 +210,15 @@ export class StremThruService
+     'st:library'
+   );
+   private static inflightChecks = new Map<string, Promise<unknown>>();
+-  private static usenetHostsCache = Cache.getInstance<string, string[]>(
+-    'st:usenet-hosts'
++  private static usenetHostsCache = Cache.getInstance<string, UsenetProviders>(
++    'st:usenet-providers'
+   );
+   /** Per account: until when a failed host lookup is not retried. */
+   private static usenetHostsFailures = new Map<string, number>();
+-  private static usenetHostsInflight = new Map<string, Promise<string[]>>();
++  private static usenetHostsInflight = new Map<
++    string,
++    Promise<UsenetProviders>
++  >();
+ 
+   constructor(private readonly config: StremThruServiceConfig) {
+     this.serviceName = config.serviceName;
+@@ -239,7 +260,13 @@ export class StremThruService
+    * remembered for a minute (see `fetchUsenetHosts`).
+    */
+   public async getUsenetHosts(timeoutMs = 2000): Promise<string[]> {
+-    if (!this.capabilities.usenet) return [];
++    return (await this.getUsenetProviders(timeoutMs)).hosts;
++  }
++
++  /** The same, and whether those are all of them (false after a failure). */
++  public async getUsenetProviders(timeoutMs = 2000): Promise<UsenetProviders> {
++    const unknown = { hosts: [], complete: false };
++    if (!this.capabilities.usenet) return unknown;
+     // The gateway is part of the account's identity: the same token on two
+     // gateways can be two different accounts.
+     const cacheKey = `${this.serviceName}:${getSimpleTextHash(
+@@ -249,7 +276,7 @@ export class StremThruService
+     if (cached) return cached;
+     const failedUntil = StremThruService.usenetHostsFailures.get(cacheKey);
+     if (failedUntil !== undefined) {
+-      if (failedUntil > Date.now()) return [];
++      if (failedUntil > Date.now()) return unknown;
+       StremThruService.usenetHostsFailures.delete(cacheKey);
+     }
+     let inflight = StremThruService.usenetHostsInflight.get(cacheKey);
+@@ -270,7 +297,7 @@ export class StremThruService
+   private async fetchUsenetHosts(
+     cacheKey: string,
+     timeoutMs: number
+-  ): Promise<string[]> {
++  ): Promise<UsenetProviders> {
+     let timer: ReturnType<typeof setTimeout> | undefined;
+     let result: Awaited<ReturnType<typeof this.stremthru.store.getUser>>;
+     try {
+@@ -295,13 +322,13 @@ export class StremThruService
+     } finally {
+       clearTimeout(timer);
+     }
+-    const hosts = usenetHostsFromStoreUser(result?.data);
++    const providers = usenetProvidersFromStoreUser(result?.data);
+     await StremThruService.usenetHostsCache.set(
+       cacheKey,
+-      hosts,
+-      hosts.length > 0 ? 3600 : 300
++      providers,
++      providers.hosts.length > 0 ? 3600 : 300
+     );
+-    return hosts;
++    return providers;
+   }
+ 
+   //  Shared check cache helpers
+diff --git a/packages/core/src/debrid/usenet-hosts.ts b/packages/core/src/debrid/usenet-hosts.ts
+index 699ddd3ae..d45748ccb 100644
+--- a/packages/core/src/debrid/usenet-hosts.ts
++++ b/packages/core/src/debrid/usenet-hosts.ts
+@@ -3,6 +3,7 @@ import { createLogger, usesCapability } from '../utils/index.js';
+ import { getDebridService } from './index.js';
+ import { StremThruService } from './stremthru.js';
+ import { BuiltinAddonPreset } from '../presets/builtin.js';
++import type { UsenetProviders } from '../release-blocklist/types.js';
+ 
+ const logger = createLogger('debrid:usenet-hosts');
+ 
+@@ -18,12 +19,26 @@ export async function userGatewayUsenetHosts(
+   userData: Pick<UserData, 'services'>,
+   timeoutMs = DEFAULT_TIMEOUT_MS
+ ): Promise<string[]> {
+-  const lookups: Promise<string[]>[] = [];
++  return (await userGatewayUsenetProviders(userData, timeoutMs)).hosts;
++}
++
++/**
++ * The same, and whether those are all the providers of the services given:
++ * false when any service used for usenet does not report them in full.
++ */
++export async function userGatewayUsenetProviders(
++  userData: Pick<UserData, 'services'>,
++  timeoutMs = DEFAULT_TIMEOUT_MS
++): Promise<UsenetProviders> {
++  const unknown = { hosts: [], complete: false };
++  const lookups: Promise<UsenetProviders>[] = [];
++  let wanted = 0;
+   for (const service of userData.services ?? []) {
+     if (service.enabled === false) continue;
+     // A service the user does not use for usenet fetches no articles for
+     // them, whatever the service itself is capable of.
+     if (!usesCapability(service, 'usenet')) continue;
++    wanted++;
+     let instance: unknown;
+     try {
+       // The same credential encoding the built-in addons use, so every
+@@ -41,17 +56,17 @@ export async function userGatewayUsenetHosts(
+     if (!(instance instanceof StremThruService)) continue;
+     if (!instance.capabilities.usenet) continue;
+     lookups.push(
+-      instance.getUsenetHosts(timeoutMs).catch((err) => {
++      instance.getUsenetProviders(timeoutMs).catch((err) => {
+         logger.debug(
+           `could not read usenet hosts for ${service.id}: ${
+             err instanceof Error ? err.message : String(err)
+           }`
+         );
+-        return [];
++        return unknown;
+       })
+     );
+   }
+-  if (lookups.length === 0) return [];
++  if (lookups.length === 0) return unknown;
+ 
+   let timer: ReturnType<typeof setTimeout> | undefined;
+   const timeout = new Promise<null>((resolve) => {
+@@ -61,9 +76,12 @@ export async function userGatewayUsenetHosts(
+     const result = await Promise.race([Promise.all(lookups), timeout]);
+     if (result === null) {
+       logger.debug('usenet host lookup timed out');
+-      return [];
++      return unknown;
+     }
+-    return [...new Set(result.flat())];
++    return {
++      hosts: [...new Set(result.flatMap((r) => r.hosts))],
++      complete: result.length === wanted && result.every((r) => r.complete),
++    };
+   } finally {
+     clearTimeout(timer);
+   }
 diff --git a/packages/core/src/debrid/utils.ts b/packages/core/src/debrid/utils.ts
 index ff66dbd9e..ef8e01d9b 100644
 --- a/packages/core/src/debrid/utils.ts
@@ -169,10 +388,10 @@ index ff66dbd9e..ef8e01d9b 100644
  }
  
 diff --git a/packages/core/src/parser/streams.ts b/packages/core/src/parser/streams.ts
-index 442bf7ff1..be70de80b 100644
+index 442bf7ff1..45df1f6cd 100644
 --- a/packages/core/src/parser/streams.ts
 +++ b/packages/core/src/parser/streams.ts
-@@ -92,6 +92,10 @@ class StreamParser {
+@@ -92,10 +92,19 @@ class StreamParser {
      return undefined;
    }
  
@@ -183,19 +402,30 @@ index 442bf7ff1..be70de80b 100644
    protected getIdMatched(stream: Stream): boolean | undefined {
      return undefined;
    }
-@@ -115,6 +119,7 @@ class StreamParser {
+ 
++  /** Whether the addon is this instance's own; see `resolvedHere`. */
++  protected isResolvedHere(): boolean | undefined {
++    return undefined;
++  }
++
+   parse(stream: Stream): ParsedStream | { skip: true } {
+     if (this.shouldSkip(stream)) {
+       return { skip: true };
+@@ -115,7 +124,9 @@ class StreamParser {
        nzbUrl: stream.nzbUrl || undefined,
        infoUrl: stream.infoUrl || undefined,
        releaseKey: this.getReleaseKey(stream),
 +      releaseNameKeys: this.getReleaseNameKeys(stream),
        idMatched: this.getIdMatched(stream),
++      resolvedHere: this.isResolvedHere(),
        tarUrls: stream.tarUrls ?? undefined,
        tgzUrls: stream.tgzUrls ?? undefined,
+       '7zipUrls': stream['7zipUrls'] ?? undefined,
 diff --git a/packages/core/src/presets/builtin.ts b/packages/core/src/presets/builtin.ts
-index 365ca8df3..5ab1752ad 100644
+index 365ca8df3..eb263a7d7 100644
 --- a/packages/core/src/presets/builtin.ts
 +++ b/packages/core/src/presets/builtin.ts
-@@ -26,6 +26,10 @@ export class BuiltinStreamParser extends StreamParser {
+@@ -26,6 +26,16 @@ export class BuiltinStreamParser extends StreamParser {
        : undefined;
    }
  
@@ -203,11 +433,67 @@ index 365ca8df3..5ab1752ad 100644
 +    return stream.releaseNameKeys;
 +  }
 +
++  // Every preset read by this parser is served by this instance, which gives
++  // its playback URLs the user's own services.
++  protected override isResolvedHere(): boolean {
++    return true;
++  }
++
    protected override getIdMatched(stream: Stream): boolean | undefined {
      return stream.idMatched === true ? true : undefined;
    }
+diff --git a/packages/core/src/release-blocklist/backbone-map.ts b/packages/core/src/release-blocklist/backbone-map.ts
+index f74b5c6a2..c9d160fd8 100644
+--- a/packages/core/src/release-blocklist/backbone-map.ts
++++ b/packages/core/src/release-blocklist/backbone-map.ts
+@@ -123,6 +123,11 @@ export function cleanHost(host: string | null | undefined): string {
+   return h.length === 0 ? 'unknown' : h;
+ }
+ 
++/** A dotted, lowercase name and nothing else: no port, IPv6 or single label. */
++export function isPlainHostname(host: string): boolean {
++  return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host);
++}
++
+ /**
+  * Collapse a host to its registrable root domain, e.g. `news.example.com`
+  * to `example.com` and `a.b.co.uk` to `b.co.uk`. Bare IPs pass through.
+diff --git a/packages/core/src/release-blocklist/backbones.ts b/packages/core/src/release-blocklist/backbones.ts
+index 09f5ffc37..2fd3347ac 100644
+--- a/packages/core/src/release-blocklist/backbones.ts
++++ b/packages/core/src/release-blocklist/backbones.ts
+@@ -1,6 +1,7 @@
+ import { config } from '../config/index.js';
+ import { createLogger } from '../logging/logger.js';
+-import { cleanHost } from './backbone-map.js';
++import { cleanHost, isPlainHostname } from './backbone-map.js';
++import type { UsenetProviders } from './types.js';
+ 
+ const logger = createLogger('release-blocklist');
+ 
+@@ -30,3 +31,20 @@ export function instanceBackbones(): string[] {
+     return [];
+   }
+ }
++
++/** `instanceBackbones`, and whether it names every enabled provider. */
++export function instanceUsenetProviders(): UsenetProviders {
++  const providers = (config.usenet.providers ?? []) as Array<{
++    host?: string;
++    enabled?: boolean;
++  }>;
++  return {
++    hosts: instanceBackbones(),
++    // As written, not cleaned: the engine connects to what is written.
++    complete: providers.every(
++      (p) =>
++        p.enabled === false ||
++        isPlainHostname((p.host ?? '').trim().toLowerCase())
++    ),
++  };
++}
 diff --git a/packages/core/src/release-blocklist/filter.ts b/packages/core/src/release-blocklist/filter.ts
-index 61d70bba6..d5d114378 100644
+index 61d70bba6..a64f0593e 100644
 --- a/packages/core/src/release-blocklist/filter.ts
 +++ b/packages/core/src/release-blocklist/filter.ts
 @@ -39,22 +39,27 @@ export function blocklistEvalOptions(): BlocklistEvalOptions {
@@ -227,12 +513,13 @@ index 61d70bba6..d5d114378 100644
    if (streams.length === 0 || !config.releaseBlocklist.enabled) return streams;
    try {
 -    if (!(await ReleaseBlocklistRepository.hasEntries())) return streams;
-+    if (!healthLookup && !(await ReleaseBlocklistRepository.hasEntries())) {
-+      return streams;
-+    }
++    const hasEntries = await ReleaseBlocklistRepository.hasEntries();
++    if (!healthLookup && !hasEntries) return streams;
  
++    // Left empty, so nothing below is queried, when the list is.
      const keys = new Set<string>();
-     for (const stream of streams) {
+-    for (const stream of streams) {
++    for (const stream of hasEntries ? streams : []) {
        const key = streamReleaseKey(stream);
        if (key) keys.add(key);
      }
@@ -320,10 +607,10 @@ index 48a59e7b3..862dbcb5a 100644
   * date string) to unix seconds, or null when it cannot be trusted.
 diff --git a/packages/core/src/release-blocklist/health-lookup.test.ts b/packages/core/src/release-blocklist/health-lookup.test.ts
 new file mode 100644
-index 000000000..4508c4f8c
+index 000000000..ef8e3cecf
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/health-lookup.test.ts
-@@ -0,0 +1,772 @@
+@@ -0,0 +1,1066 @@
 +import assert from 'node:assert/strict';
 +import { after, before, beforeEach, describe, it, mock } from 'node:test';
 +import dns from 'node:dns';
@@ -503,6 +790,7 @@ index 000000000..4508c4f8c
 +  'RELEASE_BLOCKLIST_ENABLED',
 +  'RELEASE_BLOCKLIST_BACKBONE_GROUPING',
 +  'RELEASE_BLOCKLIST_BACKBONE_SCOPE',
++  'USENET_PROVIDERS',
 +];
 +for (const key of ENV_KEYS) delete process.env[key];
 +
@@ -517,9 +805,12 @@ index 000000000..4508c4f8c
 +const { NewznabAddon } = await import('../builtins/newznab/addon.js');
 +const { ProwlarrAddon } = await import('../builtins/prowlarr/addon.js');
 +const { Wrapper } = await import('../main/wrapper.js');
++const { PresetManager } = await import('../presets/index.js');
++const { StremioTransformer } = await import('../transformers/stremio.js');
 +const { canonicalReleaseName, nameDayKeys } = await import('./fingerprint.js');
 +const { isValidReleaseKey } = await import('./keys.js');
-+const { resetHealthLookupForTests } = await import('./health-lookup.js');
++const { healthLookupCacheSize, resetHealthLookupForTests } =
++  await import('./health-lookup.js');
 +const StreamFilterer = (await import('../streams/filterer.js')).default as any;
 +
 +async function setEnv(values: Record<string, string>) {
@@ -527,6 +818,22 @@ index 000000000..4508c4f8c
 +  Object.assign(process.env, values);
 +  await settingsStore.reload();
 +}
++
++/** The setting for this instance's own providers. */
++const ownProviders = (...hosts: Array<string | [string, boolean]>) => ({
++  RELEASE_HEALTH_LOOKUP_URL: `${HUB}/lookup`,
++  USENET_PROVIDERS: JSON.stringify(
++    hosts.map((h, i) => ({
++      id: `p${i}`,
++      host: typeof h === 'string' ? h : h[0],
++      enabled: typeof h === 'string' ? true : h[1],
++      port: 563,
++      tls: true,
++      maxConnections: 1,
++      priority: i,
++    }))
++  ),
++});
 +
 +const wd = (n: number) => `wd1:${n.toString(16).padStart(32, '0')}`;
 +const NOW = at('2026-11-20T12:00:00Z');
@@ -537,6 +844,8 @@ index 000000000..4508c4f8c
 +  service: { id: service, cached: false },
 +  releaseKey,
 +  releaseNameKeys: name ? nameDayKeys(name, NOW) : undefined,
++  // As the built-in addons' parser leaves it.
++  resolvedHere: true,
 +});
 +const OTHER = stream(wd(999));
 +
@@ -648,9 +957,25 @@ index 000000000..4508c4f8c
 +});
 +
 +describe('from a real indexer search to the filter', () => {
-+  /** The addon behind its own HTTP route, read as any addon is. */
++  /** An addon behind its own HTTP route, read as any addon is. */
++  async function read(
++    type: string,
++    handler: (req: IncomingMessage, res: ServerResponse) => void
++  ) {
++    const addonPort = await serve(handler);
++    return new Wrapper({
++      preset: { id: 'n', type, options: {} },
++      manifestUrl: `http://127.0.0.1:${addonPort}/manifest.json`,
++      enabled: true,
++      name: 'Newznab',
++      timeout: 20_000,
++      instanceId: `n${addonPort}`,
++      resources: ['stream'],
++    } as any).getStreams('movie', 'tt0000001');
++  }
++
 +  async function search(type: 'newznab' | 'prowlarr' = 'newznab') {
-+    const addonPort = await serve((_req, res) => {
++    return read(type, (_req, res) => {
 +      const services = [{ id: 'torbox', credential: `k-search-${++account}` }];
 +      const addon =
 +        type === 'newznab'
@@ -677,15 +1002,6 @@ index 000000000..4508c4f8c
 +        (err) => json(res, { error: String(err) }, 500)
 +      );
 +    });
-+    return new Wrapper({
-+      preset: { id: 'n', type, options: {} },
-+      manifestUrl: `http://127.0.0.1:${addonPort}/manifest.json`,
-+      enabled: true,
-+      name: 'Newznab',
-+      timeout: 20_000,
-+      instanceId: `n${addonPort}`,
-+      resources: ['stream'],
-+    } as any).getStreams('movie', 'tt0000001');
 +  }
 +
 +  it('removes a release known dead only by its name and post day', async () => {
@@ -717,6 +1033,54 @@ index 000000000..4508c4f8c
 +    for (const key of asked[0].keys) {
 +      assert.match(key, /^(wd1|nd1):[0-9a-f]{32}$/);
 +    }
++  });
++
++  it('leaves alone what another instance found and will fetch', async () => {
++    await setEnv(ownProviders('news.example.com'));
++    const found = await search();
++    for (const service of ['torbox', 'aiostreams']) {
++      const here = found.map((s) => ({
++        ...s,
++        service: { id: service, cached: true },
++      }));
++      // The same results as the other instance hands them to this one.
++      const transformer = new StremioTransformer({} as any) as any;
++      const formatter = { format: async () => ({ name: '', description: '' }) };
++      const sent = await Promise.all(
++        here.map((s, i) =>
++          transformer.convertParsedStreamToStream(s, formatter, i, {
++            provideStreamData: true,
++          })
++        )
++      );
++      const wrapped = await read('aiostreams', (_req, res) =>
++        json(res, { streams: sent })
++      );
++      assert.equal(wrapped.length, 3);
++      assert.deepEqual(
++        wrapped.map((s) => [s.type, s.service?.id, s.releaseKey]),
++        here.map((s) => ['usenet', service, s.releaseKey]),
++        'service and key are those of the other instance'
++      );
++
++      resetHealthLookupForTests();
++      asked = [];
++      known = { [here[0].releaseKey!]: { status: 'dead', at: 5 } };
++      const all = [...here, ...wrapped];
++      assert.deepEqual(await left(all), ids(...here.slice(1), ...wrapped));
++      asked = [];
++      assert.deepEqual(await left(wrapped), ids(...wrapped));
++      assert.equal(asked.length, 0);
++    }
++  });
++
++  it('only the addons this instance serves count as its own', () => {
++    const own = PresetManager.getPresetList().filter((preset) => {
++      const Parser = PresetManager.fromId(preset.ID).getParser();
++      return (new Parser({ name: 'x' } as any) as any).isResolvedHere();
++    });
++    assert.ok(own.some((preset) => preset.ID === 'newznab'));
++    for (const preset of own) assert.equal(preset.BUILTIN, true, preset.ID);
 +  });
 +
 +  it('takes the exact publish date of a Prowlarr result', async () => {
@@ -924,6 +1288,125 @@ index 000000000..4508c4f8c
 +    await keepsAll();
 +  });
 +
++  it('by earlier answers either, once a provider cannot be placed', async () => {
++    assert.deepEqual(await left([bad, OTHER]), ids(OTHER));
++    const more = stream(wd(2));
++    // Not a failure, whatever else the answer holds or lacks.
++    answer = (_body, res) => json(res, { complete: false });
++    assert.deepEqual(await left([bad, more, OTHER]), ids(bad, more, OTHER));
++    assert.equal(asked.length, 2);
++
++    // Not asked about these providers again on every search.
++    answer = pick;
++    assert.deepEqual(await left([bad, more, OTHER]), ids(bad, more, OTHER));
++    await keepsAll();
++    assert.equal(asked.length, 2);
++    // Others are still asked about: the endpoint is not down.
++    storeUser = { usenet_hosts: ['news.example.net'] };
++    assert.deepEqual(await left([bad, OTHER]), ids(OTHER));
++    assert.equal(asked.length, 3);
++
++    storeUser = { usenet_hosts: ['news.example.com'] };
++    const real = Date.now;
++    mock.method(Date, 'now', () => real() + 6 * 60_000);
++    try {
++      assert.deepEqual(await left([bad, OTHER]), ids(OTHER), 'asked again');
++      assert.equal(asked.length, 4);
++    } finally {
++      mock.method(Date, 'now', real);
++    }
++  });
++
++  it('when another search is told so meanwhile', async () => {
++    assert.deepEqual(await left([bad, OTHER]), ids(OTHER));
++    const waiting: Array<() => void> = [];
++    answer = (body, res) => void waiting.push(() => pick(body, res));
++    const first = left([bad, stream(wd(2)), OTHER]);
++    while (waiting.length === 0) await new Promise((r) => setTimeout(r, 5));
++    answer = (_b, res) => json(res, { complete: false, results: {} });
++    assert.equal((await left([stream(wd(3))])).length, 1);
++    waiting[0]();
++    assert.equal((await first).length, 3);
++  });
++
++  it('and does not remember that for ever more providers', async () => {
++    const keys = Array.from({ length: 2000 }, (_, i) => stream(wd(20_000 + i)));
++    for (let i = 0; i < 10; i++) {
++      storeUser = { usenet_hosts: [`n${i}.example.com`] };
++      await left(keys);
++    }
++    assert.equal(healthLookupCacheSize(), 20_000);
++    answer = (_b, res) => json(res, { complete: false, results: {} });
++    storeUser = { usenet_hosts: ['full.example.com'] };
++    await left(keys.slice(0, 1));
++    assert.equal(healthLookupCacheSize(), 20_000);
++  });
++
++  it('when a service does not name all its providers', async () => {
++    const host = 'news.example.com';
++    const named = { kind: 'usenet', usenet_hosts: [host] };
++    for (const user of [
++      { usenet_hosts: [host, '2001:db8::1'] },
++      { usenet_hosts: [host, '[2001:db8::1]'] },
++      { usenet_hosts: [host, 'localnews'] },
++      { usenet_hosts: [host, `${host}:563`] },
++      { usenet_hosts: [host, ''] },
++      { usenet_hosts: [host, 'news..example.com'] },
++      { usenet_hosts: [host, 'localnews.'] },
++      { usenet_hosts: [host, null] },
++      { usenet_hosts: [host], byo_upstreams: 'unreadable' },
++      { usenet_hosts: 'unreadable', byo_upstreams: [named] },
++      { byo_upstreams: [named, { kind: 'usenet', usenet_hosts: ['news'] }] },
++      { byo_upstreams: [named, { kind: 'usenet', enabled: true }] },
++      { byo_upstreams: [named, { kind: 'usenet', usenet_hosts: [] }] },
++      { byo_upstreams: [named, { usenet_hosts: 'unreadable' }] },
++      { byo_upstreams: [named, {}] },
++      { byo_upstreams: [named, { kind: ' ' }] },
++      { byo_upstreams: [named, { kind: ' Usenet ' }] },
++      { byo_upstreams: [named, null] },
++    ]) {
++      storeUser = user;
++      assert.deepEqual(
++        await left([bad, OTHER]),
++        ids(bad, OTHER),
++        JSON.stringify(user)
++      );
++    }
++    assert.equal(asked.length, 0);
++
++    // Those not used, and those that are not Usenet, are not missing.
++    storeUser = {
++      byo_upstreams: [
++        named,
++        { kind: 'usenet', enabled: false, usenet_hosts: ['localnews'] },
++        { kind: 'usenet', enabled: false },
++        { kind: 'debrid', enabled: true },
++      ],
++    };
++    assert.deepEqual(await left([bad, OTHER]), ids(OTHER));
++    assert.deepEqual(asked[0].hosts, [host]);
++  });
++
++  it('when this instance has a provider that cannot be named', async () => {
++    const own = [
++      stream(wd(1), undefined, 'aiostreams'),
++      stream(wd(999), undefined, 'aiostreams'),
++    ];
++    for (const other of [
++      '2001:db8::1',
++      '[2001:db8::1]:563',
++      'localnews',
++      'news.example.org:bad',
++      'news..example.org',
++    ]) {
++      await setEnv(ownProviders('own.example.org', other));
++      assert.deepEqual(await left(own), ids(...own), other);
++      assert.equal(asked.length, 0);
++    }
++    await setEnv(ownProviders('own.example.org', ['localnews', false]));
++    assert.deepEqual(await left(own), ids(own[1]));
++  });
++
 +  it('on a failure, and the endpoint is left alone for a while', async () => {
 +    const failures: Record<string, Answer> = {
 +      status: (_b, res) => json(res, { complete: true, results: known }, 500),
@@ -1003,6 +1486,27 @@ index 000000000..4508c4f8c
 +    assert.deepEqual(asked.map((a) => a.keys.length).sort(), [100, 2000]);
 +
 +    resetHealthLookupForTests();
++    answer = (body, res) =>
++      body.keys.length === 2000
++        ? pick(body, res)
++        : json(res, { complete: false, results: {} });
++    assert.equal((await left(many)).length, 2100, 'one part incomplete');
++
++    // An earlier answer does not count either once one part said so, even
++    // when another part failed.
++    resetHealthLookupForTests();
++    answer = pick;
++    const early = [many[0], OTHER];
++    assert.deepEqual(await left(early), ids(OTHER));
++    answer = (body, res) =>
++      body.keys.length === 2000
++        ? json(res, { complete: false, results: {} })
++        : json(res, {}, 500);
++    const more = Array.from({ length: 2100 }, (_, i) => stream(wd(9000 + i)));
++    assert.equal((await left(more)).length, 2100);
++    assert.deepEqual(await left(early), ids(...early), 'incomplete and failed');
++
++    resetHealthLookupForTests();
 +    answer = pick;
 +    assert.equal((await left(many)).length, 2099);
 +  });
@@ -1037,27 +1541,104 @@ index 000000000..4508c4f8c
 +    }
 +  });
 +
-+  it('this instance’s own service is asked about by its own providers', async () => {
-+    process.env.USENET_PROVIDERS = JSON.stringify([
-+      {
-+        id: 'a',
-+        host: 'own.example.org',
-+        port: 563,
-+        tls: true,
-+        maxConnections: 1,
-+        priority: 0,
-+      },
-+    ]);
++  it('with an empty blocklist, only the health lookup is made', async () => {
++    known = { [wd(1)]: { status: 'dead', at: 1 } };
++    const queries: string[] = [];
++    const db = getDb();
++    const run = db.query.bind(db);
++    const query = mock.method(db, 'query', ((statement: any, tx: any) => {
++      queries.push(JSON.stringify(statement));
++      return run(statement, tx);
++    }) as any);
++    // Otherwise an earlier test's entries count as present for a while.
++    (ReleaseBlocklistRepository as any).invalidatePresence();
 +    try {
-+      await settingsStore.reload();
-+      known = { [wd(1)]: { status: 'dead', at: 1 } };
-+      const own = stream(wd(1), undefined, 'aiostreams');
-+      assert.deepEqual(await left([own, OTHER], filterer([])), ids(OTHER));
-+      assert.deepEqual(asked[0].hosts, ['own.example.org']);
++      assert.deepEqual(await left([stream(wd(1)), OTHER]), ids(OTHER));
++      assert.equal(asked.length, 1);
++      // The presence check reads the entries alone, an evaluation their keys.
++      const evaluations = () =>
++        queries.filter((q) => q.includes('release_blocklist_keys')).length;
++      assert.equal(evaluations(), 0);
++
++      await ReleaseBlocklistRepository.markVerdict(wd(5), 'dead');
++      queries.length = 0;
++      await left([stream(wd(1)), OTHER]);
++      assert.equal(evaluations(), 1, 'the list is read once it has entries');
 +    } finally {
-+      delete process.env.USENET_PROVIDERS;
-+      await settingsStore.reload();
++      query.mock.restore();
 +    }
++  });
++});
++
++describe('each service is judged by its own providers', () => {
++  const [mine, theirs, fine] = [
++    stream(wd(1), undefined, 'aiostreams'),
++    stream(wd(1)),
++    stream(wd(999), undefined, 'aiostreams'),
++  ];
++  /** What is known, by host. */
++  let byHost: Record<string, string>;
++  beforeEach(async () => {
++    await setEnv(ownProviders('own.example.org'));
++    byHost = { 'own.example.org': 'dead', 'news.example.com': 'ok' };
++    // As the real one does: dead only where every host has lost it.
++    answer = (body, res) => {
++      const all = body.hosts.map((h: string) => byHost[h]);
++      if (all.includes('unplaced')) return json(res, { complete: false });
++      if (all.includes('down')) return json(res, {}, 500);
++      const status = all.includes('ok') ? 'ok' : 'dead';
++      json(res, { complete: true, results: { [wd(1)]: { status, at: 1 } } });
++    };
++  });
++  const remaining = () => left([mine, theirs, fine]);
++  const askedHosts = () => asked.map((a) => a.hosts).sort();
++
++  it('and not kept by another service’s', async () => {
++    assert.deepEqual(await remaining(), ids(theirs, fine));
++    assert.deepEqual(askedHosts(), [['news.example.com'], ['own.example.org']]);
++    byHost = { 'own.example.org': 'ok', 'news.example.com': 'dead' };
++    resetHealthLookupForTests();
++    assert.deepEqual(await remaining(), ids(mine, fine));
++  });
++
++  it('whatever becomes of another service’s lookup', async () => {
++    for (const state of ['unplaced', 'down']) {
++      resetHealthLookupForTests();
++      byHost['news.example.com'] = state;
++      assert.deepEqual(await remaining(), ids(theirs, fine), state);
++    }
++  });
++
++  it('however many another service has, or when it hides one', async () => {
++    storeUser = {
++      usenet_hosts: Array.from({ length: 32 }, (_, i) => `n${i}.example.com`),
++    };
++    assert.deepEqual(await remaining(), ids(fine), '32 and one');
++    storeUser = {
++      usenet_hosts: Array.from({ length: 33 }, (_, i) => `n${i}.example.com`),
++    };
++    resetHealthLookupForTests();
++    assert.deepEqual(await remaining(), ids(theirs, fine), '33 and one');
++    storeUser = { usenet_hosts: ['news.example.com', 'localnews'] };
++    resetHealthLookupForTests();
++    assert.deepEqual(await remaining(), ids(theirs, fine), 'one not named');
++  });
++
++  it('in one request when they have the same', async () => {
++    await setEnv(ownProviders('B.example.com', 'a.example.com'));
++    storeUser = { usenet_hosts: ['a.example.com', 'b.example.com'] };
++    assert.deepEqual(await remaining(), ids(fine));
++    assert.deepEqual(askedHosts(), [['a.example.com', 'b.example.com']]);
++    assert.deepEqual(asked[0].keys, [wd(1), wd(999)]);
++  });
++
++  it('all within the one time limit', async () => {
++    answer = () => {};
++    const started = Date.now();
++    assert.deepEqual(await remaining(), ids(mine, theirs, fine));
++    const took = Date.now() - started;
++    assert.equal(asked.length, 2);
++    assert.ok(took >= 1000 && took < 2500, `took ${took} ms`);
 +  });
 +});
 +
@@ -1098,10 +1679,10 @@ index 000000000..4508c4f8c
 +});
 diff --git a/packages/core/src/release-blocklist/health-lookup.ts b/packages/core/src/release-blocklist/health-lookup.ts
 new file mode 100644
-index 000000000..510d1edf4
+index 000000000..c13efe676
 --- /dev/null
 +++ b/packages/core/src/release-blocklist/health-lookup.ts
-@@ -0,0 +1,216 @@
+@@ -0,0 +1,244 @@
 +import { config } from '../config/index.js';
 +import { createLogger } from '../logging/logger.js';
 +import { ReleaseBlocklistRepository } from '../db/repositories/release-blocklist.js';
@@ -1112,7 +1693,7 @@ index 000000000..510d1edf4
 +  streamReleaseKey,
 +  type BlocklistKeyableStream,
 +} from './stream-keys.js';
-+import type { BlocklistEvalResult } from './types.js';
++import type { BlocklistEvalResult, UsenetProviders } from './types.js';
 +
 +const logger = createLogger('release-health');
 +
@@ -1138,6 +1719,15 @@ index 000000000..510d1edf4
 +const cache = new Map<string, { verdict: Verdict | null; until: number }>();
 +let backoff = { url: '', until: 0 };
 +
++function remember(id: string, verdict: Verdict | null, until: number): void {
++  cache.delete(id); // so that the newest are last
++  cache.set(id, { verdict, until });
++  for (const oldest of cache.keys()) {
++    if (cache.size <= CACHE_MAX) break;
++    cache.delete(oldest);
++  }
++}
++
 +export function healthLookupUrl(): string | null {
 +  const raw = config.releaseBlocklist.healthLookupUrl;
 +  return raw && /^https?:\/\//i.test(raw) ? raw : null;
@@ -1153,20 +1743,19 @@ index 000000000..510d1edf4
 +  return keys.length > 0 ? keys : undefined;
 +}
 +
-+/** One request. Null unless it was answered in full. */
++/** One request. Null when it failed, `incomplete` when a host was not placed. */
 +async function ask(
 +  url: string,
 +  keys: string[],
 +  hosts: string[],
 +  signal: AbortSignal
-+): Promise<Map<string, Verdict> | null> {
++): Promise<Map<string, Verdict> | 'incomplete' | null> {
 +  const { ok, json } = await postJson(url, { keys, hosts }, signal);
 +  const body = json as { complete?: unknown; results?: unknown } | undefined;
 +  if (!ok || typeof body?.complete !== 'boolean') return null;
++  if (!body.complete) return 'incomplete';
 +  if (!body.results || typeof body.results !== 'object') return null;
 +  const verdicts = new Map<string, Verdict>();
-+  // A provider the endpoint cannot place may still have any of these.
-+  if (!body.complete) return verdicts;
 +  for (const key of keys) {
 +    const found = (body.results as Record<string, any>)[key];
 +    if (['ok', 'dead', 'unplayable'].includes(found?.status)) {
@@ -1180,9 +1769,13 @@ index 000000000..510d1edf4
 +async function verdictsFor(
 +  url: string,
 +  keys: string[],
-+  hosts: string[]
++  hosts: string[],
++  signal: AbortSignal
 +): Promise<Map<string, Verdict> | null> {
 +  const id = (key: string) => `${url}\n${hosts.join(',')}\n${key}`;
++  // Kept under no key: the endpoint could not place one of these hosts.
++  const unplaced = () => (cache.get(id(''))?.until ?? 0) > Date.now();
++  if (unplaced()) return null;
 +  const verdicts = new Map<string, Verdict>();
 +  const unknown: string[] = [];
 +  for (const key of keys) {
@@ -1193,29 +1786,27 @@ index 000000000..510d1edf4
 +  if (unknown.length === 0) return verdicts;
 +  if (backoff.url === url && backoff.until > Date.now()) return null;
 +
-+  const signal = AbortSignal.timeout(TIMEOUT_MS);
 +  const requests: Array<ReturnType<typeof ask>> = [];
 +  for (let i = 0; i < unknown.length; i += MAX_KEYS) {
 +    requests.push(ask(url, unknown.slice(i, i + MAX_KEYS), hosts, signal));
 +  }
 +  const answers = await Promise.all(requests);
++  const until = Date.now() + CACHE_TTL_MS;
++  // That provider may still have any of these, whatever is known elsewhere. As
++  // long as any answer is kept, so none from before outlives it.
++  if (answers.includes('incomplete')) remember(id(''), null, until);
 +  // All or nothing: an `ok` that keeps a release may be in the missing part.
 +  if (answers.includes(null)) {
 +    backoff = { url, until: Date.now() + BACKOFF_MS };
 +    logger.warn('release health lookup failed; not asked again for a minute');
 +    return null;
 +  }
-+  for (const answer of answers) {
-+    for (const [key, verdict] of answer!) verdicts.set(key, verdict);
++  if (unplaced()) return null; // as this or another search was told meanwhile
++  for (const answer of answers as Array<Map<string, Verdict>>) {
++    for (const [key, verdict] of answer) verdicts.set(key, verdict);
 +  }
-+  const until = Date.now() + CACHE_TTL_MS;
 +  for (const key of unknown) {
-+    cache.delete(id(key));
-+    cache.set(id(key), { verdict: verdicts.get(key) ?? null, until });
-+  }
-+  for (const oldest of cache.keys()) {
-+    if (cache.size <= CACHE_MAX) break;
-+    cache.delete(oldest);
++    remember(id(key), verdicts.get(key) ?? null, until);
 +  }
 +  return verdicts;
 +}
@@ -1241,19 +1832,21 @@ index 000000000..510d1edf4
 +}
 +
 +/**
-+ * The streams known bad, with their verdicts. `hostsFor` names the Usenet
-+ * providers behind a service; a stream of a service with none known is never
-+ * judged. Never rejects.
++ * The streams known bad, with their verdicts. `providersFor` names the Usenet
++ * providers behind a service. Each service is judged by its own, and never
++ * when they are not all known; nor is a stream another addon passed on, which
++ * is fetched by an account not known here. Never rejects.
 + */
 +export async function lookupReleaseHealth<T extends BlocklistKeyableStream>(
 +  streams: T[],
-+  hostsFor: (serviceId: string) => Promise<string[]>
++  providersFor: (serviceId: string) => Promise<UsenetProviders>
 +): Promise<Map<T, BlocklistEvalResult>> {
 +  const flagged = new Map<T, BlocklistEvalResult>();
 +  const url = healthLookupUrl();
 +  if (!url) return flagged;
 +  try {
-+    let judged = streams.flatMap((stream) => {
++    const judged = streams.flatMap((stream) => {
++      if (!stream.resolvedHere) return [];
 +      const releaseKey = streamReleaseKey(stream);
 +      if (releaseKey && releaseKeyKind(releaseKey) !== 'usenet') return [];
 +      const [sameDay, ...nearby] = stream.releaseNameKeys ?? [];
@@ -1268,50 +1861,66 @@ index 000000000..510d1edf4
 +    const allowed = await ReleaseBlocklistRepository.overriddenKeys(
 +      judged.flatMap((j) => j.releaseKey ?? [])
 +    );
-+    const hosts = new Set<string>();
-+    const placed = new Set<string>();
++    // Services with the same providers share a lookup.
++    const groups = new Map<
++      string,
++      { hosts: string[]; judged: typeof judged }
++    >();
 +    await Promise.all(
 +      [...new Set(judged.map((j) => j.service))].map(async (service) => {
-+        for (const host of await hostsFor(service)) {
-+          hosts.add(host.toLowerCase());
-+          placed.add(service);
++        const providers = await providersFor(service);
++        const hosts = [
++          ...new Set(providers.hosts.map((h) => h.toLowerCase())),
++        ].sort();
++        if (!providers.complete || hosts.length === 0) return;
++        if (hosts.length > MAX_HOSTS) return;
++        const id = hosts.join(',');
++        const group = groups.get(id) ?? { hosts, judged: [] };
++        groups.set(id, group);
++        for (const j of judged) {
++          if (j.service !== service) continue;
++          if (!j.releaseKey || !allowed.has(j.releaseKey)) group.judged.push(j);
 +        }
 +      })
 +    );
-+    judged = judged.filter(
-+      (j) =>
-+        placed.has(j.service) && !(j.releaseKey && allowed.has(j.releaseKey))
-+    );
-+    if (judged.length === 0 || hosts.size > MAX_HOSTS) return flagged;
-+
-+    const verdicts = await verdictsFor(
-+      url,
-+      [...new Set(judged.flatMap((j) => [...j.own, ...j.nearby]))],
-+      [...hosts].sort()
-+    );
-+    if (!verdicts) return flagged;
 +
 +    // `dead` holds for whole backbones; under domain grouping the operator
 +    // does not let such a verdict cross from one brand to another.
 +    const { backboneScope, backboneGrouping } = config.releaseBlocklist;
 +    const deadApplies =
 +      backboneScope === 'off' || backboneGrouping !== 'domain';
-+    for (const { stream, own, nearby } of judged) {
-+      const verdict = decide(
-+        own.map((k) => verdicts.get(k)),
-+        nearby.map((k) => verdicts.get(k))
-+      );
-+      if (!verdict || verdict.status === 'ok') continue;
-+      if (verdict.status === 'dead' && !deadApplies) continue;
-+      const label = verdict.status === 'dead' ? 'dead' : 'defective';
-+      flagged.set(stream, { filtered: true, verdict: label, reason: label });
-+    }
++    // One deadline for the search, however many groups it has.
++    const signal = AbortSignal.timeout(TIMEOUT_MS);
++    await Promise.all(
++      [...groups.values()].map(async ({ hosts, judged }) => {
++        const keys = new Set(judged.flatMap((j) => [...j.own, ...j.nearby]));
++        const verdicts = await verdictsFor(url, [...keys], hosts, signal);
++        if (!verdicts) return;
++        for (const { stream, own, nearby } of judged) {
++          const verdict = decide(
++            own.map((k) => verdicts.get(k)),
++            nearby.map((k) => verdicts.get(k))
++          );
++          if (!verdict || verdict.status === 'ok') continue;
++          if (verdict.status === 'dead' && !deadApplies) continue;
++          const label = verdict.status === 'dead' ? 'dead' : 'defective';
++          flagged.set(stream, {
++            filtered: true,
++            verdict: label,
++            reason: label,
++          });
++        }
++      })
++    );
 +  } catch (err) {
 +    logger.warn(`release health lookup failed open: ${err}`);
 +    flagged.clear();
 +  }
 +  return flagged;
 +}
++
++/** Test hook: how many answers are kept. */
++export const healthLookupCacheSize = () => cache.size;
 +
 +/** Test hook: forget answers and failures. */
 +export function resetHealthLookupForTests(): void {
@@ -1366,36 +1975,58 @@ index 6febdd580..b931189ab 100644
  const SHA1_REGEX = /^[0-9a-f]{40}$/;
  const BTIH_V1_REGEX = /^[0-9a-f]{40}$/;
 diff --git a/packages/core/src/release-blocklist/stream-keys.ts b/packages/core/src/release-blocklist/stream-keys.ts
-index 5f66cd9f5..2952744ae 100644
+index 5f66cd9f5..f36bae5a2 100644
 --- a/packages/core/src/release-blocklist/stream-keys.ts
 +++ b/packages/core/src/release-blocklist/stream-keys.ts
-@@ -7,6 +7,9 @@ export interface BlocklistKeyableStream {
+@@ -7,6 +7,11 @@ export interface BlocklistKeyableStream {
    nzbUrl?: string | null;
    /** Precomputed usenet key, set by the producing builtin. */
    releaseKey?: string;
 +  /** See `nameDayKeys`; set by the producing builtin. */
 +  releaseNameKeys?: string[];
 +  service?: { id: string } | null;
++  /** Set by the built-in addons' parser: `service` is the user's own. */
++  resolvedHere?: boolean;
  }
  
  function isUsenetStream(stream: BlocklistKeyableStream): boolean {
+diff --git a/packages/core/src/release-blocklist/types.ts b/packages/core/src/release-blocklist/types.ts
+index 9a4070012..54298b6d2 100644
+--- a/packages/core/src/release-blocklist/types.ts
++++ b/packages/core/src/release-blocklist/types.ts
+@@ -150,3 +150,10 @@ export interface BlocklistEvalResult {
+   /** Short human-readable reason, e.g. "dead (3 sources)". */
+   reason: string | null;
+ }
++
++/** Usenet provider hostnames, and whether they are all of them. */
++export interface UsenetProviders {
++  hosts: string[];
++  /** False when an enabled provider could not be read or named. */
++  complete: boolean;
++}
 diff --git a/packages/core/src/streams/filterer.ts b/packages/core/src/streams/filterer.ts
-index 84a5ef977..e45a7ac7c 100644
+index 84a5ef977..6526a5f5f 100644
 --- a/packages/core/src/streams/filterer.ts
 +++ b/packages/core/src/streams/filterer.ts
-@@ -21,6 +21,11 @@ import StreamUtils, {
+@@ -21,7 +21,15 @@ import StreamUtils, {
  } from './utils.js';
  import { applyReleaseBlocklist } from '../release-blocklist/filter.js';
  import { subscriptionUrl } from '../release-blocklist/subscription.js';
+-import { userGatewayUsenetHosts } from '../debrid/usenet-hosts.js';
 +import {
 +  healthLookupUrl,
 +  lookupReleaseHealth,
 +} from '../release-blocklist/health-lookup.js';
-+import { instanceBackbones } from '../release-blocklist/backbones.js';
- import { userGatewayUsenetHosts } from '../debrid/usenet-hosts.js';
++import { instanceUsenetProviders } from '../release-blocklist/backbones.js';
++import {
++  userGatewayUsenetHosts,
++  userGatewayUsenetProviders,
++} from '../debrid/usenet-hosts.js';
  import {
    normaliseTitle,
-@@ -309,6 +314,20 @@ class StreamFilterer {
+   preprocessTitle,
+@@ -309,6 +317,20 @@ class StreamFilterer {
        // Only with a subscribed list: without one, scoping stays as upstream.
        subscriptionUrl()
          ? () => userGatewayUsenetHosts(this.userData)
@@ -1405,8 +2036,8 @@ index 84a5ef977..e45a7ac7c 100644
 +            lookupReleaseHealth(candidates, async (id) =>
 +              // This instance's own service fetches from its own providers.
 +              id === constants.AIOSTREAMS_SERVICE
-+                ? instanceBackbones()
-+                : userGatewayUsenetHosts({
++                ? instanceUsenetProviders()
++                : userGatewayUsenetProviders({
 +                    ...this.userData,
 +                    services: this.userData.services?.filter(
 +                      (s) => s.id === id
