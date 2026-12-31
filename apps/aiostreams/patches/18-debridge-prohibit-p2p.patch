@@ -136,10 +136,10 @@ index e50ce68e1..1a6f770ca 100644
      await withMediaInfo(
        processedStreams.filter((s) => !preServiceWrapIds.has(s.id))
 diff --git a/packages/core/src/main/serviceWrapper.ts b/packages/core/src/main/serviceWrapper.ts
-index 6ebef54dc..5657442c3 100644
+index 2c273290e..6a99ef05e 100644
 --- a/packages/core/src/main/serviceWrapper.ts
 +++ b/packages/core/src/main/serviceWrapper.ts
-@@ -82,7 +82,21 @@ export async function resolveServiceWrappedStreams(
+@@ -87,7 +87,21 @@ export async function resolveServiceWrappedStreams(
      }
    }
  
@@ -162,6 +162,19 @@ index 6ebef54dc..5657442c3 100644
      return { streams, errors: [], hasNewStreams: false };
    }
  
+diff --git a/packages/core/src/main/setup.ts b/packages/core/src/main/setup.ts
+index 24f46ba2d..c58e88a7f 100644
+--- a/packages/core/src/main/setup.ts
++++ b/packages/core/src/main/setup.ts
+@@ -55,7 +55,7 @@ export async function resolveSetup(
+   return setup;
+ }
+ 
+-async function applyPresets(ctx: SetupContext): Promise<void> {
++export async function applyPresets(ctx: SetupContext): Promise<void> {
+   if (!ctx.userData.presets) {
+     return;
+   }
 diff --git a/packages/core/src/streams/utils.test.ts b/packages/core/src/streams/utils.test.ts
 new file mode 100644
 index 000000000..79ca483b3

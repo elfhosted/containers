@@ -8,6 +8,19 @@ RUN apk update && apk upgrade && \
 
 RUN git clone -b $VERSION https://github.com/Viren070/AIOStreams.git /source
 
+# The programs shipped beside the app are built at the versions upstream's
+# Dockerfile pins for this release. One file per build stage below.
+RUN set -e; mkdir /pins; \
+  pin() { \
+    v="$(sed -n "s/^ARG \($2=..*\)$/\1/p" /source/Dockerfile | head -n 1)"; \
+    [ -n "$v" ] || { echo "upstream's Dockerfile pins no $2" >&2; exit 1; }; \
+    echo "$1: $v"; echo "$v" >> "/pins/$1"; \
+  }; \
+  pin impersonate IMPERSONATE_VERSION; \
+  pin engine ENGINE_VERSION; \
+  pin ffprobe FFMPEG_VERSION; \
+  pin ffprobe FFMPEG_SHA256
+
 # Apply our patches
 COPY apps/aiostreams/patches/ /patches/
 
@@ -116,30 +129,29 @@ COPY --from=builder /build/packages/server/node_modules ./packages/server/node_m
 # (IMPERSONATION_PATH defaults to `impersonate` on the PATH). Mirrors upstream's
 # Dockerfile: static, so it runs in the distroless image.
 FROM golang:1.26-alpine AS impersonate
-ARG IMPERSONATE_VERSION=v0.1.2
-RUN CGO_ENABLED=0 \
+COPY --from=cloner /pins/impersonate /pins
+RUN . /pins && CGO_ENABLED=0 \
   go install -trimpath -ldflags="-s -w" github.com/AIOStreams/impersonate/cmd/impersonate@${IMPERSONATE_VERSION} \
   && cp "$(find /go/bin -name impersonate -type f | head -n 1)" /impersonate
 
 # v2.39.0 moved usenet (and torrent) streaming out of Node into a separate
 # program the server starts on demand (ENGINE_PATH defaults to
-# `aiostreams-engine` on the PATH). Mirrors upstream's Dockerfile: the release
-# binary, checked against the release's SHA256SUMS. Linked to glibc, so the
+# `aiostreams-engine` on the PATH). Built from the source of its release with
+# engine-patches/ applied in filename order, otherwise as upstream's Dockerfile
+# does with ENGINE_FROM=source. Linked to the runtime image's glibc, so the
 # preloaded mimalloc applies.
-FROM debian:13-slim AS engine
-ARG TARGETARCH=amd64
-ARG ENGINE_VERSION=v1.3.0
+FROM rust:1.99-slim-trixie AS engine
+ENV CARGO_PROFILE_RELEASE_DEBUG=0 \
+  CARGO_PROFILE_RELEASE_STRIP=true
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates curl \
-  && rm -rf /var/lib/apt/lists/* \
-  && base="https://github.com/AIOStreams/engine/releases/download/${ENGINE_VERSION}" \
-  && asset="aiostreams-engine-linux-${TARGETARCH}.tar.gz" \
-  && cd /tmp \
-  && curl -fsSLO "$base/$asset" \
-  && curl -fsSLO "$base/SHA256SUMS" \
-  && grep " $asset\$" SHA256SUMS | sha256sum -c - \
-  && mkdir -p /out/bin \
-  && tar -xzf "$asset" -C /out/bin aiostreams-engine
+  && apt-get install -y --no-install-recommends git g++ \
+  && rm -rf /var/lib/apt/lists/*
+COPY --from=cloner /pins/engine /pins
+RUN . /pins && git clone --depth 1 -b "${ENGINE_VERSION}" https://github.com/AIOStreams/engine.git /source
+COPY apps/aiostreams/engine-patches/ /patches/
+# `set -e`: a patch that doesn't apply fails the build.
+RUN set -e; cd /source; for p in /patches/*.patch; do echo "Applying engine patch ${p##*/}"; git apply "$p"; done
+RUN cargo install --locked --path /source/crates/engine --root /out --target-dir /target
 
 FROM debian:12-slim AS mimalloc
 RUN apt-get update \
@@ -152,14 +164,13 @@ RUN apt-get update \
 # static ffprobe, since the distroless runtime has no package manager.
 # zlib is linked statically: the runtime image has no libz.
 FROM debian:12-slim AS ffprobe
-ARG FFMPEG_VERSION=8.1.3
-ARG FFMPEG_SHA256=7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl xz-utils gcc libc6-dev make zlib1g-dev \
   && rm -rf /var/lib/apt/lists/* \
   && rm /usr/lib/*/libz.so
 WORKDIR /src
-RUN curl -fsSL -o ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" \
+COPY --from=cloner /pins/ffprobe /pins
+RUN . /pins && curl -fsSL -o ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" \
   && echo "${FFMPEG_SHA256}  ffmpeg.tar.xz" | sha256sum -c - \
   && tar -xJf ffmpeg.tar.xz --strip-components=1 \
   && ./configure \
@@ -197,6 +208,7 @@ ENV NODE_OPTIONS="--max-semi-space-size=8 --expose-gc"
 COPY --from=runtime /runtime /app
 
 COPY --from=cloner /source /upstream-source
+COPY --from=engine /source /upstream-engine-source
 
 CMD ["/nodejs/bin/node", "/app/scripts/healthcheck.js"]
 EXPOSE ${PORT:-3000}

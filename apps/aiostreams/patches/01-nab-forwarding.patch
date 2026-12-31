@@ -1,5 +1,5 @@
 diff --git a/packages/core/src/builtins/base/nab/api.ts b/packages/core/src/builtins/base/nab/api.ts
-index 77cd1a7a2..2cefe5cbd 100644
+index 091e16c0e..76cf58adb 100644
 --- a/packages/core/src/builtins/base/nab/api.ts
 +++ b/packages/core/src/builtins/base/nab/api.ts
 @@ -182,6 +182,10 @@ type NabRequestResult<
@@ -13,10 +13,10 @@ index 77cd1a7a2..2cefe5cbd 100644
  // --- Connection test ---
  const NAB_TEST_TIMEOUT = 15000;
  
-@@ -257,17 +261,20 @@ export class BaseNabApi<N extends NabNamespace> {
-   private readonly params: Record<string, string> = {};
+@@ -258,17 +262,20 @@ export class BaseNabApi<N extends NabNamespace> {
    private readonly userAgent: string;
    private readonly httpProxy: string | undefined;
+   readonly pathCategories?: number[];
 +  private readonly disableReplay: boolean;
  
    constructor(
@@ -35,7 +35,7 @@ index 77cd1a7a2..2cefe5cbd 100644
      const apiPathUrl = new URL(this.baseUrl + this.apiPath);
      // append any search params from the apiPath to this.params
      if (apiPathUrl.search) {
-@@ -441,20 +448,51 @@ export class BaseNabApi<N extends NabNamespace> {
+@@ -445,20 +452,51 @@ export class BaseNabApi<N extends NabNamespace> {
      const order = kind === 'caps' ? style.caps : style.search;
      const urlString = `${this.baseUrl}${this.apiPath}?${formatNabQuery(style, order, query, this.params, this.apiKey)}`;
  
@@ -250,10 +250,10 @@ index cbc94210a..d5bdd6253 100644
        e.type?.toLowerCase().includes('nzb')
      );
 diff --git a/packages/core/src/config/schema/builtins.ts b/packages/core/src/config/schema/builtins.ts
-index b649d2db7..a6bb3248f 100644
+index 853e9dd08..4c3d72277 100644
 --- a/packages/core/src/config/schema/builtins.ts
 +++ b/packages/core/src/config/schema/builtins.ts
-@@ -679,6 +679,26 @@ export const builtinsSchema = {
+@@ -670,6 +670,26 @@ export const builtinsSchema = {
        requiresRestart: false,
        secret: false,
      },
@@ -281,7 +281,7 @@ index b649d2db7..a6bb3248f 100644
    zilean: {
      url: {
 diff --git a/packages/core/src/debrid/usenet-stream-base.ts b/packages/core/src/debrid/usenet-stream-base.ts
-index b313e3d33..0b413528d 100644
+index c269ebb6a..33fcf40c2 100644
 --- a/packages/core/src/debrid/usenet-stream-base.ts
 +++ b/packages/core/src/debrid/usenet-stream-base.ts
 @@ -254,10 +254,11 @@ export class SABnzbdApi {
@@ -531,10 +531,10 @@ index 000000000..b613d3c78
 +  });
 +});
 diff --git a/packages/core/src/debrid/utils.ts b/packages/core/src/debrid/utils.ts
-index 1ce8bdd75..fca500cb8 100644
+index 83760de77..ff66dbd9e 100644
 --- a/packages/core/src/debrid/utils.ts
 +++ b/packages/core/src/debrid/utils.ts
-@@ -89,6 +89,23 @@ const md5 = (value: string): string =>
+@@ -94,6 +94,23 @@ const md5 = (value: string): string =>
  function shapeOf(url: string): { url: string; stable: boolean } | undefined {
    try {
      const u = new URL(url);
@@ -558,7 +558,7 @@ index 1ce8bdd75..fca500cb8 100644
      const pathName = u.pathname.replace(/\/$/, '');
      for (const shape of NZB_URL_SHAPES) {
        if (!pathName.endsWith(shape.pathSuffix)) continue;
-@@ -119,6 +136,85 @@ export function hashNzbUrl(url: string, clean: boolean = true): string {
+@@ -124,6 +141,85 @@ export function hashNzbUrl(url: string, clean: boolean = true): string {
    return md5(shaped ?? url);
  }
  
@@ -644,7 +644,7 @@ index 1ce8bdd75..fca500cb8 100644
  /**
   * {@link hashNzbUrl}'s default, and whether it names the NZB beyond one
   * search.
-@@ -127,7 +223,7 @@ export function canonicalNzbHash(url: string): {
+@@ -132,7 +228,7 @@ export function canonicalNzbHash(url: string): {
    hash: string;
    stable: boolean;
  } {
