@@ -84,7 +84,7 @@ index 000000000..627d242dc
 +  });
 +});
 diff --git a/packages/core/src/config/schema/community.ts b/packages/core/src/config/schema/community.ts
-index dd65d0b92..94a16b05b 100644
+index 9ca201434..e8a21bfcd 100644
 --- a/packages/core/src/config/schema/community.ts
 +++ b/packages/core/src/config/schema/community.ts
 @@ -13,6 +13,16 @@ export const communitySchema = {
@@ -105,10 +105,10 @@ index dd65d0b92..94a16b05b 100644
      schema: z.boolean(),
      default: true,
 diff --git a/packages/core/src/db/schemas.ts b/packages/core/src/db/schemas.ts
-index e5f2a3470..dff5fd38a 100644
+index 0b81020f0..c98f45e2a 100644
 --- a/packages/core/src/db/schemas.ts
 +++ b/packages/core/src/db/schemas.ts
-@@ -1978,6 +1978,8 @@ const StatusResponseSchema = z.object({
+@@ -1947,6 +1947,8 @@ const StatusResponseSchema = z.object({
      protected: z.boolean(),
      community: z.object({
        url: z.string().nullable(),
@@ -379,7 +379,7 @@ index af61309fa..9cb1c291d 100644
          appConfig.appReports.accept === 'off'
            ? null
 diff --git a/packages/web/src/features/community/browser.tsx b/packages/web/src/features/community/browser.tsx
-index 65fe4fe83..1ef809b9e 100644
+index 25314e41e..1ca46901b 100644
 --- a/packages/web/src/features/community/browser.tsx
 +++ b/packages/web/src/features/community/browser.tsx
 @@ -33,7 +33,7 @@ export function CommunityBrowser({
@@ -401,10 +401,10 @@ index 65fe4fe83..1ef809b9e 100644
              rel="noreferrer"
              className="block text-sm text-[--muted] hover:text-white hover:underline"
 diff --git a/packages/web/src/lib/community/index.ts b/packages/web/src/lib/community/index.ts
-index e87392476..4164bde9f 100644
+index 32cd2ba00..c0215c682 100644
 --- a/packages/web/src/lib/community/index.ts
 +++ b/packages/web/src/lib/community/index.ts
-@@ -41,9 +41,17 @@ export function appTag(serverTag: string | null): string | null {
+@@ -33,9 +33,17 @@ export function appTag(serverTag: string | null): string | null {
  }
  
  /** The server's community site, if it has one, and this app's release on it. */
@@ -425,10 +425,10 @@ index e87392476..4164bde9f 100644
  
  /** The item a link on the community site points at: its sync URL or its page. */
 diff --git a/packages/web/src/lib/jellyfin/server-info.ts b/packages/web/src/lib/jellyfin/server-info.ts
-index e371201ac..82c9ef811 100644
+index 587c63ee1..41517b6fd 100644
 --- a/packages/web/src/lib/jellyfin/server-info.ts
 +++ b/packages/web/src/lib/jellyfin/server-info.ts
-@@ -38,6 +38,8 @@ export interface ServerInfo extends Branding {
+@@ -39,14 +39,14 @@ export interface ServerInfo extends Branding {
    /** CSS for everyone on the server, under each person's own. */
    css: string | null;
    community: string | null;
@@ -437,7 +437,15 @@ index e371201ac..82c9ef811 100644
    /** Who its party relay admits besides its users, and the relay it suggests for the rest. */
    parties: { relay: PartyRelayMode; defaultRelay: string | null } | null;
    /** Whether the server keeps reports from the apps, and can pass them on to the developer. */
-@@ -56,6 +58,7 @@ export const NO_SERVER_INFO: ServerInfo = {
+   reports: { forward: boolean } | null;
+ }
+ 
+-const COMMUNITY = 'https://community.aiostreams.org';
+-
+ export const NO_SERVER_INFO: ServerInfo = {
+   name: null,
+   logo: null,
+@@ -59,6 +59,7 @@ export const NO_SERVER_INFO: ServerInfo = {
    tag: null,
    css: null,
    community: null,
@@ -445,7 +453,7 @@ index e371201ac..82c9ef811 100644
    parties: null,
    reports: null,
  };
-@@ -70,6 +73,7 @@ interface PublicSystemInfo {
+@@ -73,6 +74,7 @@ interface PublicSystemInfo {
      features?: ServerInfo['features'];
      css?: string | null;
      community?: string | null;
@@ -453,14 +461,24 @@ index e371201ac..82c9ef811 100644
      parties?: ServerInfo['parties'];
      reports?: ServerInfo['reports'];
      version?: { tag?: string; channel?: string; commit?: string };
-@@ -123,6 +127,10 @@ export function useServerInfoQuery(client: JellyfinClient) {
+@@ -123,6 +125,7 @@ export function useServerInfoQuery(client: JellyfinClient) {
+     meta: { cache: 'account' },
+     queryFn: async (): Promise<ServerInfo> => {
+       const data = await client.get<PublicSystemInfo>('/System/Info/Public');
++      const community = data.aiostreams?.community || null;
+       return {
+         name: data.ServerName ?? null,
+         logo: data.aiostreams?.logo ?? null,
+@@ -137,10 +140,8 @@ export function useServerInfoQuery(client: JellyfinClient) {
+             ? null
              : data.aiostreams?.version?.tag || null,
          css: data.aiostreams?.css || null,
-         community: data.aiostreams?.community || null,
-+        communitySubmit:
-+          data.aiostreams?.communitySubmit ||
-+          data.aiostreams?.community ||
-+          null,
+-        community:
+-          data.aiostreams?.community === undefined
+-            ? COMMUNITY
+-            : data.aiostreams.community || null,
++        community,
++        communitySubmit: data.aiostreams?.communitySubmit || community,
          parties: data.aiostreams?.parties ?? null,
          reports: data.aiostreams?.reports ?? null,
        };

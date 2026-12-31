@@ -14,15 +14,15 @@ they are interacting with.
 - `patches/*.patch` — our modifications, as unified diffs against that upstream
   tag. These are the complete set: the image contains no other changes to
   upstream's source.
-- `engine-patches/*.patch` — the same for
+- `engine-patches/*.patch`: the same for
   [AIOStreams/engine](https://github.com/AIOStreams/engine) (also AGPL-3.0), the
-  program that streams Usenet, against the tag in `ENGINE_VERSION`. The image
-  builds the engine from that source.
+  program that streams Usenet. The image builds the engine from that source, at
+  the tag the AIOStreams release pins as `ENGINE_VERSION` in its Dockerfile.
 
 ## Reproducing the build
 
 ```sh
-docker build --build-arg VERSION=v2.39.4 -f apps/aiostreams/Dockerfile .
+docker build --build-arg VERSION=v2.39.5 -f apps/aiostreams/Dockerfile .
 ```
 
 The cloner stage runs each patch with `git apply` and `set -e`, so any patch that

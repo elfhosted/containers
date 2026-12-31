@@ -1,5 +1,5 @@
 diff --git a/README.md b/README.md
-index 1fce0b1..d2600ac 100644
+index 4640573..b267f8b 100644
 --- a/README.md
 +++ b/README.md
 @@ -316,12 +316,12 @@ The protocol crates have no I/O of their own. They take what happened (bytes, da
@@ -160,10 +160,10 @@ index b859a45..2decc50 100644
 +    assert!(read_all(&engine, &nzb).unwrap() == data);
 +}
 diff --git a/crates/usenet/src/fetch/misses.rs b/crates/usenet/src/fetch/misses.rs
-index 523bb53..cf78158 100644
+index 523bb53..fcc68a6 100644
 --- a/crates/usenet/src/fetch/misses.rs
 +++ b/crates/usenet/src/fetch/misses.rs
-@@ -32,6 +32,13 @@ impl Misses {
+@@ -32,6 +32,20 @@ impl Misses {
          }
      }
  
@@ -174,10 +174,17 @@ index 523bb53..cf78158 100644
 +        }
 +    }
 +
++    /// A provider has the article, though maybe not a sound copy of it.
++    pub fn present(&mut self, id: &str) {
++        if let Some((_, FetchError::Missing { .. })) = self.by_id.get(id) {
++            self.forget(id);
++        }
++    }
++
      pub fn get(&mut self, id: &str, now: Time) -> Option<FetchError> {
          match self.by_id.get(id) {
              Some((until, error)) if *until > now => Some(error.clone()),
-@@ -43,3 +50,22 @@ impl Misses {
+@@ -43,3 +57,22 @@ impl Misses {
          }
      }
  }
@@ -201,7 +208,7 @@ index 523bb53..cf78158 100644
 +    }
 +}
 diff --git a/crates/usenet/src/fetch/mod.rs b/crates/usenet/src/fetch/mod.rs
-index bf51a79..bb50c4f 100644
+index bf51a79..2fabe45 100644
 --- a/crates/usenet/src/fetch/mod.rs
 +++ b/crates/usenet/src/fetch/mod.rs
 @@ -241,6 +241,8 @@ enum Place {
@@ -294,16 +301,19 @@ index bf51a79..bb50c4f 100644
      }
  
      /// While a read waits, closes the connections busy only with abandoned articles whose
-@@ -606,7 +630,7 @@ impl Session {
-         let place = flight.place;
-         self.hurried.remove(&flight_id);
-         match place {
--            Place::Loading => {
-+            Place::Loading | Place::Later(_) => {
+@@ -609,6 +633,11 @@ impl Session {
+             Place::Loading => {
                  self.forget(flight_id);
              }
++            Place::Later(_) => {
++                if let Some(f) = self.forget(flight_id) {
++                    f.in_vain.iter().for_each(|&(p, at)| self.providers[p].asked_in_vain(&f.id, at));
++                }
++            }
              Place::Queued(p) => {
-@@ -655,8 +679,13 @@ impl Session {
+                 if p < self.providers.len() {
+                     self.providers[p].unqueue(flight_id);
+@@ -655,8 +684,13 @@ impl Session {
                  continue;
              }
              flight.place = Place::Queued(p);
@@ -317,7 +327,7 @@ index bf51a79..bb50c4f 100644
              return;
          }
      }
-@@ -680,8 +709,97 @@ impl Session {
+@@ -680,8 +714,97 @@ impl Session {
          self.attempt(flight_id);
      }
  
@@ -415,7 +425,7 @@ index bf51a79..bb50c4f 100644
          if let Some(flight) = self.flights.get(&flight_id)
              && flight.ask.is_some()
          {
-@@ -717,6 +835,7 @@ impl Session {
+@@ -717,6 +840,7 @@ impl Session {
          let Some(flight) = self.forget(flight_id) else {
              return;
          };
@@ -480,7 +490,7 @@ index d39b8ea..431319f 100644
      pub fn tick(&mut self, now: Time) {
          if let Some(at) = self.throttle_step_at
 diff --git a/crates/usenet/src/fetch/wire.rs b/crates/usenet/src/fetch/wire.rs
-index b8c8403..0ca4a14 100644
+index b8c8403..b921e7c 100644
 --- a/crates/usenet/src/fetch/wire.rs
 +++ b/crates/usenet/src/fetch/wire.rs
 @@ -331,6 +331,7 @@ impl Session {
@@ -531,7 +541,7 @@ index b8c8403..0ca4a14 100644
 -                    f.answered(p);
 +            Reply::Present | Reply::Article(_) => {
 +                if let (Reply::Article(_), Some(f)) = (&reply, self.flights.get(&flight_id)) {
-+                    self.misses.forget(&f.id);
++                    self.misses.present(&f.id);
                  }
 +                self.refusals_stand(flight_id);
 +                self.settle_probe(flight_id, Probed::Present(p));
@@ -583,10 +593,10 @@ index 23546c1..9413212 100644
              (_, code) => Reply::Status(code, text(line)),
 diff --git a/crates/usenet/tests/ask_again.rs b/crates/usenet/tests/ask_again.rs
 new file mode 100644
-index 0000000..985613c
+index 0000000..21317fe
 --- /dev/null
 +++ b/crates/usenet/tests/ask_again.rs
-@@ -0,0 +1,541 @@
+@@ -0,0 +1,570 @@
 +//! Articles a server refuses for now ("430 No such article."), against scripted servers in
 +//! simulated time.
 +
@@ -600,6 +610,7 @@ index 0000000..985613c
 +
 +const NOT_YET: &str = "430 No such article.\r\n";
 +const GONE: &str = "430 Article not available.\r\n";
++const BROKEN: &str = "222 0 <a>\r\n\r\n=ybegin part=1 total=1 line=128 size=3 name=a\r\n=ypart begin=1 end=3\r\nabc\r\n=yend size=3 part=1 pcrc32=352441c2\r\n.\r\n";
 +const ARTICLE: &[u8] = b"222 0 <a>\r\n\r\n=ybegin part=1 total=1 line=128 size=3 name=a\r\n=ypart begin=1 end=3\r\n\x8b\x8c\x8d\r\n=yend size=3 part=1 pcrc32=352441c2\r\n.\r\n";
 +
 +/// What a server says to a command for an article: a refusal, the article, or nothing.
@@ -989,6 +1000,34 @@ index 0000000..985613c
 +    let next = sim.fetch("a");
 +    sim.run_until(at(6000));
 +    assert_eq!(sim.fetched[&next].1, Ok(()));
++}
++
++#[test]
++fn an_article_a_probe_finds_broken_is_still_known_broken() {
++    let mut sim = Sim::new(8, vec![Box::new(|_, _| Reply::Refuse(BROKEN))]);
++    let first = sim.fetch("a");
++    sim.run_until(at(100));
++    let probe = sim.session.probe("a".into(), 1, Ask::Body, vec![0], Priority::Low, sim.now);
++    sim.run_until(at(200));
++    assert_eq!(sim.probed[&probe].1, Probed::Present(0));
++    let asks = sim.asks("a");
++    let next = sim.fetch("a");
++    sim.run_until(at(5000));
++    assert!(matches!(sim.fetched[&first].1, Err(FetchError::Undecodable { everywhere: true, .. })), "{:?}", sim.fetched);
++    assert_eq!(sim.fetched[&next].1, sim.fetched[&first].1);
++    assert_eq!(sim.asks("a"), asks);
++}
++
++#[test]
++fn a_retry_in_vain_counts_though_nobody_waits_for_the_next() {
++    let mut sim = Sim::new(8, vec![cold_until(5800)]);
++    let all: Vec<_> = (0..8).map(|i| sim.fetch(&format!("a{i}"))).collect();
++    sim.run_until(at(2000));
++    all.into_iter().for_each(|f| sim.session.cancel(f));
++    sim.run_until(at(5000));
++    let new = sim.fetch("new");
++    sim.run_until(at(20_000));
++    assert_eq!(sim.fetched[&new], (at(5000), MISSING));
 +}
 +
 +#[test]

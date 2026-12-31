@@ -1,10 +1,10 @@
 diff --git a/packages/core/src/streams/deduplicator.ts b/packages/core/src/streams/deduplicator.ts
-index 7ff372d7b..9699bfe7b 100644
+index cf508c2a4..a05603a7a 100644
 --- a/packages/core/src/streams/deduplicator.ts
 +++ b/packages/core/src/streams/deduplicator.ts
-@@ -417,6 +417,16 @@ class StreamDeduplicator {
-       for (const winner of groupWinners) {
-         processedStreams.add(winner);
+@@ -421,6 +421,16 @@ class StreamDeduplicator {
+         );
+         if (removed.length) addDuplicates(winner, removed);
        }
 +
 +      const seadexSource =
