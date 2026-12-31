@@ -1,0 +1,128 @@
+diff --git a/packages/core/src/builtins/base/nab/api.ts b/packages/core/src/builtins/base/nab/api.ts
+index 918c68a2..0af22625 100644
+--- a/packages/core/src/builtins/base/nab/api.ts
++++ b/packages/core/src/builtins/base/nab/api.ts
+@@ -313,6 +313,17 @@ export class BaseNabApi<N extends NabNamespace> {
+     searchFunction: string = 'search',
+     params: Record<string, string | number | boolean> = {}
+   ): Promise<SearchResponse<N>> {
++    // Such an endpoint answers from its own collection, so asking again is free
++    // and a kept answer only hides what changed there.
++    if (
++      isBypassedHost(
++        new URL(this.baseUrl).host,
++        parseBypassHosts(appConfig.builtins.nab.uncachedHosts)
++      )
++    ) {
++      return this.request(searchFunction, 'search', params);
++    }
++
+     const cacheKey = `${this.baseUrl}${this.apiPath}?t=${searchFunction}&${JSON.stringify(params)}&apikey=${this.apiKey ? getSimpleTextHash(this.apiKey) : ''}&${JSON.stringify(this.params)}`;
+ 
+     return searchWithBackgroundRefresh({
+diff --git a/packages/core/src/builtins/base/nab/uncached-hosts.test.ts b/packages/core/src/builtins/base/nab/uncached-hosts.test.ts
+new file mode 100644
+index 00000000..4ccb2537
+--- /dev/null
++++ b/packages/core/src/builtins/base/nab/uncached-hosts.test.ts
+@@ -0,0 +1,79 @@
++import assert from 'node:assert/strict';
++import { after, before, describe, it } from 'node:test';
++import { mkdtempSync, rmSync } from 'node:fs';
++import { createServer } from 'node:http';
++import type { AddressInfo } from 'node:net';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { setTimeout as sleep } from 'node:timers/promises';
++
++const { settingsStore } = await import('../../../config/index.js');
++const { closeDb, initDb } = await import('../../../db/db.js');
++const { createLogger } = await import('../../../utils/index.js');
++await import('../../newznab/addon.js');
++const { BaseNabApi } = await import('./api.js');
++
++const scratch = mkdtempSync(join(tmpdir(), 'uncached-hosts-'));
++
++// Each answer is numbered, so a repeated one came from the cache.
++let asked = 0;
++const server = createServer((_req, res) => {
++  asked++;
++  res.writeHead(200, { 'content-type': 'application/xml' });
++  res.end(
++    `<rss version="2.0"><channel><item><title>Answer.${asked}</title><guid>g</guid><link>http://x.example/n</link></item></channel></rss>`
++  );
++});
++
++async function search(host: string, query: string): Promise<string> {
++  const { port } = server.address() as AddressInfo;
++  const api = new BaseNabApi(
++    'newznab',
++    createLogger('test'),
++    `http://${host}:${port}`,
++    'key'
++  );
++  const { results } = await api.search('movie', { q: query });
++  // The request lock hands its last result to whoever asks within two seconds.
++  await sleep(2200);
++  return results[0].title!;
++}
++
++async function uncached(hosts?: string) {
++  delete process.env.BUILTIN_NAB_UNCACHED_HOSTS;
++  if (hosts) process.env.BUILTIN_NAB_UNCACHED_HOSTS = hosts;
++  await settingsStore.reload();
++  asked = 0;
++}
++
++before(async () => {
++  await initDb(`sqlite://${join(scratch, 'db.sqlite')}`);
++  await settingsStore.initialise();
++  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
++});
++after(async () => {
++  server.close();
++  await closeDb();
++  rmSync(scratch, { recursive: true, force: true });
++});
++
++describe('hosts searched without a cache', () => {
++  it('asks a listed host every time, whatever was kept before', async () => {
++    await uncached();
++    assert.equal(await search('127.0.0.1', 'listed'), 'Answer.1');
++    await uncached('other.example, 127.0.0.1');
++    asked = 1;
++    assert.equal(await search('127.0.0.1', 'listed'), 'Answer.2');
++    assert.equal(await search('127.0.0.1', 'listed'), 'Answer.3');
++  });
++
++  it('keeps the results of every other host', async () => {
++    for (const hosts of [undefined, 'other.example', '0.0.1']) {
++      await uncached(hosts);
++      const query = `kept ${hosts}`;
++      assert.equal(await search('127.0.0.1', query), 'Answer.1');
++      assert.equal(await search('127.0.0.1', query), 'Answer.1');
++      assert.equal(asked, 1);
++    }
++  });
++});
+diff --git a/packages/core/src/config/schema/builtins.ts b/packages/core/src/config/schema/builtins.ts
+index 8baf323f..21a61511 100644
+--- a/packages/core/src/config/schema/builtins.ts
++++ b/packages/core/src/config/schema/builtins.ts
+@@ -692,6 +692,16 @@ export const builtinsSchema = {
+       requiresRestart: false,
+       secret: false,
+     },
++    uncachedHosts: {
++      schema: z.string().optional(),
++      default: undefined,
++      label: 'Hosts searched without a cache',
++      env: 'BUILTIN_NAB_UNCACHED_HOSTS',
++      description:
++        'Newznab/Torznab hosts whose search results are never kept, for indexers that run beside this instance and answer from their own collection. Separate with commas, semicolons or spaces; accepts host, .domain and *.domain.',
++      requiresRestart: false,
++      secret: false,
++    },
+     replayBypassHosts: {
+       schema: z.string().optional(),
+       default: undefined,
