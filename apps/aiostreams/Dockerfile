@@ -128,7 +128,7 @@ RUN CGO_ENABLED=0 \
 # preloaded mimalloc applies.
 FROM debian:13-slim AS engine
 ARG TARGETARCH=amd64
-ARG ENGINE_VERSION=v1.2.7
+ARG ENGINE_VERSION=v1.3.0
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl \
   && rm -rf /var/lib/apt/lists/* \
