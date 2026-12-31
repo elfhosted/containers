@@ -1,0 +1,1130 @@
+diff --git a/README.md b/README.md
+index 1fce0b1..d2600ac 100644
+--- a/README.md
++++ b/README.md
+@@ -316,12 +316,12 @@ The protocol crates have no I/O of their own. They take what happened (bytes, da
+ nntp-server post <file>... --store <dir> --nzb <out.nzb> [--part <size>]
+ nntp-server serve --store <dir> [--listen 127.0.0.1:1119] [--tls] [--user U --pass P] [--max-conns N]
+     [--latency MS] [--jitter MS] [--miss-latency MS] [--rate SIZE] [--total-rate SIZE]
+-    [--missing FRACTION] [--missing-ids FILE] [--stat-lies] [--corrupt FRACTION]
++    [--missing FRACTION] [--missing-ids FILE] [--stat-lies] [--cold-ms MS] [--corrupt FRACTION]
+     [--stall FRACTION --stall-ms MS] [--drop FRACTION] [--upstream-env PREFIX]
+ nntp-server probe --upstream-env PREFIX --nzb <file.nzb>
+ ```
+ 
+-`--latency`, `--rate` and `--total-rate` shape it like a real provider, and the fault flags drop, corrupt, stall or hide articles. `--stat-lies` answers availability checks for articles it won't deliver. `--upstream-env` serves what a real provider has and records it, so a release can be replayed offline.
++`--latency`, `--rate` and `--total-rate` shape it like a real provider, and the fault flags drop, corrupt, stall or hide articles. `--stat-lies` answers availability checks for articles it won't deliver. `--cold-ms` refuses each article until that long after it is first asked for. `--upstream-env` serves what a real provider has and records it, so a release can be replayed offline.
+ 
+ `torrent-sim` plays streams through the torrent core against simulated swarms on a virtual clock. The same seed gives the same run, so a change to the scheduler can be compared run for run.
+ 
+diff --git a/crates/nntp-server/src/faults.rs b/crates/nntp-server/src/faults.rs
+index 05877ee..80e6194 100644
+--- a/crates/nntp-server/src/faults.rs
++++ b/crates/nntp-server/src/faults.rs
+@@ -1,7 +1,8 @@
+ use crate::Args;
+ use sha1::{Digest, Sha1};
+-use std::collections::HashSet;
+-use std::time::Duration;
++use std::collections::{HashMap, HashSet};
++use std::sync::Mutex;
++use std::time::{Duration, Instant};
+ 
+ /// Which articles misbehave, picked by message-id so every run (and every engine under
+ /// test) meets the same ones.
+@@ -10,6 +11,10 @@ pub struct Faults {
+     missing_ids: HashSet<String>,
+     /// STAT answers 223 for articles BODY answers 430 for, as some gateways do.
+     pub stat_lies: bool,
++    /// How long every article stays "not yet there" after it is first asked for, and when
++    /// each was.
++    cold: Duration,
++    first_asked: Mutex<HashMap<String, Instant>>,
+     corrupt: f64,
+     stall: f64,
+     pub stall_for: Duration,
+@@ -48,6 +53,8 @@ impl Faults {
+             missing: args.number("missing", 0.0)?,
+             missing_ids,
+             stat_lies: args.has("stat-lies"),
++            cold: Duration::from_millis(args.number("cold-ms", 0)?),
++            first_asked: Mutex::default(),
+             corrupt: args.number("corrupt", 0.0)?,
+             stall: args.number("stall", 0.0)?,
+             stall_for: Duration::from_millis(args.number("stall-ms", 35_000)?),
+@@ -59,6 +66,16 @@ impl Faults {
+         self.missing_ids.contains(id) || picked(id, b'm', self.missing)
+     }
+ 
++    /// Whether the article is refused for now, as some servers do for one they hold but
++    /// haven't ready to send.
++    pub fn is_cold(&self, id: &str) -> bool {
++        if self.cold.is_zero() {
++            return false;
++        }
++        let mut first_asked = self.first_asked.lock().unwrap();
++        first_asked.entry(id.to_string()).or_insert_with(Instant::now).elapsed() < self.cold
++    }
++
+     pub fn delivery(&self, id: &str) -> Delivery {
+         if picked(id, b'c', self.corrupt) {
+             Delivery::Corrupt
+diff --git a/crates/nntp-server/src/lib.rs b/crates/nntp-server/src/lib.rs
+index 1a76db5..56fdb7e 100644
+--- a/crates/nntp-server/src/lib.rs
++++ b/crates/nntp-server/src/lib.rs
+@@ -20,8 +20,8 @@ pub const USAGE: &str = "usage:
+       [--user <name> --pass <password>] [--max-conns <n>]
+       [--latency <ms>] [--miss-latency <ms>] [--jitter <ms>]
+       [--rate <size/s per connection>] [--total-rate <size/s>]
+-      [--missing <fraction>] [--missing-ids <file>] [--stat-lies] [--corrupt <fraction>]
+-      [--stall <fraction> --stall-ms <ms>] [--drop <fraction>]
++      [--missing <fraction>] [--missing-ids <file>] [--stat-lies] [--cold-ms <ms>]
++      [--corrupt <fraction>] [--stall <fraction> --stall-ms <ms>] [--drop <fraction>]
+       [--upstream-env <PREFIX>]   record misses from the provider in PREFIX_HOST, _PORT,
+                                   _TLS, _USER, _PASS and _CONNS
+       [--presume-present]         answer STAT for articles the store doesn't hold with 223
+diff --git a/crates/nntp-server/src/serve.rs b/crates/nntp-server/src/serve.rs
+index 1f7fd96..0d88d63 100644
+--- a/crates/nntp-server/src/serve.rs
++++ b/crates/nntp-server/src/serve.rs
+@@ -185,13 +185,14 @@ impl Server {
+                 "GROUP" => conn.reply(&format!("211 0 0 0 {}", arg.trim()))?,
+                 "STAT" => {
+                     let asked = Instant::now();
+-                    match self.stat(id) {
++                    let cold = self.faults.is_cold(id);
++                    match if cold { Ok(false) } else { self.stat(id) } {
+                         Ok(present) => {
+                             conn.wait(self.answer_latency(present), self.jitter);
+                             conn.reply(&if present {
+                                 format!("223 0 <{id}>")
+                             } else {
+-                                "430 no such article".into()
++                                refusal(cold).into()
+                             })?;
+                             self.log(conn.id, "STAT", id, if present { 223 } else { 430 }, 0, asked);
+                         }
+@@ -203,7 +204,8 @@ impl Server {
+                 }
+                 "BODY" => {
+                     let asked = Instant::now();
+-                    let article = self.article(id);
++                    let cold = self.faults.is_cold(id);
++                    let article = if cold { Ok(None) } else { self.article(id) };
+                     conn.wait(
+                         self.answer_latency(matches!(article, Ok(Some(_)))),
+                         self.jitter,
+@@ -215,7 +217,7 @@ impl Server {
+                         }
+                         Ok(None) => {
+                             self.missing.fetch_add(1, Ordering::Relaxed);
+-                            conn.reply("430 no such article")?;
++                            conn.reply(refusal(cold))?;
+                             self.log(conn.id, "BODY", id, 430, 0, asked);
+                         }
+                         Err(e) => conn.reply(&format!("503 upstream: {e}"))?,
+@@ -450,3 +452,7 @@ fn date(secs: u64) -> String {
+         rem % 60
+     )
+ }
++
++fn refusal(cold: bool) -> &'static str {
++    if cold { "430 No such article." } else { "430 no such article" }
++}
+diff --git a/crates/usenet-engine/tests/fetch.rs b/crates/usenet-engine/tests/fetch.rs
+index b859a45..2decc50 100644
+--- a/crates/usenet-engine/tests/fetch.rs
++++ b/crates/usenet-engine/tests/fetch.rs
+@@ -228,3 +228,22 @@ fn missing_is_definitive_only_when_every_provider_said_so() {
+         other => panic!("{other:?}"),
+     }
+ }
++
++#[test]
++fn an_article_refused_for_now_is_asked_for_again() {
++    let scratch = Scratch::new("cold");
++    let (nzb, data) = post(&scratch.0, 1 << 20);
++    let cold = || provider("cold", serve(&scratch.0, &["--cold-ms", "800"]), 4);
++    let engine = Engine::start(vec![cold()], options(fetch::Options::default())).unwrap();
++    let started = Instant::now();
++    assert!(read_all(&engine, &nzb).unwrap() == data);
++    assert!(started.elapsed() >= Duration::from_secs(1), "nothing was refused");
++
++    // Also when another provider couldn't be asked, or doesn't have it.
++    let mut wrong = provider("wrong", serve(&scratch.0, &["--user", "u", "--pass", "right"]), 2);
++    wrong.user = Some("u".into());
++    wrong.pass = Some("wrong".into());
++    let empty = provider("empty", serve(&scratch.0, &["--missing", "1"]), 2);
++    let engine = Engine::start(vec![wrong, cold(), empty], options(fetch::Options::default())).unwrap();
++    assert!(read_all(&engine, &nzb).unwrap() == data);
++}
+diff --git a/crates/usenet/src/fetch/misses.rs b/crates/usenet/src/fetch/misses.rs
+index 523bb53..cf78158 100644
+--- a/crates/usenet/src/fetch/misses.rs
++++ b/crates/usenet/src/fetch/misses.rs
+@@ -32,6 +32,13 @@ impl Misses {
+         }
+     }
+ 
++    /// A provider gave the article after all.
++    pub fn forget(&mut self, id: &str) {
++        if self.by_id.remove(id).is_some() {
++            self.order.retain(|other| other != id);
++        }
++    }
++
+     pub fn get(&mut self, id: &str, now: Time) -> Option<FetchError> {
+         match self.by_id.get(id) {
+             Some((until, error)) if *until > now => Some(error.clone()),
+@@ -43,3 +50,22 @@ impl Misses {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn an_article_missing_anew_is_the_newest() {
++        let gone = FetchError::Missing { everywhere: true };
++        let mut misses = Misses::default();
++        for i in 0..CAPACITY {
++            misses.record(&i.to_string(), &gone, Time::ZERO);
++        }
++        misses.forget("0");
++        misses.record("0", &gone, Time::ZERO);
++        misses.record("new", &gone, Time::ZERO);
++        assert!(misses.get("0", Time::ZERO).is_some());
++        assert!(misses.get("1", Time::ZERO).is_none());
++    }
++}
+diff --git a/crates/usenet/src/fetch/mod.rs b/crates/usenet/src/fetch/mod.rs
+index bf51a79..bb50c4f 100644
+--- a/crates/usenet/src/fetch/mod.rs
++++ b/crates/usenet/src/fetch/mod.rs
+@@ -241,6 +241,8 @@ enum Place {
+     Loading,
+     Queued(usize),
+     OnWire(u64),
++    /// Served by no provider, to be asked for again at this time.
++    Later(Time),
+ }
+ 
+ /// One article's fetch, shared by every request for it, moving through the providers.
+@@ -267,6 +269,12 @@ struct Flight {
+     why: Option<String>,
+     timed_out: bool,
+     ask: Option<Ask>,
++    /// Providers whose last refusal may only mean not yet, with its time, and how often they
++    /// were asked again.
++    not_yet: Vec<(usize, Time)>,
++    asked_again: usize,
++    /// Of the candidates, those that already refused it on a further ask, with the time.
++    in_vain: Vec<(usize, Time)>,
+ }
+ 
+ impl Flight {
+@@ -282,6 +290,9 @@ impl Flight {
+     }
+ }
+ 
++/// How long to wait before each further ask for an article that may only be missing for now.
++const ASK_AGAIN_AFTER: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(2)];
++
+ pub struct Session {
+     options: Options,
+     providers: Vec<Provider>,
+@@ -293,6 +304,8 @@ pub struct Session {
+     /// Flights whose requests all left while on the wire; their articles are only cached,
+     /// for a reader coming back.
+     abandoned: IdSet<FlightId>,
++    /// Flights waiting to be asked again, and when each comes due.
++    later: Vec<(Time, FlightId)>,
+     /// Flights a read waits for.
+     hurried: IdSet<FlightId>,
+     resolving: IdMap<u64, usize>,
+@@ -333,6 +346,7 @@ impl Session {
+             dirty: vec![false; providers.len()],
+             disk: Disk::new(options.disk_cache),
+             local: HashSet::new(),
++            later: Vec::new(),
+             options,
+             providers,
+             links: IdMap::default(),
+@@ -426,6 +440,9 @@ impl Session {
+                 why: None,
+                 timed_out: false,
+                 ask: None,
++                not_yet: Vec::new(),
++                asked_again: 0,
++                in_vain: Vec::new(),
+             },
+         );
+         self.waiting.insert(fetch, flight_id);
+@@ -476,6 +493,9 @@ impl Session {
+                 why: None,
+                 timed_out: false,
+                 ask: Some(ask),
++                not_yet: Vec::new(),
++                asked_again: 0,
++                in_vain: Vec::new(),
+             },
+         );
+         self.waiting.insert(fetch, flight_id);
+@@ -546,14 +566,18 @@ impl Session {
+     pub fn hurry(&mut self, fetch: FetchId) {
+         let Some(&flight_id) = self.waiting.get(&fetch) else { return };
+         self.hurried.insert(flight_id);
+-        let flight = &self.flights[&flight_id];
++        self.to_front(flight_id);
++        self.close_abandoned();
++    }
++
++    fn to_front(&mut self, flight_id: FlightId) {
++        let Some(flight) = self.flights.get(&flight_id) else { return };
+         if let Place::Queued(p) = flight.place
+             && self.providers[p].unqueue(flight_id)
+         {
+             self.providers[p].queue_front(flight_id, flight.priority, self.now);
+             self.dirty[p] = true;
+         }
+-        self.close_abandoned();
+     }
+ 
+     /// While a read waits, closes the connections busy only with abandoned articles whose
+@@ -606,7 +630,7 @@ impl Session {
+         let place = flight.place;
+         self.hurried.remove(&flight_id);
+         match place {
+-            Place::Loading => {
++            Place::Loading | Place::Later(_) => {
+                 self.forget(flight_id);
+             }
+             Place::Queued(p) => {
+@@ -655,8 +679,13 @@ impl Session {
+                 continue;
+             }
+             flight.place = Place::Queued(p);
++            let again = flight.asked_again > 0;
+             self.providers[p].queue(flight_id, flight.priority, now);
+             self.dirty[p] = true;
++            // A read has waited long enough for it.
++            if again && self.hurried.contains(&flight_id) {
++                self.to_front(flight_id);
++            }
+             return;
+         }
+     }
+@@ -680,8 +709,97 @@ impl Session {
+         self.attempt(flight_id);
+     }
+ 
++    /// Provider `p` refused a flight's article: for good, or for now when `not_yet`, which
++    /// counts as missing once it isn't asked again.
++    fn lacks(&mut self, flight_id: FlightId, p: usize, not_yet: bool) {
++        let Some(f) = self.flights.get_mut(&flight_id) else { return };
++        f.answered(p);
++        let last = !not_yet || f.asked_again == ASK_AGAIN_AFTER.len();
++        if f.asked_again > 0 && last {
++            self.providers[p].asked_in_vain(&f.id, self.now);
++        }
++        if not_yet {
++            f.not_yet.push((p, self.now));
++            return;
++        }
++        f.missing = true;
++        self.count_miss(flight_id, p);
++    }
++
++    /// Counts a miss against a provider, once for an article however often it was asked.
++    fn count_miss(&mut self, flight_id: FlightId, p: usize) {
++        let Some(f) = self.flights.get(&flight_id).filter(|f| f.ask.is_none()) else { return };
++        self.providers[p].counters.missing += 1;
++        if let Some(release) = f.release {
++            self.affinity.record(release, p, Outcome::Missed, self.now);
++        }
++    }
++
++    /// A provider served a flight's article: those that refused it for now and weren't asked
++    /// again since don't have it.
++    fn refusals_stand(&mut self, flight_id: FlightId) {
++        let Some(f) = self.flights.get_mut(&flight_id) else { return };
++        let not_yet = std::mem::take(&mut f.not_yet);
++        let mut lacking: Vec<usize> = not_yet.iter().map(|&(p, _)| p).collect();
++        if f.asked_again > 0 {
++            let skipped = &f.candidates[(f.next + 1).min(f.candidates.len())..];
++            let in_vain = f.in_vain.iter().filter(|(p, _)| skipped.contains(p));
++            not_yet.iter().chain(in_vain).for_each(|&(p, at)| self.providers[p].asked_in_vain(&f.id, at));
++            lacking.extend(skipped);
++        }
++        lacking.into_iter().for_each(|p| self.count_miss(flight_id, p));
++    }
++
++    /// Puts off settling a flight no provider served, to ask again those that refused it
++    /// for now. A STAT isn't put off: its caller confirms a miss with a BODY.
++    fn put_off(&mut self, flight_id: FlightId) -> bool {
++        let now = self.now;
++        let Some(f) = self.flights.get_mut(&flight_id) else { return false };
++        let wait = match f.ask {
++            Some(Ask::Stat | Ask::Date) => None,
++            _ => ASK_AGAIN_AFTER.get(f.asked_again),
++        };
++        let refused = std::mem::take(&mut f.not_yet);
++        let (again, missed): (Vec<(usize, Time)>, Vec<(usize, Time)>) =
++            refused.iter().partition(|&&(p, _)| wait.is_some() && self.providers[p].worth_asking_again(now));
++        f.missing |= !missed.is_empty();
++        if f.asked_again > 0 {
++            missed.iter().for_each(|&(p, at)| self.providers[p].asked_in_vain(&f.id, at));
++        }
++        missed.into_iter().for_each(|(p, _)| self.count_miss(flight_id, p));
++        let Some(&wait) = wait.filter(|_| !again.is_empty()) else { return false };
++        let Some(f) = self.flights.get_mut(&flight_id) else { return false };
++        if f.asked_again > 0 {
++            f.in_vain = again.clone();
++        }
++        f.asked_again += 1;
++        f.candidates = again.into_iter().map(|(p, _)| p).collect();
++        f.next = 0;
++        f.retried = false;
++        f.place = Place::Later(now + wait);
++        self.later.push((now + wait, flight_id));
++        true
++    }
++
++    /// Asks again for the articles whose wait is over, of providers that tripped since last.
++    fn ask_again(&mut self, now: Time) {
++        let due: Vec<FlightId> = self.later.iter().filter(|(at, _)| *at <= now).map(|&(_, f)| f).collect();
++        self.later.retain(|(at, _)| *at > now);
++        for flight in due {
++            if let Some(f) = self.flights.get_mut(&flight)
++                && matches!(f.place, Place::Later(_))
++            {
++                f.candidates.sort_by_key(|&p| self.providers[p].tripped(now));
++                self.attempt(flight);
++            }
++        }
++    }
++
+     /// Settles a flight every candidate failed.
+     fn give_up(&mut self, flight_id: FlightId) {
++        if self.put_off(flight_id) {
++            return;
++        }
+         if let Some(flight) = self.flights.get(&flight_id)
+             && flight.ask.is_some()
+         {
+@@ -717,6 +835,7 @@ impl Session {
+         let Some(flight) = self.forget(flight_id) else {
+             return;
+         };
++        self.misses.forget(&flight.id);
+         let article = Arc::new(article);
+         if article.is_whole() && flight.cache {
+             self.ram.insert(&flight.id, article.clone());
+diff --git a/crates/usenet/src/fetch/provider.rs b/crates/usenet/src/fetch/provider.rs
+index d39b8ea..431319f 100644
+--- a/crates/usenet/src/fetch/provider.rs
++++ b/crates/usenet/src/fetch/provider.rs
+@@ -19,6 +19,10 @@ const REPLACE_GRACE: Duration = Duration::from_secs(10);
+ /// this, growing five-fold up to five minutes.
+ const AUTH_RETRY: Duration = Duration::from_secs(60);
+ const AUTH_RETRY_CAP: Duration = Duration::from_secs(5 * 60);
++/// Once this many of its articles were asked for again in vain within this time, its
++/// refusals count at once.
++const IN_VAIN_LIMIT: usize = 8;
++const IN_VAIN_FOR: Duration = Duration::from_secs(30);
+ const ADDRESS_TTL: Duration = Duration::from_secs(5 * 60);
+ 
+ #[derive(Debug, Clone, PartialEq, Eq)]
+@@ -110,6 +114,8 @@ pub struct Provider {
+     /// Milliseconds a connection takes to open and sign in.
+     dial_ms: f64,
+     early: EarlyCloses,
++    /// Articles it refused for now and was asked again for in vain, and when.
++    in_vain: VecDeque<(Time, String)>,
+     /// Commands on its connections, and how many of them are idle-class work.
+     pub in_flight: usize,
+     pub idle_in_flight: usize,
+@@ -149,6 +155,7 @@ impl Provider {
+                 proven: false,
+                 refused: false,
+             },
++            in_vain: VecDeque::new(),
+             in_flight: 0,
+             idle_in_flight: 0,
+             busy_since: Time::ZERO,
+@@ -469,6 +476,23 @@ impl Provider {
+         }
+     }
+ 
++    pub fn asked_in_vain(&mut self, id: &str, at: Time) {
++        let known = self.in_vain.iter().find(|(_, other)| other == id);
++        let at = known.map_or(at, |&(known, _)| known.max(at));
++        self.in_vain.retain(|(_, other)| other != id);
++        let place = self.in_vain.partition_point(|&(other, _)| other <= at);
++        self.in_vain.insert(place, (at, id.to_string()));
++        if self.in_vain.len() > IN_VAIN_LIMIT {
++            self.in_vain.pop_front();
++        }
++    }
++
++    /// Whether an article it refused for now is worth asking for again.
++    pub fn worth_asking_again(&mut self, now: Time) -> bool {
++        self.in_vain.retain(|&(at, _)| now.since(at) <= IN_VAIN_FOR);
++        self.in_vain.len() < IN_VAIN_LIMIT
++    }
++
+     /// Raises a throttled connection ceiling a step when due.
+     pub fn tick(&mut self, now: Time) {
+         if let Some(at) = self.throttle_step_at
+diff --git a/crates/usenet/src/fetch/wire.rs b/crates/usenet/src/fetch/wire.rs
+index b8c8403..0ca4a14 100644
+--- a/crates/usenet/src/fetch/wire.rs
++++ b/crates/usenet/src/fetch/wire.rs
+@@ -331,6 +331,7 @@ impl Session {
+             self.probe_reply(p, flight_id, reply);
+             return;
+         }
++        let not_yet = matches!(reply, Reply::NotYet);
+         match reply {
+             Reply::Article(Ok(article)) => {
+                 let provider = &mut self.providers[p];
+@@ -342,6 +343,7 @@ impl Session {
+                 if let Some(release) = release {
+                     self.affinity.record(release, p, Outcome::Served, now);
+                 }
++                self.refusals_stand(flight_id);
+                 self.deliver(flight_id, article, true);
+             }
+             Reply::Article(Err(error)) => {
+@@ -356,15 +358,8 @@ impl Session {
+                 }
+                 self.fail_over(flight_id, false);
+             }
+-            Reply::Missing => {
+-                self.providers[p].counters.missing += 1;
+-                if let Some(release) = release {
+-                    self.affinity.record(release, p, Outcome::Missed, now);
+-                }
+-                if let Some(f) = self.flights.get_mut(&flight_id) {
+-                    f.missing = true;
+-                    f.answered(p);
+-                }
++            Reply::Missing | Reply::NotYet => {
++                self.lacks(flight_id, p, not_yet);
+                 self.fail_over(flight_id, false);
+             }
+             Reply::Present | Reply::Status(..) => {
+@@ -397,14 +392,18 @@ impl Session {
+             self.forget(flight_id);
+             return;
+         }
++        let not_yet = matches!(reply, Reply::NotYet);
+         match reply {
+             // An article that fails its checks is still there.
+-            Reply::Present | Reply::Article(_) => self.settle_probe(flight_id, Probed::Present(p)),
+-            Reply::Missing => {
+-                if let Some(f) = self.flights.get_mut(&flight_id) {
+-                    f.missing = true;
+-                    f.answered(p);
++            Reply::Present | Reply::Article(_) => {
++                if let (Reply::Article(_), Some(f)) = (&reply, self.flights.get(&flight_id)) {
++                    self.misses.forget(&f.id);
+                 }
++                self.refusals_stand(flight_id);
++                self.settle_probe(flight_id, Probed::Present(p));
++            }
++            Reply::Missing | Reply::NotYet => {
++                self.lacks(flight_id, p, not_yet);
+                 self.fail_over(flight_id, false);
+             }
+             Reply::Status(_, line) => {
+@@ -476,7 +475,8 @@ impl Session {
+             p.next_timer(self.now).into_iter().chain(waiting)
+         });
+         let trim = (!self.trimmed).then(|| self.last_asked + self.options.idle_trim);
+-        links.chain(providers).chain(trim).min()
++        let later = self.later.iter().map(|&(at, _)| at);
++        links.chain(providers).chain(trim).chain(later).min()
+     }
+ 
+     pub(super) fn has_ready(&self, provider: &Provider) -> bool {
+@@ -517,6 +517,7 @@ impl Session {
+                 Expiry::Idle => self.drop_link(conn, None, true),
+             }
+         }
++        self.ask_again(now);
+         for p in 0..self.providers.len() {
+             if self.has_ready(&self.providers[p]) {
+                 continue;
+diff --git a/crates/usenet/src/nntp/connection.rs b/crates/usenet/src/nntp/connection.rs
+index 23546c1..9413212 100644
+--- a/crates/usenet/src/nntp/connection.rs
++++ b/crates/usenet/src/nntp/connection.rs
+@@ -51,6 +51,9 @@ pub enum Reply {
+     Article(Result<Article, DecodeError>),
+     /// 430, 423 or 451.
+     Missing,
++    /// "430 No such article.", the text some servers also send for an article they hold but haven't ready
++    /// to send: it may be there seconds later.
++    NotYet,
+     /// STAT found the article, or DATE was answered.
+     Present,
+     /// Any other status, with its line.
+@@ -406,6 +409,7 @@ impl Reader {
+                 self.body = Some((tag, Body::new(out, keep), expected));
+                 return;
+             }
++            (_, 430) if line.trim_ascii_end() == b"430 No such article." => Reply::NotYet,
+             (_, 430 | 423 | 451) => Reply::Missing,
+             (Kind::Stat, 223) | (Kind::Date, 111) => Reply::Present,
+             (_, code) => Reply::Status(code, text(line)),
+diff --git a/crates/usenet/tests/ask_again.rs b/crates/usenet/tests/ask_again.rs
+new file mode 100644
+index 0000000..985613c
+--- /dev/null
++++ b/crates/usenet/tests/ask_again.rs
+@@ -0,0 +1,541 @@
++//! Articles a server refuses for now ("430 No such article."), against scripted servers in
++//! simulated time.
++
++use std::collections::HashMap;
++use std::net::SocketAddr;
++use std::time::Duration;
++use usenet::Time;
++use usenet::article::Keep;
++use usenet::fetch::{Action, Ask, Event, FetchError, FetchId, Options, Priority, Probed, ProviderConfig, Request, Session};
++use usenet::memory::Memory;
++
++const NOT_YET: &str = "430 No such article.\r\n";
++const GONE: &str = "430 Article not available.\r\n";
++const ARTICLE: &[u8] = b"222 0 <a>\r\n\r\n=ybegin part=1 total=1 line=128 size=3 name=a\r\n=ypart begin=1 end=3\r\n\x8b\x8c\x8d\r\n=yend size=3 part=1 pcrc32=352441c2\r\n.\r\n";
++
++/// What a server says to a command for an article: a refusal, the article, or nothing.
++enum Reply {
++    Refuse(&'static str),
++    Serve,
++    ServeAt(Time),
++    Silence,
++}
++
++type Server = Box<dyn Fn(&str, Time) -> Reply>;
++
++struct Sim {
++    session: Session,
++    servers: Vec<Server>,
++    now: Time,
++    conns: HashMap<u64, (usize, Vec<u8>)>,
++    due: Vec<(Time, u64, Vec<u8>)>,
++    /// Every article asked for: when, of which server, and its id.
++    asked: Vec<(Time, usize, String)>,
++    fetched: HashMap<FetchId, (Time, Result<(), FetchError>)>,
++    probed: HashMap<FetchId, (Time, Probed)>,
++}
++
++impl Sim {
++    fn new(connections: usize, servers: Vec<Server>) -> Sim {
++        let configs = (0..servers.len())
++            .map(|i| ProviderConfig {
++                id: i.to_string(),
++                name: i.to_string(),
++                host: i.to_string(),
++                port: 119,
++                tls: false,
++                tls_skip_verify: false,
++                user: None,
++                pass: None,
++                connections,
++                priority: i as i32,
++                backup: false,
++                pipeline: 1,
++            })
++            .collect();
++        Sim {
++            session: Session::new(configs, Options::default(), Memory::new(64 << 20), Time::ZERO),
++            servers,
++            now: Time::ZERO,
++            conns: HashMap::new(),
++            due: Vec::new(),
++            asked: Vec::new(),
++            fetched: HashMap::new(),
++            probed: HashMap::new(),
++        }
++    }
++
++    fn fetch(&mut self, id: &str) -> FetchId {
++        self.session.fetch(request(id), self.now)
++    }
++
++    fn give(&mut self, conn: u64, mut bytes: &[u8]) {
++        while !bytes.is_empty() {
++            let Some(buf) = self.session.receive_buf(conn) else { return };
++            let n = buf.len().min(bytes.len());
++            buf[..n].copy_from_slice(&bytes[..n]);
++            self.session.received(conn, n, self.now);
++            bytes = &bytes[n..];
++        }
++    }
++
++    fn command(&mut self, conn: u64, line: &str) {
++        let server = self.conns[&conn].0;
++        let (verb, id) = line.split_once(' ').unwrap_or((line, ""));
++        if !matches!(verb, "BODY" | "STAT") {
++            return self.give(conn, b"111 20261231000000\r\n");
++        }
++        let id = id.trim_matches(['<', '>']).to_string();
++        let reply = self.servers[server](&id, self.now);
++        self.asked.push((self.now, server, id));
++        let serve = if verb == "STAT" { b"223 0 <a>\r\n" } else { ARTICLE };
++        match reply {
++            Reply::Refuse(line) => self.give(conn, line.as_bytes()),
++            Reply::Serve => self.give(conn, serve),
++            Reply::ServeAt(at) => self.due.push((at, conn, serve.to_vec())),
++            Reply::Silence => {}
++        }
++    }
++
++    fn settle(&mut self) {
++        while let Some(action) = self.session.poll_action() {
++            match action {
++                Action::Resolve { id, host, .. } => {
++                    let addr = SocketAddr::from(([127, 0, 0, 1], host.parse::<u16>().unwrap() + 1));
++                    self.session.resolved(id, Ok(&[addr]), self.now);
++                }
++                Action::Connect { conn, addr } => {
++                    self.conns.insert(conn, (usize::from(addr.port()) - 1, Vec::new()));
++                    self.session.connected(conn, self.now);
++                    self.give(conn, b"200 hi\r\n");
++                }
++                Action::Flush(conn) => {
++                    let bytes = self.session.send_buf(conn).to_vec();
++                    self.session.sent(conn, bytes.len());
++                    let Some((_, line)) = self.conns.get_mut(&conn) else { continue };
++                    line.extend(bytes);
++                    while let Some((_, line)) = self.conns.get_mut(&conn)
++                        && let Some(end) = line.windows(2).position(|w| w == b"\r\n")
++                    {
++                        let command: Vec<u8> = line.drain(..end + 2).collect();
++                        self.command(conn, std::str::from_utf8(&command[..end]).unwrap());
++                    }
++                }
++                Action::Close(conn) => {
++                    self.conns.remove(&conn);
++                }
++                Action::Load { .. } | Action::Store { .. } => unreachable!("no disk cache"),
++            }
++        }
++        while let Some(event) = self.session.poll_event() {
++            match event {
++                Event::Fetched { fetch, result } => {
++                    self.fetched.insert(fetch, (self.now, result.map(|_| ())));
++                }
++                Event::Probed { fetch, result } => {
++                    self.probed.insert(fetch, (self.now, result));
++                }
++            }
++        }
++    }
++
++    fn run_until(&mut self, end: Time) {
++        loop {
++            self.settle();
++            let next = self.due.iter().map(|d| d.0).chain(self.session.deadline()).min();
++            let Some(next) = next.filter(|&at| at <= end) else { break };
++            self.now = self.now.max(next);
++            let (ready, due) = std::mem::take(&mut self.due).into_iter().partition(|d| d.0 <= self.now);
++            self.due = due;
++            for (_, conn, bytes) in ready {
++                self.give(conn, &bytes);
++            }
++            self.session.tick(self.now);
++        }
++        self.now = end;
++    }
++
++    /// Articles a provider served, and those it is counted as missing.
++    fn counted(&self, provider: usize) -> (u64, u64) {
++        let counters = self.session.status()[provider].counters;
++        (counters.articles, counters.missing)
++    }
++
++    fn asks(&self, id: &str) -> usize {
++        self.asked.iter().filter(|a| a.2 == id).count()
++    }
++}
++
++fn request(id: &str) -> Request {
++    Request {
++        id: id.into(),
++        part: 1,
++        begin: None,
++        bytes: 100,
++        priority: Priority::High,
++        release: None,
++        keep: Keep::All,
++        cache: false,
++    }
++}
++
++fn at(ms: u64) -> Time {
++    Time::from_millis(ms)
++}
++
++fn cold_until(ms: u64) -> Server {
++    Box::new(move |_, now| if now < at(ms) { Reply::Refuse(NOT_YET) } else { Reply::Serve })
++}
++
++const MISSING: Result<(), FetchError> = Err(FetchError::Missing { everywhere: true });
++
++#[test]
++fn served_on_the_next_ask() {
++    let mut sim = Sim::new(4, vec![cold_until(800)]);
++    let a = sim.fetch("a");
++    sim.run_until(at(10_000));
++    assert_eq!(sim.fetched[&a], (at(1000), Ok(())));
++    assert_eq!(sim.asks("a"), 2);
++
++    let mut sim = Sim::new(4, vec![cold_until(2500)]);
++    let a = sim.fetch("a");
++    sim.run_until(at(10_000));
++    assert_eq!(sim.fetched[&a], (at(3000), Ok(())));
++    assert_eq!(sim.asks("a"), 3);
++    assert_eq!(sim.counted(0), (1, 0));
++}
++
++#[test]
++fn another_refusal_counts_at_once() {
++    for refusal in [GONE, "430 Expired: No such article.\r\n", "423 No such article.\r\n"] {
++        let mut sim = Sim::new(4, vec![Box::new(move |_, _| Reply::Refuse(refusal))]);
++        let a = sim.fetch("a");
++        sim.run_until(at(10_000));
++        assert_eq!(sim.fetched[&a], (at(0), MISSING));
++        assert_eq!(sim.asks("a"), 1);
++        assert_eq!(sim.counted(0), (0, 1));
++    }
++}
++
++#[test]
++fn an_article_asked_for_twice_counts_once_as_in_vain() {
++    let server: Server = Box::new(|id, now| match id {
++        "new" if now >= at(5800) => Reply::Serve,
++        _ => Reply::Refuse(NOT_YET),
++    });
++    let mut sim = Sim::new(8, vec![server]);
++    for i in 0..7 {
++        let id = format!("gone{i}");
++        sim.fetch(&id);
++        sim.session.probe(id, 1, Ask::Body, vec![0], Priority::Low, Time::ZERO);
++    }
++    sim.run_until(at(5000));
++    let new = sim.fetch("new");
++    sim.run_until(at(20_000));
++    assert_eq!(sim.fetched[&new], (at(6000), Ok(())));
++}
++
++#[test]
++fn other_providers_go_first() {
++    let mut sim = Sim::new(4, vec![cold_until(800), Box::new(|_, _| Reply::Serve)]);
++    let a = sim.fetch("a");
++    sim.run_until(at(10_000));
++    assert_eq!(sim.fetched[&a], (at(0), Ok(())));
++    assert_eq!(sim.asks("a"), 2);
++    assert_eq!((sim.counted(0), sim.counted(1)), ((0, 1), (1, 0)));
++}
++
++#[test]
++fn refused_every_time_is_missing_and_stops_the_waiting_for_that_provider() {
++    let servers: Vec<Server> = vec![
++        cold_until(u64::MAX / 1000),
++        Box::new(|id, now| match id {
++            "new" if now < at(5800) => Reply::Refuse(NOT_YET),
++            "new" => Reply::Serve,
++            _ => Reply::Refuse(GONE),
++        }),
++    ];
++    let mut sim = Sim::new(8, servers);
++    let gone: Vec<_> = (0..8).map(|i| sim.fetch(&format!("gone{i}"))).collect();
++    sim.run_until(at(5000));
++    assert!(gone.iter().all(|f| sim.fetched[f] == (at(3000), MISSING)), "{:?}", sim.fetched);
++    assert_eq!((sim.counted(0), sim.counted(1)), ((0, 8), (0, 8)));
++
++    // The first provider's refusals now count at once; the second's still don't.
++    let gone = sim.fetch("gone8");
++    let new = sim.fetch("new");
++    sim.run_until(at(20_000));
++    assert_eq!(sim.fetched[&gone], (at(5000), MISSING));
++    assert_eq!(sim.fetched[&new], (at(6000), Ok(())));
++    assert_eq!(sim.asked.iter().filter(|a| a.1 == 0 && a.2 == "new").count(), 1);
++
++    // For a while.
++    sim.run_until(at(40_000));
++    let gone = sim.fetch("gone9");
++    sim.run_until(at(50_000));
++    assert_eq!(sim.fetched[&gone], (at(43_000), MISSING));
++}
++
++#[test]
++fn found_missing_on_the_next_ask_counts_as_in_vain() {
++    let server: Server = Box::new(|id, now| match id {
++        "new" if now < at(5800) => Reply::Refuse(NOT_YET),
++        "new" => Reply::Serve,
++        _ => Reply::Refuse(if now < at(800) { NOT_YET } else { GONE }),
++    });
++    let mut sim = Sim::new(8, vec![server]);
++    let gone: Vec<_> = (0..8).map(|i| sim.fetch(&format!("gone{i}"))).collect();
++    sim.run_until(at(5000));
++    assert!(gone.iter().all(|f| sim.fetched[f] == (at(1000), MISSING)), "{:?}", sim.fetched);
++    let new = sim.fetch("new");
++    sim.run_until(at(20_000));
++    assert_eq!(sim.fetched[&new], (at(5000), MISSING));
++}
++
++#[test]
++fn asked_in_vain_counts_though_another_provider_serves() {
++    let servers: Vec<Server> = vec![cold_until(u64::MAX / 1000), cold_until(2500)];
++    let mut sim = Sim::new(8, servers);
++    let all: Vec<_> = (0..8).map(|i| sim.fetch(&format!("a{i}"))).collect();
++    sim.run_until(at(5000));
++    assert!(all.iter().all(|f| sim.fetched[f] == (at(3000), Ok(()))), "{:?}", sim.fetched);
++    assert_eq!((sim.counted(0), sim.counted(1)), ((0, 8), (8, 0)));
++
++    sim.servers[1] = cold_until(5800);
++    let next = sim.fetch("next");
++    sim.run_until(at(20_000));
++    assert_eq!(sim.fetched[&next], (at(6000), Ok(())));
++    assert_eq!(sim.asked.iter().filter(|a| a.1 == 0 && a.2 == "next").count(), 1);
++}
++
++#[test]
++fn a_first_retry_in_vain_counts_too() {
++    let mut sim = Sim::new(8, vec![cold_until(u64::MAX / 1000), cold_until(800)]);
++    for i in 0..8 {
++        sim.fetch(&format!("a{i}"));
++    }
++    sim.run_until(at(5000));
++    sim.servers[1] = cold_until(5800);
++    let next = sim.fetch("next");
++    sim.run_until(at(20_000));
++    assert_eq!(sim.fetched[&next], (at(6000), Ok(())));
++    assert_eq!(sim.asked.iter().filter(|a| a.1 == 0 && a.2 == "next").count(), 1);
++}
++
++#[test]
++fn a_retry_in_vain_counts_though_its_next_ask_was_not_needed() {
++    let mut sim = Sim::new(8, vec![cold_until(2500), cold_until(u64::MAX / 1000)]);
++    let all: Vec<_> = (0..8).map(|i| sim.fetch(&format!("a{i}"))).collect();
++    sim.run_until(at(5000));
++    assert!(all.iter().all(|f| sim.fetched[f] == (at(3000), Ok(()))), "{:?}", sim.fetched);
++    assert_eq!((sim.counted(0), sim.counted(1)), ((8, 0), (0, 8)));
++
++    sim.servers = vec![Box::new(|_, _| Reply::Refuse(GONE)), cold_until(5800)];
++    let next = sim.fetch("next");
++    sim.run_until(at(20_000));
++    assert_eq!(sim.fetched[&next], (at(5000), MISSING));
++}
++
++#[test]
++fn an_older_refusal_reported_late_displaces_no_newer_one() {
++    let first: Server = Box::new(|id, now| match id {
++        "new" if now >= at(32_500) => Reply::Serve,
++        _ => Reply::Refuse(NOT_YET),
++    });
++    let second: Server = Box::new(|id, now| match id {
++        "slow" if now < at(800) => Reply::Refuse(NOT_YET),
++        "slow" => Reply::ServeAt(at(15_000)),
++        _ => Reply::Refuse(GONE),
++    });
++    let mut sim = Sim::new(9, vec![first, second]);
++    let slow = sim.fetch("slow");
++    let gone: Vec<_> = (0..8).map(|i| sim.fetch(&format!("gone{i}"))).collect();
++    sim.run_until(at(32_000));
++    assert_eq!(sim.fetched[&slow], (at(15_000), Ok(())));
++    assert!(gone.iter().all(|f| sim.fetched[f] == (at(3000), MISSING)), "{:?}", sim.fetched);
++    let new = sim.fetch("new");
++    sim.run_until(at(40_000));
++    assert_eq!(sim.fetched[&new], (at(32_000), MISSING));
++}
++
++#[test]
++fn a_retry_in_vain_counts_though_the_limit_stops_the_next() {
++    let mut sim = Sim::new(8, vec![cold_until(33_800)]);
++    let mut ids = (0..16).map(|i| format!("a{i}"));
++    ids.by_ref().take(8).for_each(|id| _ = sim.fetch(&id));
++    sim.run_until(at(2500));
++    let later: Vec<_> = ids.map(|id| sim.fetch(&id)).collect();
++    sim.run_until(at(33_250));
++    assert!(later.iter().all(|f| sim.fetched[f] == (at(3500), MISSING)), "{:?}", sim.fetched);
++    let new = sim.fetch("new");
++    sim.run_until(at(40_000));
++    assert_eq!(sim.fetched[&new], (at(33_250), MISSING));
++}
++
++#[test]
++fn an_article_a_probe_gets_is_no_longer_known_missing() {
++    let mut sim = Sim::new(8, vec![cold_until(3200)]);
++    let first = sim.fetch("a");
++    sim.run_until(at(500));
++    // Part 0: not known, as the engine probes.
++    let probe = sim.session.probe("a".into(), 0, Ask::Body, vec![0], Priority::Low, sim.now);
++    sim.run_until(at(4000));
++    assert_eq!(sim.fetched[&first], (at(3000), MISSING));
++    assert_eq!(sim.probed[&probe], (at(3500), Probed::Present(0)));
++    let next = sim.fetch("a");
++    sim.run_until(at(5000));
++    assert_eq!(sim.fetched[&next].1, Ok(()));
++}
++
++#[test]
++fn an_article_that_arrives_is_no_longer_known_missing() {
++    let mut sim = Sim::new(8, vec![cold_until(3200)]);
++    let head = Request { keep: Keep::head(16), ..request("a") };
++    let head = sim.session.fetch(head, sim.now);
++    sim.run_until(at(500));
++    let whole = sim.fetch("a");
++    sim.run_until(at(5000));
++    assert_eq!(sim.fetched[&head], (at(3000), MISSING));
++    assert_eq!(sim.fetched[&whole], (at(3500), Ok(())));
++    let next = sim.fetch("a");
++    sim.run_until(at(6000));
++    assert_eq!(sim.fetched[&next].1, Ok(()));
++}
++
++#[test]
++fn asked_in_vain_counts_from_the_refusal() {
++    let first: Server = Box::new(|id, now| match id {
++        "new" if now >= at(34_800) => Reply::Serve,
++        _ => Reply::Refuse(NOT_YET),
++    });
++    let second: Server = Box::new(|id, now| match id {
++        "new" => Reply::Refuse(GONE),
++        _ if now < at(2500) => Reply::Refuse(NOT_YET),
++        _ => Reply::ServeAt(at(20_000)),
++    });
++    let mut sim = Sim::new(8, vec![first, second]);
++    let all: Vec<_> = (0..8).map(|i| sim.fetch(&format!("a{i}"))).collect();
++    sim.run_until(at(34_000));
++    assert!(all.iter().all(|f| sim.fetched[f] == (at(20_000), Ok(()))), "{:?}", sim.fetched);
++    let new = sim.fetch("new");
++    sim.run_until(at(50_000));
++    assert_eq!(sim.fetched[&new], (at(35_000), Ok(())));
++}
++
++#[test]
++fn a_provider_that_tripped_meanwhile_is_asked_again_last() {
++    let first: Server = Box::new(|id, now| match id {
++        "a" if now < at(800) => Reply::Refuse(NOT_YET),
++        "a" => Reply::Serve,
++        _ => Reply::Refuse("403 out of order\r\n"),
++    });
++    // Five failures in a row on one connection rest it.
++    let mut sim = Sim::new(1, vec![first, cold_until(400)]);
++    let a = sim.fetch("a");
++    sim.run_until(at(500));
++    for i in 0..5 {
++        sim.fetch(&format!("bad{i}"));
++    }
++    sim.run_until(at(10_000));
++    assert_eq!(sim.fetched[&a], (at(1000), Ok(())));
++    let asked: Vec<_> = sim.asked.iter().filter(|q| q.2 == "a").map(|q| q.1).collect();
++    assert_eq!(asked, [0, 1, 1]);
++}
++
++#[test]
++fn a_provider_not_asked_again_is_counted_as_missing_it() {
++    let mut sim = Sim::new(4, vec![cold_until(800), cold_until(800)]);
++    let a = sim.fetch("a");
++    sim.run_until(at(10_000));
++    assert_eq!(sim.fetched[&a], (at(1000), Ok(())));
++    assert_eq!((sim.counted(0), sim.counted(1)), ((1, 0), (0, 1)));
++}
++
++#[test]
++fn failing_again_later_counts_from_then() {
++    let mut sim = Sim::new(8, vec![cold_until(u64::MAX / 1000)]);
++    let again = |sim: &mut Sim| sim.session.probe("old".into(), 1, Ask::Body, vec![0], Priority::Low, sim.now);
++    again(&mut sim);
++    sim.run_until(at(31_000));
++    // Its last ask is due after the first failure has aged out, its wait began before.
++    again(&mut sim);
++    sim.run_until(at(35_000));
++    for i in 0..7 {
++        sim.fetch(&format!("gone{i}"));
++    }
++    sim.run_until(at(40_000));
++    let new = sim.fetch("new");
++    sim.run_until(at(50_000));
++    assert_eq!(sim.fetched[&new], (at(40_000), MISSING));
++}
++
++#[test]
++fn a_timeout_on_the_next_ask_is_not_a_miss() {
++    let server: Server = Box::new(|_, now| if now < at(800) { Reply::Refuse(NOT_YET) } else { Reply::Silence });
++    let mut sim = Sim::new(1, vec![server]);
++    let a = sim.fetch("a");
++    sim.run_until(at(200_000));
++    assert!(matches!(sim.fetched[&a].1, Err(FetchError::Unavailable { timed_out: true, .. })), "{:?}", sim.fetched);
++}
++
++#[test]
++fn what_a_read_waits_for_keeps_its_place() {
++    let server: Server = Box::new(|id, now| match id {
++        "wanted" if now < at(800) => Reply::Refuse(NOT_YET),
++        "slow" => Reply::ServeAt(at(1200)),
++        _ => Reply::Serve,
++    });
++    let mut sim = Sim::new(1, vec![server]);
++    let wanted = sim.fetch("wanted");
++    sim.session.hurry(wanted);
++    sim.run_until(at(500));
++    sim.fetch("slow");
++    for i in 0..5 {
++        sim.fetch(&format!("ahead{i}"));
++    }
++    sim.run_until(at(5000));
++    let order: Vec<_> = sim.asked.iter().map(|a| a.2.as_str()).collect();
++    assert_eq!(order[..4], ["wanted", "slow", "wanted", "ahead0"]);
++}
++
++#[test]
++fn it_keeps_its_place_with_each_provider() {
++    let other: Server = Box::new(|id, now| match id {
++        "wanted" if now < at(800) => Reply::Refuse(NOT_YET),
++        "slow" => Reply::ServeAt(at(1200)),
++        _ => Reply::Serve,
++    });
++    let first: Server = Box::new(|id, _| Reply::Refuse(if id == "wanted" { NOT_YET } else { GONE }));
++    let mut sim = Sim::new(1, vec![first, other]);
++    let wanted = sim.fetch("wanted");
++    sim.session.hurry(wanted);
++    sim.run_until(at(500));
++    sim.fetch("slow");
++    for i in 0..5 {
++        sim.fetch(&format!("ahead{i}"));
++    }
++    sim.run_until(at(5000));
++    let order: Vec<_> = sim.asked.iter().filter(|a| a.1 == 1).map(|a| a.2.as_str()).collect();
++    assert_eq!(order[..4], ["wanted", "slow", "wanted", "ahead0"]);
++}
++
++#[test]
++fn a_body_probe_asks_again_and_a_stat_does_not() {
++    let mut sim = Sim::new(4, vec![cold_until(800)]);
++    let mut probe = |ask| sim.session.probe("a".into(), 1, ask, vec![0], Priority::Low, Time::ZERO);
++    let (stat, body) = (probe(Ask::Stat), probe(Ask::Body));
++    sim.run_until(at(10_000));
++    assert_eq!(sim.probed[&stat], (at(0), Probed::Missing));
++    assert_eq!(sim.probed[&body], (at(1000), Probed::Present(0)));
++}
++
++#[test]
++fn a_cancelled_fetch_is_not_asked_for_again() {
++    let mut sim = Sim::new(4, vec![cold_until(800)]);
++    let a = sim.fetch("a");
++    sim.run_until(at(500));
++    sim.session.cancel(a);
++    sim.run_until(at(10_000) + Duration::from_secs(1));
++    assert_eq!(sim.asks("a"), 1);
++    assert!(sim.fetched.is_empty());
++}

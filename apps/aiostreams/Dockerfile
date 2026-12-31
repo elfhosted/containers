@@ -123,23 +123,22 @@ RUN CGO_ENABLED=0 \
 
 # v2.39.0 moved usenet (and torrent) streaming out of Node into a separate
 # program the server starts on demand (ENGINE_PATH defaults to
-# `aiostreams-engine` on the PATH). Mirrors upstream's Dockerfile: the release
-# binary, checked against the release's SHA256SUMS. Linked to glibc, so the
+# `aiostreams-engine` on the PATH). Built from the source of its release with
+# engine-patches/ applied in filename order, otherwise as upstream's Dockerfile
+# does with ENGINE_FROM=source. Linked to the runtime image's glibc, so the
 # preloaded mimalloc applies.
-FROM debian:13-slim AS engine
-ARG TARGETARCH=amd64
+FROM rust:1.99-slim-trixie AS engine
 ARG ENGINE_VERSION=v1.3.0
+ENV CARGO_PROFILE_RELEASE_DEBUG=0 \
+  CARGO_PROFILE_RELEASE_STRIP=true
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates curl \
+  && apt-get install -y --no-install-recommends git g++ \
   && rm -rf /var/lib/apt/lists/* \
-  && base="https://github.com/AIOStreams/engine/releases/download/${ENGINE_VERSION}" \
-  && asset="aiostreams-engine-linux-${TARGETARCH}.tar.gz" \
-  && cd /tmp \
-  && curl -fsSLO "$base/$asset" \
-  && curl -fsSLO "$base/SHA256SUMS" \
-  && grep " $asset\$" SHA256SUMS | sha256sum -c - \
-  && mkdir -p /out/bin \
-  && tar -xzf "$asset" -C /out/bin aiostreams-engine
+  && git clone --depth 1 -b "${ENGINE_VERSION}" https://github.com/AIOStreams/engine.git /source
+COPY apps/aiostreams/engine-patches/ /patches/
+# `set -e`: a patch that doesn't apply fails the build.
+RUN set -e; cd /source; for p in /patches/*.patch; do echo "Applying engine patch ${p##*/}"; git apply "$p"; done
+RUN cargo install --locked --path /source/crates/engine --root /out --target-dir /target
 
 FROM debian:12-slim AS mimalloc
 RUN apt-get update \
@@ -197,6 +196,7 @@ ENV NODE_OPTIONS="--max-semi-space-size=8 --expose-gc"
 COPY --from=runtime /runtime /app
 
 COPY --from=cloner /source /upstream-source
+COPY --from=engine /source /upstream-engine-source
 
 CMD ["/nodejs/bin/node", "/app/scripts/healthcheck.js"]
 EXPOSE ${PORT:-3000}

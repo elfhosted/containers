@@ -14,6 +14,10 @@ they are interacting with.
 - `patches/*.patch` — our modifications, as unified diffs against that upstream
   tag. These are the complete set: the image contains no other changes to
   upstream's source.
+- `engine-patches/*.patch` — the same for
+  [AIOStreams/engine](https://github.com/AIOStreams/engine) (also AGPL-3.0), the
+  program that streams Usenet, against the tag in `ENGINE_VERSION`. The image
+  builds the engine from that source.
 
 ## Reproducing the build
 
@@ -23,6 +27,16 @@ docker build --build-arg VERSION=v2.39.4 -f apps/aiostreams/Dockerfile .
 
 The cloner stage runs each patch with `git apply` and `set -e`, so any patch that
 fails to apply aborts the build rather than silently shipping without it.
+
+### What the engine patches change
+
+- `01-ask-again-for-refused-articles.patch`: a server's `430 No such article.`
+  can also mean an article it holds isn't ready to send yet. When no provider
+  served the article, the ones that answered so are asked again after one second
+  and once more two seconds later, before it counts as missing. Any other
+  refusal counts at once, as upstream. Once a provider was asked again in vain
+  for eight articles within 30 seconds, its further refusals count at once too,
+  so a post that is gone still fails quickly.
 
 ## Configuration
 
