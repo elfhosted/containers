@@ -1,8 +1,8 @@
 diff --git a/packages/core/src/config/schema/http.ts b/packages/core/src/config/schema/http.ts
-index 5b9cd64db..9d696766f 100644
+index da0c2a114..6ff900c99 100644
 --- a/packages/core/src/config/schema/http.ts
 +++ b/packages/core/src/config/schema/http.ts
-@@ -132,4 +132,64 @@ export const httpSchema = {
+@@ -131,4 +131,71 @@ export const httpSchema = {
      requiresRestart: false,
      secret: false,
    },
@@ -54,13 +54,20 @@ index 5b9cd64db..9d696766f 100644
 +            .map((p: string) => p.trim())
 +            .filter(Boolean)
 +            .map((p: string) => (p.startsWith('/') ? p : `/${p}`));
++          if (
++            out[k].some((p) => p.includes('//') && p.split('/').includes('*'))
++          ) {
++            throw new Error(
++              `A path prefix for ${k} has both // and a * segment`
++            );
++          }
 +        }
 +        return out;
 +      }),
 +    default: {} as Record<string, string[]>,
 +    label: 'Private address path prefixes',
 +    description:
-+      'JSON object of `{origin: [path prefix, ...]}`. A request to a listed origin must match one of its prefixes, whatever the origin resolves to. Origins not listed are not narrowed.',
++      'JSON object of `{origin: [path prefix, ...]}`. A request to a listed origin must match one of its prefixes, whatever the origin resolves to. A `*` segment stands for any one segment, as in `/*/manifest.json`. Origins not listed are not narrowed.',
 +    env: 'PRIVATE_URL_PATH_RULES',
 +    ui: { kind: 'json' },
 +    requiresRestart: false,
@@ -69,10 +76,10 @@ index 5b9cd64db..9d696766f 100644
  } as const satisfies RuntimeConfigSection;
 diff --git a/packages/core/src/utils/http/private-addresses-log.test.ts b/packages/core/src/utils/http/private-addresses-log.test.ts
 new file mode 100644
-index 000000000..ab3568be3
+index 000000000..3553adf72
 --- /dev/null
 +++ b/packages/core/src/utils/http/private-addresses-log.test.ts
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,106 @@
 +import assert from 'node:assert/strict';
 +import { createServer } from 'node:http';
 +import type { AddressInfo } from 'node:net';
@@ -96,7 +103,8 @@ index 000000000..ab3568be3
 +});
 +
 +const { settingsStore } = await import('../../config/index.js');
-+const { SettingsRepository } = await import('../../db/repositories/settings.js');
++const { SettingsRepository } =
++  await import('../../db/repositories/settings.js');
 +const { logRingBuffer } = await import('../../logging/ring-buffer.js');
 +const { installPrivateAddressGuard } = await import('./private-addresses.js');
 +
@@ -138,6 +146,20 @@ index 000000000..ab3568be3
 +  assert.ok(!lines[0].includes('k=v'), 'query reached the log');
 +});
 +
++it('says when a path is reported for its encoding', async () => {
++  logRingBuffer.clear();
++  for (const path of ['/dmm/a%2Fb', '/dmm/c%2Fd']) {
++    assert.equal((await fetch(`${origin}${path}`)).status, 200);
++  }
++  const lines = (await logLines())
++    .split('\n')
++    .filter((l) => l.includes('outside the allowed paths'));
++  assert.equal(lines.length, 1, lines.join('\n'));
++  assert.ok(lines[0].includes('"path":"/dmm"'), lines[0]);
++  assert.ok(lines[0].includes('"encoded":true'), lines[0]);
++  assert.ok(!lines[0].includes('%2F'), 'path reached the log');
++});
++
 +it('cannot be flooded by varying the path', async () => {
 +  logRingBuffer.clear();
 +  for (let i = 0; i < 40; i++) {
@@ -159,19 +181,17 @@ index 000000000..ab3568be3
 +  logRingBuffer.clear();
 +  assert.equal((await fetch(`${origin}/${TOKEN}/subscribe`)).status, 200);
 +  const logs = await logLines();
-+  const lines = logs
-+    .split('\n')
-+    .filter((l) => l.includes('private address'));
++  const lines = logs.split('\n').filter((l) => l.includes('private address'));
 +  assert.ok(!logs.includes(TOKEN), 'configured path segment reached the log');
 +  // Reported, or already capped by the test above: either way without it.
 +  for (const line of lines) assert.ok(!line.includes('subscribe'), line);
 +});
 diff --git a/packages/core/src/utils/http/private-addresses.test.ts b/packages/core/src/utils/http/private-addresses.test.ts
 new file mode 100644
-index 000000000..18374d5ee
+index 000000000..19b781276
 --- /dev/null
 +++ b/packages/core/src/utils/http/private-addresses.test.ts
-@@ -0,0 +1,296 @@
+@@ -0,0 +1,345 @@
 +import assert from 'node:assert/strict';
 +import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 +import { createServer, type Server } from 'node:http';
@@ -249,7 +269,7 @@ index 000000000..18374d5ee
 +// Configured bare, then narrowed by an explicit rule.
 +process.env.BUILTIN_ZILEAN_URL = ruled;
 +process.env.PRIVATE_URL_PATH_RULES = JSON.stringify({
-+  [ruled]: ['/dmm/', '/torrents/touch'],
++  [ruled]: ['/dmm/', '/torrents/touch', '/*/manifest.json'],
 +  ...(ruledV6 ? { [ruledV6]: ['/dmm/'] } : {}),
 +});
 +// Configured bare too, so only the rule can narrow it.
@@ -260,7 +280,8 @@ index 000000000..18374d5ee
 +process.env.BUILTIN_STREMTHRU_URL = bare;
 +
 +const { settingsStore } = await import('../../config/index.js');
-+const { SettingsRepository } = await import('../../db/repositories/settings.js');
++const { SettingsRepository } =
++  await import('../../db/repositories/settings.js');
 +const { httpSchema } = await import('../../config/schema/http.js');
 +const {
 +  assertPathAllowed,
@@ -313,6 +334,36 @@ index 000000000..18374d5ee
 +    assert.ok(!pathAllowed('/dmm/..%5cadmin', ['/dmm/']));
 +    assert.ok(!pathAllowed('/dmm/..\\admin', ['/dmm/']));
 +    assert.ok(!pathAllowed('/dmm/%252e%252e%252fadmin', ['/dmm/']));
++  });
++
++  it('matches any one segment with *', () => {
++    const rules = ['/*/manifest.json', '/*/stream/', '/s/*/*/manifest.json'];
++    assert.ok(pathAllowed('/eyJhIjoxfQ%3D%3D/manifest.json', rules));
++    assert.ok(pathAllowed('/cfg/manifest.json?x=1', rules));
++    assert.ok(pathAllowed('/cfg/stream/movie/tt1.json', rules));
++    assert.ok(pathAllowed('/s/token/cfg/manifest.json', rules));
++    // One segment: neither none, nor an empty one, nor several.
++    assert.ok(!pathAllowed('/manifest.json', rules));
++    assert.ok(!pathAllowed('//manifest.json', rules));
++    assert.ok(!pathAllowed('/a/b/manifest.json', rules));
++    assert.ok(!pathAllowed('/cfg/stream', rules));
++    assert.ok(!pathAllowed('/cfg/streams', rules));
++    assert.ok(!pathAllowed('/metrics', rules));
++    assert.ok(!pathAllowed('/api/v1/stream/x', rules));
++    // Only a whole segment is a wildcard.
++    assert.ok(!pathAllowed('/abc', ['/a*']));
++    assert.ok(pathAllowed('/a*', ['/a*']));
++    assert.ok(pathAllowed('/anything', ['/*']));
++    assert.ok(!pathAllowed('/', ['/*']));
++  });
++
++  it('refuses a * segment that could decode into several', () => {
++    const rules = ['/*/stream/', '/*/manifest.json'];
++    assert.ok(!pathAllowed('/api%2Fv1/stream/x', rules));
++    assert.ok(!pathAllowed('/api%252Fv1/stream/x', rules));
++    assert.ok(!pathAllowed('/a%5Cb/stream/x', rules));
++    assert.ok(!pathAllowed('/%2E%2E/manifest.json', rules));
++    assert.ok(!pathAllowed('/cfg/stream/..%2F..%2Fmetrics', rules));
 +  });
 +
 +  it('lets an allow-all rule through encoded paths', () => {
@@ -376,6 +427,16 @@ index 000000000..18374d5ee
 +    assert.doesNotThrow(() => schema.parse({ 'http://x:1/': [] }));
 +    assert.throws(() => schema.parse({ 'http://x': '/api' as never }));
 +  });
++
++  it('refuses a prefix with both // and a * segment', () => {
++    const schema = httpSchema.privateUrlPathRules.schema;
++    for (const p of ['/a//*/b', '//*/b', '*//b', '/*//']) {
++      assert.throws(() => schema.parse({ 'http://x': [p] }), p);
++    }
++    for (const p of ['/a//b', '/*/b/', '/*', '/a*//b']) {
++      assert.doesNotThrow(() => schema.parse({ 'http://x': [p] }), p);
++    }
++  });
 +});
 +
 +describe('private address path guard (enforce)', () => {
@@ -385,6 +446,14 @@ index 000000000..18374d5ee
 +      body: '/dmm/search?q=1',
 +    });
 +    assert.equal((await get(`${ruled}/torrents/touch`)).status, 200);
++  });
++
++  it('applies a * segment to what is actually requested', async () => {
++    assert.equal((await get(`${ruled}/cfg/manifest.json`)).status, 200);
++    await refused(`${ruled}/a/b/manifest.json`);
++    await refused(`${ruled}/a%2Fb/manifest.json`);
++    // fetch resolves `..` before dispatch, so this asks for /admin.
++    await refused(`${ruled}/cfg/manifest.json/../../admin`);
 +  });
 +
 +  it('refuses a ruled origin outside its prefixes', async () => {
@@ -452,7 +521,7 @@ index 000000000..18374d5ee
 +      ? readFileSync(programAsked, 'utf8').split('\n').filter(Boolean)
 +      : [];
 +
-+  it('is refused outside a ruled origin\'s prefixes, before it is handed over', async () => {
++  it("is refused outside a ruled origin's prefixes, before it is handed over", async () => {
 +    const { makeRequest } = await import('./request.js');
 +    const send = (url: string) =>
 +      makeRequest(url, { context: 'nzb_grabs', timeout: 5000 });
@@ -469,7 +538,7 @@ index 000000000..18374d5ee
 +  });
 +});
 diff --git a/packages/core/src/utils/http/private-addresses.ts b/packages/core/src/utils/http/private-addresses.ts
-index b2fe1ae5d..e16853fc6 100644
+index b2fe1ae5d..4efb49d8e 100644
 --- a/packages/core/src/utils/http/private-addresses.ts
 +++ b/packages/core/src/utils/http/private-addresses.ts
 @@ -1,14 +1,22 @@
@@ -512,27 +581,36 @@ index b2fe1ae5d..e16853fc6 100644
  const bare = (host: string) => host.replace(/^\[|\]$/g, '').toLowerCase();
  const destination = (host: string, port: string) => `${bare(host)}:${port}`;
  
-@@ -120,11 +137,176 @@ const connect: buildConnector.connector = (options, callback) => {
- };
+@@ -121,10 +138,189 @@ const connect: buildConnector.connector = (options, callback) => {
  
  let guarded = false;
+ 
++/**
++ * Encoded separators, dots and percent signs, which a server may decode (once
++ * or more) into other segments than the ones compared here.
++ */
++const ambiguousPath = (pathname: string) =>
++  /%2f|%5c|%2e|%25|\\/i.test(pathname);
++
 +/**
 + * A prefix matches on a segment boundary, so `/api` allows `/api/x` but not
-+ * `/apix`. Encoded separators, dots and percent signs are refused outright,
-+ * since a server may decode them (once or more) into a path the prefix never
-+ * covered.
++ * `/apix`. A `*` segment stands for any one segment that is not empty. An
++ * ambiguous path is refused outright, a `*` segment included.
 + */
 +export function pathAllowed(path: string, prefixes: Iterable<string>): boolean {
 +  const list = [...prefixes];
 +  if (list.includes('/')) return true;
 +  const pathname = path.split(/[?#]/, 1)[0] || '/';
-+  if (/%2f|%5c|%2e|%25|\\/i.test(pathname)) return false;
-+  for (const prefix of list) {
-+    if (pathname === prefix) return true;
-+    const base = prefix.endsWith('/') ? prefix : `${prefix}/`;
-+    if (pathname.startsWith(base)) return true;
-+  }
-+  return false;
++  if (ambiguousPath(pathname)) return false;
++  const got = pathname.split('/');
++  return list.some((prefix) => {
++    const closed = prefix.endsWith('/');
++    const want = (closed ? prefix.slice(0, -1) : prefix).split('/');
++    return (
++      got.length >= want.length + (closed ? 1 : 0) &&
++      want.every((w, i) => (w === '*' ? got[i] !== '' : w === got[i]))
++    );
++  });
 +}
 +
 +/** Scheme, host and port, with host spellings that reach the same name folded. */
@@ -605,7 +683,11 @@ index b2fe1ae5d..e16853fc6 100644
 +>();
 +
 +/** At most REPORTS_PER_DESTINATION lines per destination per window. */
-+function reportRefusal(dest: string, shape: string, enforced: boolean): void {
++function reportRefusal(dest: string, path: string, enforced: boolean): void {
++  const shown = redactPath(path);
++  // Tells a path no prefix covers from one refused for how it is encoded.
++  const encoded = ambiguousPath(path.split(/[?#]/, 1)[0]);
++  const shape = `${shown} ${encoded}`;
 +  const now = Date.now();
 +  let entry = reported.get(dest);
 +  if (!entry || now - entry.since >= REPORT_INTERVAL_MS) {
@@ -625,7 +707,7 @@ index b2fe1ae5d..e16853fc6 100644
 +  }
 +  entry.shapes.add(shape);
 +  logger.warn(
-+    { destination: dest, path: shape, enforced },
++    { destination: dest, path: shown, encoded, enforced },
 +    enforced
 +      ? 'refused request outside the allowed paths of a private address'
 +      : 'request outside the allowed paths of a private address (log only)'
@@ -650,7 +732,7 @@ index b2fe1ae5d..e16853fc6 100644
 +  const prefixes = key ? pathRules().get(key) : undefined;
 +  if (!key || !prefixes || pathAllowed(path, prefixes)) return undefined;
 +  const enforced = mode === 'enforce';
-+  reportRefusal(key, redactPath(path), enforced);
++  reportRefusal(key, path, enforced);
 +  return enforced ? new PrivatePathError(origin.host) : undefined;
 +}
 +
@@ -679,13 +761,13 @@ index b2fe1ae5d..e16853fc6 100644
 +  const refused = refusedPath(url, `${url.pathname}${url.search}`);
 +  if (refused) throw refused;
 +}
- 
++
  /** Not applied behind an outbound proxy, which reaches the target itself. */
  export function installPrivateAddressGuard(): void {
    guarded = true;
 -  setGlobalDispatcher(new Agent({ connect, keepAliveTimeout: KEEP_ALIVE_MS }));
 +  setGlobalDispatcher(
-+    new Agent({ connect, keepAliveTimeout: KEEP_ALIVE_MS }).compose(pathGuard),
++    new Agent({ connect, keepAliveTimeout: KEEP_ALIVE_MS }).compose(pathGuard)
 +  );
  }
  
