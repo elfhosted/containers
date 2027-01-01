@@ -140,7 +140,7 @@ RUN . /pins && CGO_ENABLED=0 \
 # engine-patches/ applied in filename order, otherwise as upstream's Dockerfile
 # does with ENGINE_FROM=source. Linked to the runtime image's glibc, so the
 # preloaded mimalloc applies.
-FROM rust:1.99-slim-trixie AS engine
+FROM rust:1.101-slim-trixie AS engine
 ENV CARGO_PROFILE_RELEASE_DEBUG=0 \
   CARGO_PROFILE_RELEASE_STRIP=true
 RUN apt-get update \
