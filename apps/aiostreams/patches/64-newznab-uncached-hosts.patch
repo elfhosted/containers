@@ -57,10 +57,10 @@ index ef24792..3983ddd 100644
      return searchWithBackgroundRefresh({
 diff --git a/packages/core/src/builtins/base/nab/uncached-hosts.test.ts b/packages/core/src/builtins/base/nab/uncached-hosts.test.ts
 new file mode 100644
-index 0000000..5a98b30
+index 0000000..c2d2b5d
 --- /dev/null
 +++ b/packages/core/src/builtins/base/nab/uncached-hosts.test.ts
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,153 @@
 +import assert from 'node:assert/strict';
 +import { after, before, describe, it } from 'node:test';
 +import { mkdtempSync, rmSync } from 'node:fs';
@@ -81,7 +81,10 @@ index 0000000..5a98b30
 +// Each answer is numbered, so a repeated one came from the cache.
 +let asked = 0;
 +let down = false;
-+const server = createServer((req, res) => {
++let held: (() => void) | undefined;
++let holding = false;
++const server = createServer(async (req, res) => {
++  if (holding) await new Promise<void>((r) => (held = r));
 +  asked++;
 +  res.writeHead(down ? 503 : 200, { 'content-type': 'application/xml' });
 +  if (req.url?.includes('t=caps')) {
@@ -172,6 +175,25 @@ index 0000000..5a98b30
 +    assert.equal(await capabilities('/listed'), 'Caps.3');
 +    assert.equal(await capabilities('/listed'), 'Caps.3');
 +    down = false;
++  });
++
++  it('answers before they are renewed', async () => {
++    await uncached('127.0.0.1');
++    assert.equal(await capabilities('/slow'), 'Caps.1');
++    holding = true;
++    const start = Date.now();
++    const { server: from } = await client(
++      '127.0.0.1',
++      '/slow'
++    ).getCapabilities();
++    assert.equal(from.title, 'Caps.1');
++    assert.ok(Date.now() - start < 1000, 'it waited');
++    await sleep(200);
++    holding = false;
++    assert.ok(held, 'nobody asked to renew them');
++    held();
++    await sleep(2200);
++    assert.equal(asked, 2);
 +  });
 +
 +  it('renews them for each API key by itself', async () => {
