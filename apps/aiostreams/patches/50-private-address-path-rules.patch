@@ -1,8 +1,8 @@
 diff --git a/packages/core/src/config/schema/http.ts b/packages/core/src/config/schema/http.ts
-index da0c2a114..6ff900c99 100644
+index da0c2a114..b39c5a306 100644
 --- a/packages/core/src/config/schema/http.ts
 +++ b/packages/core/src/config/schema/http.ts
-@@ -131,4 +131,71 @@ export const httpSchema = {
+@@ -131,4 +131,78 @@ export const httpSchema = {
      requiresRestart: false,
      secret: false,
    },
@@ -54,12 +54,19 @@ index da0c2a114..6ff900c99 100644
 +            .map((p: string) => p.trim())
 +            .filter(Boolean)
 +            .map((p: string) => (p.startsWith('/') ? p : `/${p}`));
-+          if (
-+            out[k].some((p) => p.includes('//') && p.split('/').includes('*'))
-+          ) {
-+            throw new Error(
-+              `A path prefix for ${k} has both // and a * segment`
-+            );
++          for (const p of out[k]) {
++            const parts = p.split('/');
++            if (parts.slice(0, -1).includes('**')) {
++              throw new Error(`A path prefix for ${k} has ** before its end`);
++            }
++            if (
++              p.includes('//') &&
++              (parts.includes('*') || parts.includes('**'))
++            ) {
++              throw new Error(
++                `A path prefix for ${k} has both // and a * segment`
++              );
++            }
 +          }
 +        }
 +        return out;
@@ -67,7 +74,7 @@ index da0c2a114..6ff900c99 100644
 +    default: {} as Record<string, string[]>,
 +    label: 'Private address path prefixes',
 +    description:
-+      'JSON object of `{origin: [path prefix, ...]}`. A request to a listed origin must match one of its prefixes, whatever the origin resolves to. A `*` segment stands for any one segment, as in `/*/manifest.json`. Origins not listed are not narrowed.',
++      'JSON object of `{origin: [path prefix, ...]}`. A request to a listed origin must match one of its prefixes, whatever the origin resolves to. A `*` segment stands for any one segment, as in `/*/manifest.json`. Encoded slashes, backslashes, dots and percent signs are refused, except below a prefix ending in `/**`. Origins not listed are not narrowed.',
 +    env: 'PRIVATE_URL_PATH_RULES',
 +    ui: { kind: 'json' },
 +    requiresRestart: false,
@@ -188,10 +195,10 @@ index 000000000..3553adf72
 +});
 diff --git a/packages/core/src/utils/http/private-addresses.test.ts b/packages/core/src/utils/http/private-addresses.test.ts
 new file mode 100644
-index 000000000..19b781276
+index 000000000..159f2f69d
 --- /dev/null
 +++ b/packages/core/src/utils/http/private-addresses.test.ts
-@@ -0,0 +1,345 @@
+@@ -0,0 +1,424 @@
 +import assert from 'node:assert/strict';
 +import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 +import { createServer, type Server } from 'node:http';
@@ -269,7 +276,7 @@ index 000000000..19b781276
 +// Configured bare, then narrowed by an explicit rule.
 +process.env.BUILTIN_ZILEAN_URL = ruled;
 +process.env.PRIVATE_URL_PATH_RULES = JSON.stringify({
-+  [ruled]: ['/dmm/', '/torrents/touch', '/*/manifest.json'],
++  [ruled]: ['/dmm/', '/torrents/touch', '/*/manifest.json', '/play/**'],
 +  ...(ruledV6 ? { [ruledV6]: ['/dmm/'] } : {}),
 +});
 +// Configured bare too, so only the rule can narrow it.
@@ -366,6 +373,64 @@ index 000000000..19b781276
 +    assert.ok(!pathAllowed('/cfg/stream/..%2F..%2Fmetrics', rules));
 +  });
 +
++  it('allows encoded paths below a prefix ending in /**', () => {
++    const rules = ['/addon/*/play/**', '/addon/'];
++    const nzb = encodeURIComponent('https://host.example/get?id=1&n=a%2Fb..c');
++    for (const p of [
++      `/addon/cfg/play/${nzb}/name.mkv`,
++      '/addon/cfg/play/Season%201%2FEp%201.mkv',
++      '/addon/cfg/play/100%25.mkv',
++      '/addon/cfg/play/a%5Cb%2E%2E%2Emkv',
++      '/addon/cfg/play/x',
++      '/addon/cfg/play/Am%C3%A9lie%20%E2%80%A6%20%EF%BC%85.mkv',
++      '/addon/cfg/play/a;b..%2Fc..;d.mkv',
++      '/addon/cfg/play/%FF%FE.mkv',
++    ]) {
++      assert.ok(pathAllowed(p, rules), p);
++    }
++    // Only below that prefix, and not in the part that matches it.
++    assert.ok(!pathAllowed('/addon/cfg/other/a%2Fb', rules));
++    assert.ok(!pathAllowed('/addon/a%2Fb/play/x%2Fy', rules));
++    assert.ok(!pathAllowed('/addon/cfg/play', ['/addon/*/play/**']));
++    assert.ok(!pathAllowed('/admin', rules));
++  });
++
++  it('refuses a path that decodes to above its /** prefix', () => {
++    for (const up of [
++      '..%2Fadmin',
++      'x%2F..%2F..%2Fadmin',
++      '%2E%2E%2Fadmin',
++      '..%5Cadmin',
++      'x%5C..%5C..',
++      '%252E%252E%252Fadmin',
++      '..%25%32%66admin',
++      '%25252e%25252e%25252fadmin',
++      '../admin',
++      '..',
++      '..;/admin',
++      '..%3Bx=1/admin',
++      '..%00/admin',
++      '%20..%2Fadmin',
++      '%EF%BC%8E%EF%BC%8E%EF%BC%8Fadmin',
++      '%E2%80%A5/admin',
++      '%EF%BC%852e%EF%BC%852e%2Fadmin',
++      `x${'%25'.repeat(3)}${'25'.repeat(40)}2f`,
++    ]) {
++      assert.ok(!pathAllowed(`/play/${up}`, ['/play/**']), up);
++    }
++    for (const seg of [
++      '..;',
++      '.;v',
++      '%EF%BC%8E',
++      '%EF%BC%8E%EF%BC%8E',
++      'x%EF%BC%8Fy',
++      '%EF%BC%852e',
++    ]) {
++      assert.ok(!pathAllowed(`/a/${seg}/play/x`, ['/a/*/play/**']), seg);
++    }
++    assert.ok(pathAllowed('/a/%C3%A9%3D/play/x', ['/a/*/play/**']));
++  });
++
 +  it('lets an allow-all rule through encoded paths', () => {
 +    assert.ok(pathAllowed('/search/AC%2FDC%25', ['/']));
 +  });
@@ -430,13 +495,23 @@ index 000000000..19b781276
 +
 +  it('refuses a prefix with both // and a * segment', () => {
 +    const schema = httpSchema.privateUrlPathRules.schema;
-+    for (const p of ['/a//*/b', '//*/b', '*//b', '/*//']) {
++    for (const p of ['/a//*/b', '//*/b', '*//b', '/*//', '/a//**']) {
 +      assert.throws(() => schema.parse({ 'http://x': [p] }), p);
 +    }
 +    for (const p of ['/a//b', '/*/b/', '/*', '/a*//b']) {
 +      assert.doesNotThrow(() => schema.parse({ 'http://x': [p] }), p);
 +    }
 +  });
++});
++
++it('accepts ** only as the last segment of a prefix', () => {
++  const schema = httpSchema.privateUrlPathRules.schema;
++  for (const p of ['/a/**', '/*/a/**', '/a**']) {
++    assert.doesNotThrow(() => schema.parse({ 'http://x': [p] }), p);
++  }
++  for (const p of ['/**/a', '/a/**/', '/a/**/**']) {
++    assert.throws(() => schema.parse({ 'http://x': [p] }), p);
++  }
 +});
 +
 +describe('private address path guard (enforce)', () => {
@@ -454,6 +529,13 @@ index 000000000..19b781276
 +    await refused(`${ruled}/a%2Fb/manifest.json`);
 +    // fetch resolves `..` before dispatch, so this asks for /admin.
 +    await refused(`${ruled}/cfg/manifest.json/../../admin`);
++  });
++
++  it('applies a /** prefix to what is actually requested', async () => {
++    assert.equal((await get(`${ruled}/play/a%2Fb%252Fc`)).status, 200);
++    await refused(`${ruled}/play/..%2Fadmin`);
++    await refused(`${ruled}/play/%252E%252E%252Fadmin`);
++    await refused(`${ruled}/dmm/a%2Fb`);
 +  });
 +
 +  it('refuses a ruled origin outside its prefixes', async () => {
@@ -534,11 +616,15 @@ index 000000000..19b781276
 +
 +    await assert.rejects(send(`${ruled}/admin/abc123XYZtoken/x`));
 +    await assert.rejects(send(`${ruled}/dmmx`));
++    await assert.rejects(send(`${ruled}/play/..%2Fadmin`));
 +    assert.deepEqual(asked(), [`${ruled}/dmm/x`]);
++
++    assert.equal((await send(`${ruled}/play/a%2Fb`)).status, 200);
++    assert.deepEqual(asked(), [`${ruled}/dmm/x`, `${ruled}/play/a%2Fb`]);
 +  });
 +});
 diff --git a/packages/core/src/utils/http/private-addresses.ts b/packages/core/src/utils/http/private-addresses.ts
-index b2fe1ae5d..4efb49d8e 100644
+index b2fe1ae5d..9a8f82df7 100644
 --- a/packages/core/src/utils/http/private-addresses.ts
 +++ b/packages/core/src/utils/http/private-addresses.ts
 @@ -1,14 +1,22 @@
@@ -581,7 +667,7 @@ index b2fe1ae5d..4efb49d8e 100644
  const bare = (host: string) => host.replace(/^\[|\]$/g, '').toLowerCase();
  const destination = (host: string, port: string) => `${bare(host)}:${port}`;
  
-@@ -121,10 +138,189 @@ const connect: buildConnector.connector = (options, callback) => {
+@@ -121,10 +138,231 @@ const connect: buildConnector.connector = (options, callback) => {
  
  let guarded = false;
  
@@ -592,23 +678,65 @@ index b2fe1ae5d..4efb49d8e 100644
 +const ambiguousPath = (pathname: string) =>
 +  /%2f|%5c|%2e|%25|\\/i.test(pathname);
 +
++const MAX_DECODES = 5;
++
++const decodeRun = (run: string) =>
++  Buffer.from(run.replace(/%/g, ''), 'hex').toString('utf8');
++
++/**
++ * The parts of a path once every encoding is undone and lookalike characters
++ * are replaced by the plain ones. Undefined if it is encoded too many times.
++ */
++function decodedParts(path: string): string[] | undefined {
++  let text = path;
++  for (let i = 0; i < MAX_DECODES; i++) {
++    const next = text
++      .replace(/(?:%[0-9a-f]{2})+/gi, decodeRun)
++      .normalize('NFKC');
++    if (next === text) return text.split(/[/\\]/);
++    text = next;
++  }
++  return undefined;
++}
++
++/**
++ * Whether a path stays below its first `depth` parts however a server decodes
++ * it: those parts stay one each, and none is `.` or `..` (`;` ends a part).
++ */
++function staysBelow(got: string[], depth: number): boolean {
++  const parts = decodedParts(got.join('/'));
++  return (
++    !!parts &&
++    decodedParts(got.slice(0, depth).join('/'))?.length === depth &&
++    !parts.some((part) => /^[\0- ]*\.\.?[\0- ]*(?:;|$)/.test(part))
++  );
++}
++
 +/**
 + * A prefix matches on a segment boundary, so `/api` allows `/api/x` but not
 + * `/apix`. A `*` segment stands for any one segment that is not empty. An
-+ * ambiguous path is refused outright, a `*` segment included.
++ * ambiguous path is refused, a `*` segment included, except below a prefix that
++ * ends in `/**`: there it is allowed unless it decodes to a `.` or `..` part.
 + */
 +export function pathAllowed(path: string, prefixes: Iterable<string>): boolean {
 +  const list = [...prefixes];
 +  if (list.includes('/')) return true;
 +  const pathname = path.split(/[?#]/, 1)[0] || '/';
-+  if (ambiguousPath(pathname)) return false;
++  const plain = !ambiguousPath(pathname);
 +  const got = pathname.split('/');
 +  return list.some((prefix) => {
-+    const closed = prefix.endsWith('/');
-+    const want = (closed ? prefix.slice(0, -1) : prefix).split('/');
++    const open = prefix.endsWith('/**');
++    if (!open && !plain) return false;
++    const closed = open || prefix.endsWith('/');
++    const want = prefix
++      .slice(0, open ? -3 : closed ? -1 : undefined)
++      .split('/');
 +    return (
 +      got.length >= want.length + (closed ? 1 : 0) &&
-+      want.every((w, i) => (w === '*' ? got[i] !== '' : w === got[i]))
++      want.every((w, i) => (w === '*' ? got[i] !== '' : w === got[i])) &&
++      (!open ||
++        (!ambiguousPath(got.slice(0, want.length).join('/')) &&
++          staysBelow(got, want.length)))
 +    );
 +  });
 +}
