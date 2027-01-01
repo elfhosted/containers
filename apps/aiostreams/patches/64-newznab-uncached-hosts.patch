@@ -1,17 +1,11 @@
 diff --git a/packages/core/src/builtins/base/nab/api.ts b/packages/core/src/builtins/base/nab/api.ts
-index ef24792..678fa62 100644
+index ef24792..3983ddd 100644
 --- a/packages/core/src/builtins/base/nab/api.ts
 +++ b/packages/core/src/builtins/base/nab/api.ts
-@@ -304,19 +304,50 @@ export class BaseNabApi<N extends NabNamespace> {
+@@ -304,19 +304,48 @@ export class BaseNabApi<N extends NabNamespace> {
        appConfig.builtins.nab.httpProxy?.[namespace as 'torznab' | 'newznab'];
    }
  
--  public async getCapabilities(): Promise<Capabilities> {
--    const cacheKey = `${this.baseUrl}${this.apiPath}?t=caps&${JSON.stringify(this.params)}`;
--    return this.capabilitiesCache.wrap(
--      () => this.request('caps', 'caps', undefined, 3000),
--      cacheKey,
--      appConfig.builtins.nab.capabilitiesCacheTtl
 +  /**
 +   * Whether the endpoint answers from its own collection, so asking again is
 +   * free and a kept answer only hides what changed there.
@@ -20,34 +14,36 @@ index ef24792..678fa62 100644
 +    return isBypassedHost(
 +      new URL(this.baseUrl).host,
 +      parseBypassHosts(appConfig.builtins.nab.uncachedHosts)
-     );
-   }
- 
-+  public async getCapabilities(): Promise<Capabilities> {
-+    let cacheKey = `${this.baseUrl}${this.apiPath}?t=caps&${JSON.stringify(this.params)}`;
-+    // Renewed by every user, so each key keeps its own, and none has one too.
-+    if (this.uncached) {
-+      cacheKey += `&apikey=${getSimpleTextHash(this.apiKey ?? '')}`;
-+    }
-+    const ttl = appConfig.builtins.nab.capabilitiesCacheTtl;
-+    const ask = () => this.request('caps', 'caps', undefined, 3000);
-+
-+    const kept = this.uncached
-+      ? await this.capabilitiesCache.get(cacheKey)
-+      : undefined;
-+    if (kept) {
-+      // Renewed for the next search. This one neither waits for that nor
-+      // fails with it.
-+      void ask()
-+        .then((fresh) => this.capabilitiesCache.set(cacheKey, fresh, ttl, true))
-+        .catch((error) =>
-+          this.logger.debug({ err: error }, 'could not renew capabilities')
-+        );
-+      return kept;
-+    }
-+    return this.capabilitiesCache.wrap(ask, cacheKey, ttl);
++    );
 +  }
 +
+   public async getCapabilities(): Promise<Capabilities> {
+     const cacheKey = `${this.baseUrl}${this.apiPath}?t=caps&${JSON.stringify(this.params)}`;
+-    return this.capabilitiesCache.wrap(
+-      () => this.request('caps', 'caps', undefined, 3000),
+-      cacheKey,
+-      appConfig.builtins.nab.capabilitiesCacheTtl
++    const ttl = appConfig.builtins.nab.capabilitiesCacheTtl;
++    const ask = () => this.request('caps', 'caps', undefined, 3000);
++    if (!this.uncached) {
++      return this.capabilitiesCache.wrap(ask, cacheKey, ttl);
++    }
++
++    // Renewed by every user, so each key keeps its own, and none has one too.
++    const ownKey = `${cacheKey}&apikey=${getSimpleTextHash(this.apiKey ?? '')}`;
++    const kept = await this.capabilitiesCache.get(ownKey);
++    const renewed = ask().then(async (fresh) => {
++      await this.capabilitiesCache.set(ownKey, fresh, ttl, true);
++      return fresh;
++    });
++    if (!kept) return renewed;
++    // For the next search. This one neither waits for that nor fails with it.
++    renewed.catch((error) =>
++      this.logger.debug({ err: error }, 'could not renew capabilities')
+     );
++    return kept;
+   }
+ 
    public async search(
      searchFunction: string = 'search',
      params: Record<string, string | number | boolean> = {}
