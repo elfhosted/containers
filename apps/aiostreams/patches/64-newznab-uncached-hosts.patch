@@ -1,11 +1,17 @@
 diff --git a/packages/core/src/builtins/base/nab/api.ts b/packages/core/src/builtins/base/nab/api.ts
-index ef24792..18bc8c8 100644
+index ef24792..9271eb4 100644
 --- a/packages/core/src/builtins/base/nab/api.ts
 +++ b/packages/core/src/builtins/base/nab/api.ts
-@@ -304,19 +304,46 @@ export class BaseNabApi<N extends NabNamespace> {
+@@ -304,19 +304,50 @@ export class BaseNabApi<N extends NabNamespace> {
        appConfig.builtins.nab.httpProxy?.[namespace as 'torznab' | 'newznab'];
    }
  
+-  public async getCapabilities(): Promise<Capabilities> {
+-    const cacheKey = `${this.baseUrl}${this.apiPath}?t=caps&${JSON.stringify(this.params)}`;
+-    return this.capabilitiesCache.wrap(
+-      () => this.request('caps', 'caps', undefined, 3000),
+-      cacheKey,
+-      appConfig.builtins.nab.capabilitiesCacheTtl
 +  /**
 +   * Whether the endpoint answers from its own collection, so asking again is
 +   * free and a kept answer only hides what changed there.
@@ -14,16 +20,15 @@ index ef24792..18bc8c8 100644
 +    return isBypassedHost(
 +      new URL(this.baseUrl).host,
 +      parseBypassHosts(appConfig.builtins.nab.uncachedHosts)
-+    );
-+  }
-+
-   public async getCapabilities(): Promise<Capabilities> {
-     const cacheKey = `${this.baseUrl}${this.apiPath}?t=caps&${JSON.stringify(this.params)}`;
--    return this.capabilitiesCache.wrap(
--      () => this.request('caps', 'caps', undefined, 3000),
--      cacheKey,
--      appConfig.builtins.nab.capabilitiesCacheTtl
--    );
+     );
+   }
+ 
++  public async getCapabilities(): Promise<Capabilities> {
++    let cacheKey = `${this.baseUrl}${this.apiPath}?t=caps&${JSON.stringify(this.params)}`;
++    // Renewed by every user, so each keeps their own.
++    if (this.uncached && this.apiKey) {
++      cacheKey += `&apikey=${getSimpleTextHash(this.apiKey)}`;
++    }
 +    const ttl = appConfig.builtins.nab.capabilitiesCacheTtl;
 +    const ask = () => this.request('caps', 'caps', undefined, 3000);
 +
@@ -41,8 +46,8 @@ index ef24792..18bc8c8 100644
 +      return kept;
 +    }
 +    return this.capabilitiesCache.wrap(ask, cacheKey, ttl);
-   }
- 
++  }
++
    public async search(
      searchFunction: string = 'search',
      params: Record<string, string | number | boolean> = {}
@@ -56,10 +61,10 @@ index ef24792..18bc8c8 100644
      return searchWithBackgroundRefresh({
 diff --git a/packages/core/src/builtins/base/nab/uncached-hosts.test.ts b/packages/core/src/builtins/base/nab/uncached-hosts.test.ts
 new file mode 100644
-index 0000000..0ff12df
+index 0000000..2ff205a
 --- /dev/null
 +++ b/packages/core/src/builtins/base/nab/uncached-hosts.test.ts
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,127 @@
 +import assert from 'node:assert/strict';
 +import { after, before, describe, it } from 'node:test';
 +import { mkdtempSync, rmSync } from 'node:fs';
@@ -94,19 +99,23 @@ index 0000000..0ff12df
 +  );
 +});
 +
-+function client(host: string, apiPath?: string) {
++function client(host: string, apiPath?: string, key = 'key') {
 +  const { port } = server.address() as AddressInfo;
 +  return new BaseNabApi(
 +    'newznab',
 +    createLogger('test'),
 +    `http://${host}:${port}`,
-+    'key',
++    key,
 +    apiPath
 +  );
 +}
 +
-+async function capabilities(apiPath: string): Promise<string> {
-+  const { server: from } = await client('127.0.0.1', apiPath).getCapabilities();
++async function capabilities(apiPath: string, key?: string): Promise<string> {
++  const { server: from } = await client(
++    '127.0.0.1',
++    apiPath,
++    key
++  ).getCapabilities();
 +  // As below, and it leaves time to renew them.
 +  await sleep(2200);
 +  return from.title!;
@@ -167,6 +176,13 @@ index 0000000..0ff12df
 +    assert.equal(await capabilities('/listed'), 'Caps.3');
 +    assert.equal(await capabilities('/listed'), 'Caps.3');
 +    down = false;
++  });
++
++  it('renews them for each API key by itself', async () => {
++    await uncached('127.0.0.1');
++    assert.equal(await capabilities('/keys', 'one'), 'Caps.1');
++    assert.equal(await capabilities('/keys', 'two'), 'Caps.2');
++    assert.equal(await capabilities('/keys', 'one'), 'Caps.1');
 +  });
 +
 +  it('keeps the capabilities of every other host', async () => {
