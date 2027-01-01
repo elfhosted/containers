@@ -1,19 +1,53 @@
 diff --git a/packages/core/src/builtins/base/nab/api.ts b/packages/core/src/builtins/base/nab/api.ts
-index 918c68a2..0af22625 100644
+index ef24792..18bc8c8 100644
 --- a/packages/core/src/builtins/base/nab/api.ts
 +++ b/packages/core/src/builtins/base/nab/api.ts
-@@ -313,6 +313,17 @@ export class BaseNabApi<N extends NabNamespace> {
+@@ -304,19 +304,46 @@ export class BaseNabApi<N extends NabNamespace> {
+       appConfig.builtins.nab.httpProxy?.[namespace as 'torznab' | 'newznab'];
+   }
+ 
++  /**
++   * Whether the endpoint answers from its own collection, so asking again is
++   * free and a kept answer only hides what changed there.
++   */
++  private get uncached(): boolean {
++    return isBypassedHost(
++      new URL(this.baseUrl).host,
++      parseBypassHosts(appConfig.builtins.nab.uncachedHosts)
++    );
++  }
++
+   public async getCapabilities(): Promise<Capabilities> {
+     const cacheKey = `${this.baseUrl}${this.apiPath}?t=caps&${JSON.stringify(this.params)}`;
+-    return this.capabilitiesCache.wrap(
+-      () => this.request('caps', 'caps', undefined, 3000),
+-      cacheKey,
+-      appConfig.builtins.nab.capabilitiesCacheTtl
+-    );
++    const ttl = appConfig.builtins.nab.capabilitiesCacheTtl;
++    const ask = () => this.request('caps', 'caps', undefined, 3000);
++
++    const kept = this.uncached
++      ? await this.capabilitiesCache.get(cacheKey)
++      : undefined;
++    if (kept) {
++      // Renewed for the next search. This one neither waits for that nor
++      // fails with it.
++      void ask()
++        .then((fresh) => this.capabilitiesCache.set(cacheKey, fresh, ttl, true))
++        .catch((error) =>
++          this.logger.debug({ err: error }, 'could not renew capabilities')
++        );
++      return kept;
++    }
++    return this.capabilitiesCache.wrap(ask, cacheKey, ttl);
+   }
+ 
+   public async search(
      searchFunction: string = 'search',
      params: Record<string, string | number | boolean> = {}
    ): Promise<SearchResponse<N>> {
-+    // Such an endpoint answers from its own collection, so asking again is free
-+    // and a kept answer only hides what changed there.
-+    if (
-+      isBypassedHost(
-+        new URL(this.baseUrl).host,
-+        parseBypassHosts(appConfig.builtins.nab.uncachedHosts)
-+      )
-+    ) {
++    if (this.uncached) {
 +      return this.request(searchFunction, 'search', params);
 +    }
 +
@@ -22,10 +56,10 @@ index 918c68a2..0af22625 100644
      return searchWithBackgroundRefresh({
 diff --git a/packages/core/src/builtins/base/nab/uncached-hosts.test.ts b/packages/core/src/builtins/base/nab/uncached-hosts.test.ts
 new file mode 100644
-index 00000000..4ccb2537
+index 0000000..0ff12df
 --- /dev/null
 +++ b/packages/core/src/builtins/base/nab/uncached-hosts.test.ts
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,116 @@
 +import assert from 'node:assert/strict';
 +import { after, before, describe, it } from 'node:test';
 +import { mkdtempSync, rmSync } from 'node:fs';
@@ -45,22 +79,41 @@ index 00000000..4ccb2537
 +
 +// Each answer is numbered, so a repeated one came from the cache.
 +let asked = 0;
-+const server = createServer((_req, res) => {
++let down = false;
++const server = createServer((req, res) => {
 +  asked++;
-+  res.writeHead(200, { 'content-type': 'application/xml' });
++  res.writeHead(down ? 503 : 200, { 'content-type': 'application/xml' });
++  if (req.url?.includes('t=caps')) {
++    res.end(
++      `<caps><server title="Caps.${asked}"/><searching><search available="yes" supportedParams="q"/></searching></caps>`
++    );
++    return;
++  }
 +  res.end(
 +    `<rss version="2.0"><channel><item><title>Answer.${asked}</title><guid>g</guid><link>http://x.example/n</link></item></channel></rss>`
 +  );
 +});
 +
-+async function search(host: string, query: string): Promise<string> {
++function client(host: string, apiPath?: string) {
 +  const { port } = server.address() as AddressInfo;
-+  const api = new BaseNabApi(
++  return new BaseNabApi(
 +    'newznab',
 +    createLogger('test'),
 +    `http://${host}:${port}`,
-+    'key'
++    'key',
++    apiPath
 +  );
++}
++
++async function capabilities(apiPath: string): Promise<string> {
++  const { server: from } = await client('127.0.0.1', apiPath).getCapabilities();
++  // As below, and it leaves time to renew them.
++  await sleep(2200);
++  return from.title!;
++}
++
++async function search(host: string, query: string): Promise<string> {
++  const api = client(host);
 +  const { results } = await api.search('movie', { q: query });
 +  // The request lock hands its last result to whoever asks within two seconds.
 +  await sleep(2200);
@@ -104,9 +157,27 @@ index 00000000..4ccb2537
 +      assert.equal(asked, 1);
 +    }
 +  });
++
++  it('renews the capabilities of a listed host behind each search', async () => {
++    await uncached('127.0.0.1');
++    assert.equal(await capabilities('/listed'), 'Caps.1');
++    assert.equal(await capabilities('/listed'), 'Caps.1');
++    assert.equal(await capabilities('/listed'), 'Caps.2');
++    down = true;
++    assert.equal(await capabilities('/listed'), 'Caps.3');
++    assert.equal(await capabilities('/listed'), 'Caps.3');
++    down = false;
++  });
++
++  it('keeps the capabilities of every other host', async () => {
++    await uncached('other.example');
++    assert.equal(await capabilities('/other'), 'Caps.1');
++    assert.equal(await capabilities('/other'), 'Caps.1');
++    assert.equal(asked, 1);
++  });
 +});
 diff --git a/packages/core/src/config/schema/builtins.ts b/packages/core/src/config/schema/builtins.ts
-index 8baf323f..21a61511 100644
+index 79d1513..bd3b8c4 100644
 --- a/packages/core/src/config/schema/builtins.ts
 +++ b/packages/core/src/config/schema/builtins.ts
 @@ -692,6 +692,16 @@ export const builtinsSchema = {
@@ -119,7 +190,7 @@ index 8baf323f..21a61511 100644
 +      label: 'Hosts searched without a cache',
 +      env: 'BUILTIN_NAB_UNCACHED_HOSTS',
 +      description:
-+        'Newznab/Torznab hosts whose search results are never kept, for indexers that run beside this instance and answer from their own collection. Separate with commas, semicolons or spaces; accepts host, .domain and *.domain.',
++        'Newznab/Torznab hosts whose search results are never kept and whose capabilities are renewed at every search, for indexers that run beside this instance and answer from their own collection. Separate with commas, semicolons or spaces; accepts host, .domain and *.domain.',
 +      requiresRestart: false,
 +      secret: false,
 +    },
