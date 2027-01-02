@@ -4,5 +4,5 @@
 # (see .github/renovate.json5); it never auto-merges, because our patches
 # may need porting first.
 # renovate: datasource=git-refs depName=https://github.com/h4harsimran/streambridge branch=main
-version="98fc662a17df900a141ba52318f47e602bd1533d"
+version="4e3c2b2428d742f0a0da44e32ac95139469afeb1"
 printf "%s" "${version}"
