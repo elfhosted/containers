@@ -90,6 +90,15 @@
       "enabled": false
     },
     {
+      // StreamBridge is built from a pinned upstream commit with our patches
+      // applied. A new upstream commit can break those patches, so each bump
+      // waits for CI and a person instead of the digest auto-merge above.
+      "description": "streambridge: upstream commit bumps are PRs, never auto-merged",
+      "matchDatasources": ["git-refs"],
+      "matchPackageNames": ["https://github.com/h4harsimran/streambridge"],
+      "automerge": false
+    },
+    {
       "matchDatasources": ["docker"],
       "commitMessagePrefix": "📣 "
     }
@@ -105,6 +114,15 @@
       ],
       "datasourceTemplate": "{{#if datasource}}{{{datasource}}}{{else}}github-releases{{/if}}",
       "versioningTemplate": "{{#if versioning}}{{{versioning}}}{{else}}semver{{/if}}"
+    },
+    {
+      "description": "streambridge: follow upstream main by commit",
+      "fileMatch": [
+        "^apps/streambridge/ci/latest\\.sh$"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>git-refs) depName=(?<depName>\\S+) branch=(?<currentValue>\\S+)\nversion=\"(?<currentDigest>[0-9a-f]{40})\""
+      ]
     }
   ]
 }
